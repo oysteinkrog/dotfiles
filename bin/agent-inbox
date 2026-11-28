@@ -26,8 +26,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 # ~/.config/agents/remote "NAME SSH-TARGET": the agent runs on another machine. Hand the
-# message to agent-inbox there, which also starts the urgent run.
-R=$( [ -f "$HOME/.config/agents/remote" ] && awk -v n="$NAME" '{sub(/#.*/, "")} $1 == n {print $2; exit}' "$HOME/.config/agents/remote")
+# message to agent-inbox there, which also starts the urgent run. NAME "*" matches any agent
+# not listed above it. Two special targets: "local" (handle here, as if not listed) and
+# "outbox" (a user that can reach no one, such as an agent's own user on a sealed host,
+# drops the message in ~/.local/share/agents/outbox/; agent-outbox delivers it).
+R=$( [ -f "$HOME/.config/agents/remote" ] && awk -v n="$NAME" '{sub(/#.*/, "")} $1 == n || $1 == "*" {print $2; exit}' "$HOME/.config/agents/remote")
+[ "$R" = local ] && R=
+if [ "$R" = outbox ]; then
+  [ "$SHOW" = 0 ] || { echo "agent-inbox: $NAME is not on this host; --show works only where it runs" >&2; exit 2; }
+  [ -n "$TEXT" ] || { echo "agent-inbox: no text" >&2; exit 2; }
+  O=$HOME/.local/share/agents/outbox; mkdir -p "$O"
+  f=$O/$(date +%s%N)-$$.json
+  jq -n --arg name "$NAME" --arg text "$TEXT" --arg from "${FROM:-?}" --arg host "$(hostname)" \
+    --arg user "$(id -un)" --argjson urgent "$URG" '{name:$name,text:$text,from:$from,host:$host,user:$user,urgent:($urgent==1)}' \
+    > "$f.tmp" && mv "$f.tmp" "$f"
+  echo "agent-inbox: queued for $NAME (outbox; delivered within about 2 minutes)"
+  exit 0
+fi
 if [ -n "$R" ]; then
   args=("$NAME")
   if [ "$SHOW" = 1 ]; then args+=(--show)

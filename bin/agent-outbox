@@ -1,0 +1,76 @@
+#!/bin/bash
+# Deliver messages that agents on a sealed host left in their outbox (see agent-inbox, target
+# "outbox"). The sealed host cannot reach other machines; the desktops pull from it instead.
+#
+#   agent-outbox dispatch        on the sealed host, as the user that runs agent-run: read each
+#                                run-as user's ~/.local/share/agents/outbox/, deliver messages for
+#                                agents on this host with agent-inbox, and move the rest to
+#                                ~/.local/share/agents/outbox-relay/ for a desktop to pull.
+#   agent-outbox pull TARGET     on a desktop: fetch TARGET's outbox-relay over ssh, deliver each
+#                                message with agent-inbox, tell a live session in its terminal,
+#                                then remove the delivered files on TARGET.
+#
+# Messages are data: a name that is not a plain agent name, or a text over 20000 characters,
+# is moved to outbox-rejected/ and not delivered.
+set -uo pipefail
+BIN=$(dirname "$(readlink -f "$0")")
+A=$HOME/.local/share/agents
+ok_name() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]]; }
+log() { echo "$(date '+%F %T') $*" >> "$A/outbox.log"; }
+mkdir -p "$A"
+
+deliver() {  # json -> agent-inbox here; returns 0 when delivered
+  local j=$1 name text from urg
+  name=$(jq -r .name <<<"$j"); text=$(jq -r .text <<<"$j")
+  from="$(jq -r '.from[0:120]' <<<"$j") ($(jq -r '"\(.user)@\(.host)"' <<<"$j"))"
+  urg=$(jq -r 'if .urgent then "--urgent" else "" end' <<<"$j")
+  ok_name "$name" && [ ${#text} -le 20000 ] || return 2
+  "$BIN/agent-inbox" "$name" "$text" --from "$from" $urg >/dev/null
+}
+
+case ${1:-} in
+dispatch)
+  exec 8>"$A/outbox.lock"; flock -n 8 || exit 0
+  mkdir -p "$A/outbox-relay" "$A/outbox-rejected"
+  here=$( { awk '{sub(/#.*/, "")} NF {print $1}' ~/.config/agents/local ~/.config/agents/run-as 2>/dev/null; } | sort -u)
+  awk '{sub(/#.*/, "")} NF == 2 {print $2}' ~/.config/agents/run-as 2>/dev/null | sort -u | while read -r u; do
+    for f in $(sudo -n -u "$u" -H -- bash -c 'ls ~/.local/share/agents/outbox/*.json 2>/dev/null'); do
+      b=$(basename "$f"); [[ $b =~ ^[0-9]+-[0-9]+\.json$ ]] || continue
+      j=$(sudo -n -u "$u" -H -- cat "$f" | head -c 65536)
+      j=$(jq -c --arg u "$u" '.user=$u' <<<"$j" 2>/dev/null) || j=
+      name=$(jq -r '.name // ""' <<<"$j" 2>/dev/null)
+      if [ -z "$j" ] || ! ok_name "$name"; then
+        sudo -n -u "$u" -H -- cat "$f" > "$A/outbox-rejected/$u-$b"; r=rejected
+      elif grep -qx "$name" <<<"$here"; then
+        deliver "$j" && r="delivered here" || { printf '%s\n' "$j" > "$A/outbox-rejected/$u-$b"; r=rejected; }
+      else
+        printf '%s\n' "$j" > "$A/outbox-relay/$u-$b.tmp" && mv "$A/outbox-relay/$u-$b.tmp" "$A/outbox-relay/$u-$b"; r=relay
+      fi
+      sudo -n -u "$u" -H -- rm -f "$f"
+      log "dispatch $u $b -> ${name:-?}: $r"
+    done
+  done
+  ;;
+pull)
+  T=${2:?usage: agent-outbox pull SSH-TARGET}
+  exec 8>"$A/outbox-pull.lock"; flock -n 8 || exit 0
+  batch=$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$T" \
+    'cd ~/.local/share/agents/outbox-relay 2>/dev/null && for f in *.json; do [ -f "$f" ] && jq -c --arg f "$f" ". + {file:\$f}" "$f"; done' 2>/dev/null) || exit 0
+  [ -n "$batch" ] || exit 0
+  done_files=()
+  while IFS= read -r j; do
+    f=$(jq -r .file <<<"$j"); [[ $f =~ ^[a-z0-9-]+-[0-9]+-[0-9]+\.json$ ]] || continue
+    name=$(jq -r .name <<<"$j")
+    if deliver "$j"; then
+      done_files+=("$f"); log "pull $T $f -> $name: delivered"
+      # A live session does not read its inbox file between starts: tell it in its terminal.
+      t=$(hc ls --json 2>/dev/null | jq -r --arg n "$name" '.terminals[] | select(.name == $n and (.agent // "" | test("claude"))) | .address' | grep -v / | head -1)
+      [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j"): $(jq -r '.text[0:600]' <<<"$j") [full text: ~/.local/share/agents/$name/inbox.md]" >/dev/null 2>&1
+    else
+      log "pull $T $f -> $name: NOT delivered (left on $T)"
+    fi
+  done <<<"$batch"
+  [ ${#done_files[@]} -gt 0 ] && ssh -o BatchMode=yes "$T" "cd ~/.local/share/agents/outbox-relay && rm -f -- ${done_files[*]}"
+  ;;
+*) echo "usage: agent-outbox dispatch | pull SSH-TARGET" >&2; exit 2;;
+esac
