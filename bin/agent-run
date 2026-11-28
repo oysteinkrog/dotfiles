@@ -188,14 +188,15 @@ log() {
   [ -z "$RUNAS" ] || [ "$DRY" = 1 ] || as_target log "$l" >/dev/null 2>&1
 }
 T=
-# Status for the herdr window, as labels on the agent's terminal (herdr.agent-*):
+# Status for the herdr window, as labels on the agent's terminal (herdr.agent-*). The next run
+# is written in Oslo time, the time the window shows, whatever the host's clock zone (castor: UTC).
 # state running | open (left open after a run, see last result) | waiting (between runs).
 status() {
   [ -n "$T" ] || return 0
   local nxt
   nxt=$(systemctl --user show "agent-run-$NAME.timer" -p NextElapseUSecRealtime --value 2>/dev/null)
   hc label "$T" herdr.agent="$NAME" herdr.agent-state="$1" \
-    herdr.agent-next-run="$(date -d "$nxt" '+%F %H:%M' 2>/dev/null)" ${2:+herdr.agent-last-result="$2"} >/dev/null 2>&1
+    herdr.agent-next-run="$(TZ=Europe/Oslo date -d "$nxt" '+%F %H:%M' 2>/dev/null)" ${2:+herdr.agent-last-result="$2"} >/dev/null 2>&1
 }
 result() {
   log "result: $1"
