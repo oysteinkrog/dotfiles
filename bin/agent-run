@@ -101,7 +101,12 @@ if [ "${1:-}" = --inner ]; then
       transcript "$1" ;;
     turn)  # idle when the Stop hook marked a turn end after the last transcript write, else working
       tr=$(transcript "$1"); m=$DIR/.stopped-$1
-      if [ -n "$tr" ] && [ -f "$m" ] && [ "$(stat -c %Y "$m")" -ge "$(( $(stat -c %Y "$tr") - 1 ))" ]; then echo idle; else echo working; fi ;;
+      # Compare with the last user or assistant entry, not the file's mtime: Claude also rewrites
+      # the transcript while idle (2026-11-29: mtime 22:37, last message 12:43), which made an
+      # idle run look busy, so agent-run skipped the next runs for 10 hours.
+      last=; [ -z "$tr" ] || last=$(tail -n 200 "$tr" | jq -r 'select(.type=="user" or .type=="assistant") | .timestamp // empty' 2>/dev/null | tail -1)
+      last=$( [ -n "$last" ] && date -d "$last" +%s 2>/dev/null || stat -c %Y "$tr" 2>/dev/null || echo 0)
+      if [ -n "$tr" ] && [ -f "$m" ] && [ "$(stat -c %Y "$m")" -ge "$(( last - 1 ))" ]; then echo idle; else echo working; fi ;;
     finish)  # commit the state history; print why the run must stay open, empty when it can end
       WHY=$1 SID=$2 START=$3
       # Keep the state file's history (agents whose state lives in their own folder).
