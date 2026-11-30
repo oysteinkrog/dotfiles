@@ -67,8 +67,10 @@ it needs filing by hand.
 ## Freeze and Thaw
 
 Freeze stops the programs in one space: Claude exits cleanly and the other programs get TERM.
-The shells, tabs and the space stay, and nothing is lost. Thaw starts each program again in its
-own pane, with Claude resumed through `--resume <session>`. A frozen space keeps a snowflake in
+Then (freeze.sh version 2, 2026-11-30) the space's idle shells close and the space shows one
+"Frozen" tab with a Thaw button in the middle (Enter presses it). Without a herdr-app window on
+that machine the shells stay, as before. Thaw starts each program again in its old tab, with
+Claude resumed through `--resume <session>`, names the tabs again and closes the Frozen tab. A frozen space keeps a snowflake in
 the spaces list and stays frozen across reboots and core restarts until someone thaws it.
 
 This is not the cgroup freeze of `freeze-job.sh`. That one keeps a process in memory, stopped.
@@ -97,6 +99,9 @@ bash $F list                 # JSON: frozen spaces on this desktop
   `herdr.frozen=<kind>`; that label is what the window shows, on both desktops, within a second.
 - Oystein can also Freeze and Thaw by right-clicking a space, and hide frozen spaces with the
   snowflake button in the spaces header or `ctrl-alt-h`.
+- Keys (krog and krog-next): `ctrl-alt-z` freezes the shown space (asks first) or thaws it,
+  `ctrl-alt-k` kills it (asks first). The space menu shows each item's key; `ctrl-shift-/`
+  lists every key.
 
 What a freeze loses: anything that lives only in the Claude process. That is a running `/loop`
 and its pending wakeup, a `/goal`, background shells and Monitors, and an unanswered question.
@@ -127,8 +132,8 @@ says why. The log ends with one `result:` line: `~/.local/state/space-wake/<SPAC
 
 ## Kill and Revive
 
-Kill is the deeper sleep below Freeze (Oystein, 2026-11-25). A frozen space keeps its shells,
-tabs and worktree. A killed space keeps only what brings the work back: each Claude session
+Kill is the deeper sleep below Freeze (Oystein, 2026-11-25). A frozen space keeps its tabs and
+worktree. A killed space keeps only what brings the work back: each Claude session
 (the transcript stays forever), the space's name, sidebar folder and tab names, and each
 worktree's repo, branch and commit. The space closes with its shells.
 

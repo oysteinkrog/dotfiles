@@ -139,7 +139,9 @@
     "ctrl-alt-r": "tabs-asks.artifacts",
     "ctrl-alt-j": "tabs-asks.next",
     "ctrl-alt-b": "tabs-asks.back",
-    "ctrl-alt-h": "space-folders.hide-frozen"
+    "ctrl-alt-h": "space-folders.hide-frozen",
+    "ctrl-alt-z": "space-folders.freeze-or-thaw-space",
+    "ctrl-alt-k": "space-folders.kill-space"
   },
   "layout:whitby-chat": {
     "cmd-`": "whitby.view"
@@ -162,6 +164,8 @@
     "ctrl-shift-a": "helm.panel-artifacts",
     "ctrl-alt-j": "helm.next-waiting",
     "ctrl-alt-b": "helm.space-back",
-    "ctrl-alt-h": "helm.hide-frozen"
+    "ctrl-alt-h": "helm.hide-frozen",
+    "ctrl-alt-z": "helm.freeze-or-thaw-space",
+    "ctrl-alt-k": "helm.kill-space"
   }
 }

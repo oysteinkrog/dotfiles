@@ -1,5 +1,6 @@
 // Freeze and Thaw for a whole space (krog layout). Opened by space-folders:
-//   props { menu: spaceId, frozen }  the space's right-click menu: Freeze or Thaw, Kill, then Herdr's own items
+//   props { menu: spaceId, frozen }  the space's right-click menu: Freeze or Thaw, Kill, then Herdr's own items,
+//                                    each with its key from keys.json at the right
 //   props { confirm: spaceId } the dialog that lists what Freeze stops, and does it
 //   props { thaw: spaceId }    the dialog that thaws it at once and shows the result
 // Every step finishes before the overlay closes: a closed overlay's pending work never lands.
@@ -14,9 +15,30 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, spaces, panes, exec, shared, setShared, notify, appHome } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, spaces, panes, exec, shared, setShared, notify, appHome, keys } from "herdr";
 
 const KEY = "space-freeze.frozen";
+
+// keys.json's "ctrl-alt-z" as people read it: "Ctrl+Alt+Z".
+function keyText(stroke) {
+  const names = { ctrl: "Ctrl", alt: "Alt", shift: "Shift", cmd: "Super", secondary: "Ctrl", fn: "Fn" };
+  return stroke.trim().split(/\s+/).map((one) => {
+    const parts = one.split("-");
+    const key = parts.pop() || "-";
+    const k = /^f\d+$/.test(key) ? key.toUpperCase() : key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1);
+    return [...parts.map((m) => names[m] ?? m), k].join("+");
+  }).join(" ");
+}
+
+// The key for one of these actions in the shown layout (its own section first, then global), or "".
+function keyFor(...actions) {
+  const shown = `layout:${shared("layout") ?? ""}`;
+  const list = (keys() ?? []).filter((k) => k.section === shown || k.section === "global");
+  const mine = new Set(list.filter((k) => k.section === shown).map((k) => k.keys));
+  const hits = list.filter((k) => actions.includes(k.action) && !(k.section === "global" && mine.has(k.keys)));
+  hits.sort((a, b) => (a.section === shown ? 0 : 1) - (b.section === shown ? 0 : 1) || a.keys.length - b.keys.length);
+  return hits.length ? keyText(hits[0].keys) : "";
+}
 
 const machineOf = (space) => space?.machine ?? null;
 const localId = (space) => (space.machine ? space.id.slice(space.machine.length + 1) : space.id);
@@ -119,13 +141,13 @@ export default class SpaceFreeze extends View {
     // space-folders decides (its frozenSpaces, the same function its rows use) and passes it in.
     const frozen = Boolean(props()?.frozen);
     return [
-      frozen ? ["Thaw space", () => openOverlay({ mod: "space-freeze", kind: "dialog", width: 420, props: { thaw: s.id } })] : ["Freeze space…", () => openOverlay({ mod: "space-freeze", kind: "dialog", width: 480, props: { confirm: s.id } })],
+      frozen ? ["Thaw space", () => openOverlay({ mod: "space-freeze", kind: "dialog", width: 420, props: { thaw: s.id } }), keyFor("space-folders.freeze-or-thaw-space")] : ["Freeze space…", () => openOverlay({ mod: "space-freeze", kind: "dialog", width: 480, props: { confirm: s.id } }), keyFor("space-folders.freeze-or-thaw-space")],
       // Kill and the Killed list are helm's dialogs (mods/helm, installed beside this mod).
-      ["Kill space…", () => openOverlay({ mod: "helm", kind: "dialog", width: 460, props: { part: "kill", space: s.id } })],
-      ["Rename", () => run("space.rename", { id: s.id })],
+      ["Kill space…", () => openOverlay({ mod: "helm", kind: "dialog", width: 460, props: { part: "kill", space: s.id } }), keyFor("space-folders.kill-space")],
+      ["Rename", () => run("space.rename", { id: s.id }), keyFor("space.rename", "tabs-tasks.rename-space")],
       ...(this.git ? [["New worktree", () => this.worktree("new")], ["Open worktree", () => this.worktree("open")]] : []),
       ...(this.git === "linked" ? [["Remove worktree", () => this.worktree("remove")]] : []),
-      ["Close", () => run("space.close", { id: s.id })],
+      ["Close", () => run("space.close", { id: s.id }), keyFor("space.close")],
     ];
   }
 
@@ -162,7 +184,8 @@ export default class SpaceFreeze extends View {
           .on_click(() => this.choose(i))
           .when(i === 0, (el) => el.child(svg("mods/space-freeze/snowflake.svg").size(14).flex_none().text_color(t.ansi4 ?? t.muted)))
           .when(i !== 0, (el) => el.child(div().size(14).flex_none()))
-          .child(div().flex_1().child(it[0])))));
+          .child(div().flex_1().child(it[0]))
+          .when(Boolean(it[2]), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(it[2]))))));
   }
 
   async doFreeze(cx) {
@@ -173,7 +196,7 @@ export default class SpaceFreeze extends View {
       const r = await freezeSh(s, "freeze", localId(s), s.name);
       if (r.frozen > 0) mark(s, { count: r.frozen, at: new Date().toISOString() });
       await refresh(machineOf(s)).catch(() => null);
-      notify({ title: `Froze ${s.name}`, body: r.failed.length ? `${r.frozen} stopped. Could not stop: ${r.failed.join(", ")}.` : `${r.frozen} stopped. Right-click the space and pick Thaw to start them again.`, level: r.failed.length ? "warning" : "success" });
+      notify({ title: `Froze ${s.name}`, body: r.failed.length ? `${r.frozen} stopped. Could not stop: ${r.failed.join(", ")}.` : `${r.frozen} stopped. The space shows a Frozen tab: open it and press Enter to thaw.`, level: r.failed.length ? "warning" : "success" });
       closeOverlay(props().overlay);
       return;
     } catch (e) {
@@ -237,7 +260,7 @@ export default class SpaceFreeze extends View {
     else if (!this.plan) body = div().text_color(t.dim).child("Looking at what runs in this space…");
     else if (!progs.length) body = div().text_color(t.dim).child("Nothing runs in this space: there is nothing to freeze.");
     else body = v_flex().gap(6)
-      .child(div().text_color(t.muted).child("These programs will exit. Their shells and tabs stay. Thaw starts them again in the same panes (Claude Code with --resume)."))
+      .child(div().text_color(t.muted).child("These programs will exit and their shells close. The space then shows one Frozen tab with a Thaw button, which starts them again in the same tabs (Claude Code with --resume)."))
       .child(v_flex().gap(4).p(10).rounded(8).bg(t.background).children(progs.map(row)))
       .when(busy.length > 0, (el) => el.child(div().text_color(t.ansi1).child("An agent here is working or waiting for an answer. Freeze is off until it is idle.")));
     return v_flex().id("space-freeze-confirm").track_focus(this.handle).w_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).text_size(12.5)
