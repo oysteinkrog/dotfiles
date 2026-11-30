@@ -20,7 +20,15 @@
  import { Engine } from "./engine.js";
  import { readState, loadConfig } from "./state.js";
 
-@@ -30,12 +30,44 @@
+@@ -19,7 +19,6 @@
+ export default class Tabs extends View {
+   init(_props, cx) {
+     this.pressed = null;
+-    this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
+     this.engine = new Engine();
+     const config = (cx) => cx.spawn(async (cx) => { this.engine.config = await loadConfig(); this.engine._backend = undefined; this.engine._codex = undefined; cx.notify(); });
+     config(cx);
+@@ -30,12 +29,44 @@
          const c = await nextCommand();
          if (c === "toggle") this.togglePanel("asks", c === "open");
          else if (c === "open") this.togglePanel("asks", true);
@@ -65,7 +73,40 @@
    togglePanel(id, forceOpen) {
      const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
      const on = panel && !panel.hidden && body?.active === id;
-@@ -74,6 +106,7 @@
+@@ -43,37 +74,14 @@
+     else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+   }
+
+-  // The side panel is remembered per space: switching shows that space's choice
+-  // (closed if it never had one), and opening or closing it records it.
+-  syncPanel(space, panel, body, enabled) {
+-    if (!space || !panel) return;
+-    const now = panel.hidden ? null : body?.active ?? null;
+-    if (space.id !== this.space) {
+-      const first = this.space === undefined;
+-      this.space = space.id; this.pending = null;
+-      if (!(first && !(space.id in this.panels))) {
+-        const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
+-        if (want !== now) {
+-          this.pending = { want, until: Date.now() + 1000 };
+-          if (want) { run("layout.select", { stack: "panel-body", child: want }); run("layout.show", { id: "panel" }); }
+-          else run("layout.hide", { id: "panel" });
+-          return;
+-        }
+-      }
+-    }
+-    if (this.pending) {
+-      if (this.pending.want !== now && Date.now() < this.pending.until) return;
+-      this.pending = null;
+-    }
+-    if (this.panels[space.id] === now) return;
+-    this.panels[space.id] = now;
+-    localStorage.setItem("panels", JSON.stringify(this.panels));
+-  }
++  // The side panel is one setting for the whole window, not one per space: switching spaces leaves
++  // it open or closed, on the same page (Oystein, 2026-11-30). Upstream remembered it per space.
+
+   render(cx) {
      this.engine.tick(cx);
      const t = theme();
      const space = spaces().find(p => p.active);
@@ -73,16 +114,17 @@
      const shown = space?.tabs ?? [];
      const stop = (_e, cx) => cx.stop_propagation();
      const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-@@ -102,7 +135,7 @@
+@@ -102,8 +110,7 @@
        ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
        : 10;
      const panel = find(root, "panel"), body = find(root, "panel-body");
 -    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "asks"];
+-    this.syncPanel(space, panel, body, enabled);
 +    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "asks", "claude-artifacts"];
-     this.syncPanel(space, panel, body, enabled);
      const panelButton = (id, label, icon, badge) => {
        const on = panel && !panel.hidden && body?.active === id;
-@@ -126,7 +159,8 @@
+       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+@@ -126,7 +133,8 @@
        .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
        .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
        .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
