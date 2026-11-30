@@ -159,11 +159,11 @@ space-kill drain                    # removes queued worktrees; its timer runs a
   and counts as Oystein's own kill). An "N killed" row under the spaces list opens the Killed
   list (name, folder, when, by whom) with Revive. Both are helm parts (`kill`, `killed`).
 
-## Auto-freeze (manager-resources and manager-home)
+## Auto-freeze (manager-office and manager-home)
 
 Oystein, 2026-11-20: idle Claude sessions use too much memory on both desktops, and he wants
 spaces he is not using frozen automatically instead of closed, so he can find and resume them
-later. manager-resources does this for the office desktop (manager-office is not running) and manager-home for home, as part of
+later. manager-office does this for the office desktop (since 2026-11-30, merged from manager-efficiency) and manager-home for home, as part of
 their loop. Each manager only freezes spaces on its own desktop.
 
 A space may be frozen when **all** of these hold:
