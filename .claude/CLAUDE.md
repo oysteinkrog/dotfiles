@@ -275,7 +275,7 @@ spaces, tabs and terminals. The old `herdr` CLI (`herdr workspace list`, `herdr 
   (`customTitle`) when you need it.
 - **Load `herdr-sessions`** to find sessions, to make a new space for an agent (use `herdr-space-new`, which puts it in the right sidebar folder), or to freeze or thaw a space. Freeze stops a
   space's programs to free memory and Thaw resumes them with `claude --resume`. Since
-  2026-11-20, manager-resources (office) and manager-home freeze idle spaces on their own desktop
+  2026-11-20, manager-office (office, since 2026-11-30) and manager-home freeze idle spaces on their own desktop
   under the rules in that skill. `hc label <terminal> herdr.nofreeze=1` protects a space.
 
 ## Office test PCs
