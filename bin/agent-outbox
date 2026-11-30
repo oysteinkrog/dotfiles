@@ -28,6 +28,11 @@ deliver() {  # json -> agent-inbox here; returns 0 when delivered
   "$BIN/agent-inbox" "$name" "$text" --from "$from" $urg >/dev/null
 }
 
+term_for() {  # live Claude terminal on this desktop: named NAME, or the first one in space NAME
+  hc ls --json 2>/dev/null | jq -r --arg n "$1" '(.terminals // .)[] | select(.agent // "" | test("claude"))
+    | select(.name == $n or ((.where // "") | startswith($n + " /"))) | .address' | grep -v / | head -1
+}
+
 case ${1:-} in
 dispatch)
   exec 8>"$A/outbox.lock"; flock -n 8 || exit 0
@@ -61,14 +66,20 @@ pull)
   while IFS= read -r j; do
     f=$(jq -r .file <<<"$j"); [[ $f =~ ^[a-z0-9-]+-[0-9]+-[0-9]+\.json$ ]] || continue
     name=$(jq -r .name <<<"$j")
+    t=$(term_for "$name")
     if deliver "$j"; then
       done_files+=("$f"); log "pull $T $f -> $name: delivered"
-      # A live session does not read its inbox file between starts: tell it in its terminal.
-      t=$(hc ls --json 2>/dev/null | jq -r --arg n "$name" '.terminals[] | select(.name == $n and (.agent // "" | test("claude"))) | .address' | grep -v / | head -1)
-      [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j"): $(jq -r '.text[0:600]' <<<"$j") [full text: ~/.local/share/agents/$name/inbox.md]" >/dev/null 2>&1
+    elif [ -n "$t" ] && ok_name "$name" && mkdir -p "$A/$name" && printf -- '- %s from %s: %s\n' "$(date '+%F %H:%M')" \
+        "$(jq -r '"\(.from[0:120]) (\(.user)@\(.host))"' <<<"$j")" "$(jq -r .text <<<"$j" | tr '\n' ' ')" >> "$A/$name/inbox.md"; then
+      # No agent definition (a plain lane such as kpp), but a live Claude session by that name:
+      # the full text is now in its inbox file; the session is told below.
+      done_files+=("$f"); log "pull $T $f -> $name: delivered to live terminal $t"
     else
-      log "pull $T $f -> $name: NOT delivered (left on $T)"
+      grep -qF "$f -> $name: NOT delivered" "$A/outbox.log" 2>/dev/null || log "pull $T $f -> $name: NOT delivered (left on $T)"
+      continue
     fi
+    # A live session does not read its inbox file between starts: tell it in its terminal.
+    [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j"): $(jq -r '.text[0:600]' <<<"$j") [full text: ~/.local/share/agents/$name/inbox.md]" >/dev/null 2>&1
   done <<<"$batch"
   [ ${#done_files[@]} -gt 0 ] && ssh -o BatchMode=yes "$T" "cd ~/.local/share/agents/outbox-relay && rm -f -- ${done_files[*]}"
   ;;
