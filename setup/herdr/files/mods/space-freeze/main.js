@@ -1,5 +1,6 @@
 // Freeze and Thaw for a whole space (krog layout). Opened by space-folders:
-//   props { menu: spaceId, frozen }  the space's right-click menu: Freeze or Thaw, Kill, then Herdr's own items,
+//   props { menu: spaceId, frozen, agent?, agentMachine?, agentState? }  the space's right-click menu:
+//                                    Freeze or Thaw (Run agent now on a scheduled space), Kill, then Herdr's own items,
 //                                    each with its key from keys.json at the right
 //   props { confirm: spaceId } the dialog that lists what Freeze stops, and does it
 //   props { thaw: spaceId }    the dialog that thaws it at once and shows the result
@@ -140,6 +141,15 @@ export default class SpaceFreeze extends View {
     const s = this.space;
     // space-folders decides (its frozenSpaces, the same function its rows use) and passes it in.
     const frozen = Boolean(props()?.frozen);
+    // A scheduled agent's space (space-folders passes agent from the herdr.agent label): it is
+    // never frozen, since each run starts fresh; its menu runs the agent instead.
+    const agent = props()?.agent;
+    if (agent) return [
+      props()?.agentState === "running" ? ["Agent run is going", () => {}] : ["Run agent now", () => this.runAgent(agent)],
+      ["Kill space…", () => openOverlay({ mod: "helm", kind: "dialog", width: 460, props: { part: "kill", space: s.id } }), keyFor("space-folders.kill-space")],
+      ["Rename", () => run("space.rename", { id: s.id }), keyFor("space.rename", "tabs-tasks.rename-space")],
+      ["Close", () => run("space.close", { id: s.id }), keyFor("space.close")],
+    ];
     return [
       frozen ? ["Thaw space", () => openOverlay({ mod: "space-freeze", kind: "dialog", width: 420, props: { thaw: s.id } }), keyFor("space-folders.freeze-or-thaw-space")] : ["Freeze space…", () => openOverlay({ mod: "space-freeze", kind: "dialog", width: 480, props: { confirm: s.id } }), keyFor("space-folders.freeze-or-thaw-space")],
       // Kill and the Killed list are helm's dialogs (mods/helm, installed beside this mod).
@@ -149,6 +159,14 @@ export default class SpaceFreeze extends View {
       ...(this.git === "linked" ? [["Remove worktree", () => this.worktree("remove")]] : []),
       ["Close", () => run("space.close", { id: s.id }), keyFor("space.close")],
     ];
+  }
+
+  // Start one run of a scheduled agent (dotfiles bin/agent-run) on the machine the space is on.
+  runAgent(agent) {
+    const on = props()?.agentMachine ?? undefined;
+    exec("bash", ["-c", 'exec "$HOME/bin/agent-run" "$0" --why "Run now in herdr"', agent], { on, timeout: 30000 })
+      .then(() => notify({ title: `Started ${agent}`, body: "A fresh run starts in its space.", level: "success" }))
+      .catch((e) => notify({ title: `Could not start ${agent}`, body: String(e?.message ?? e), level: "error" }));
   }
 
   worktree(action) {
