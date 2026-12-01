@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic music mirror to office
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=3min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
