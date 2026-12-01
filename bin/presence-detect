@@ -16,6 +16,8 @@ Files (PRESENCE_STATE_DIR, default ~/.local/state/presence):
                         updated, reason, and the timers below. Readers trust it only
                         while updated is recent.
   log                   one line per state change and per action taken.
+  apps-parked           JSON list of the apps app park closed: name, pid, status
+                        (closing or parked) and how to start it again.
   heavy-build.override  only while the build boost is on (away). heavy-build reads
                         HEAVY_BUILD_MAX_JOBS and HEAVY_BUILD_CPU_BUDGET from it, and
                         pressure-coordinator ignores desktop-app pressure for slow.
@@ -48,6 +50,25 @@ Actions (each can be turned off in ~/.config/presence.conf, key=value):
                   listed in the voice-unloaded file and started again when their state
                   returns: voxtype on here, ytring on here or remote. (Approved
                   2026-11-18; ytring runs over RDP since Oystein, 2026-11-28.)
+  app_park=1      close desktop apps that use VRAM and memory after a while in away,
+  app_park_min=20 and start them again on here (Oystein, 2026-12-01). The apps are
+  app_park_mode=dry-run
+                  Slack, Google Chrome (each profile), Tasklens, Claude Desktop and
+                  herdr-app (the window only; the terminals live in herdr-core and
+                  keep running). Only app_park_min minutes in away parks. Remote never
+                  parks and never starts anything, since Oystein may start apps over
+                  RDP. Close is one SIGTERM to the app's main process, never SIGKILL;
+                  an app that has not exited 60 s later is left alone. An app is
+                  skipped while it plays audio, records from the mic or holds a
+                  camera, a Chrome profile is skipped unless it restores its tabs on
+                  start, and an app waits while its systemd unit holds other programs'
+                  processes (on the office desktop Chrome's helpers sit in
+                  herdr-app's unit). What was closed, and how to start it, is in the
+                  apps-parked file. On here each is started once with kstart (its
+                  .desktop file, or Chrome's own profile flags), unless it already
+                  runs, and the file is cleared. app_park_mode=dry-run (the default)
+                  only logs what it would close; set app_park_mode=live to close.
+                  Starting on here happens whatever the switch and mode say.
 
 Signals:
   /run/local-input/last  mtime = last key press or click on local USB input,
@@ -143,7 +164,14 @@ def log(line: str) -> None:
 
 
 def read_conf() -> dict[str, str]:
-    conf = {"fooyin_quit": "1", "build_boost": "1", "voice_unload": "1"}
+    conf = {
+        "fooyin_quit": "1",
+        "build_boost": "1",
+        "voice_unload": "1",
+        "app_park": "1",
+        "app_park_min": str(APP_PARK_MIN),
+        "app_park_mode": "dry-run",
+    }
     try:
         for line in CONF.read_text().splitlines():
             line = line.split("#", 1)[0].strip()
@@ -647,6 +675,520 @@ class Voice:
                 log(f"action=voice-stop-failed unit={u} retrying")
 
 
+# ---------------------------------------------------------------- app park
+
+# name, main program path, desktop id to fall back on. The main process is the one
+# with that argv[0] and no --type= flag (Electron and Chrome helpers all carry one).
+APP_SPECS = (
+    ("slack", "/usr/lib/slack/slack", "slack"),
+    (
+        "claude-desktop",
+        "/usr/lib/claude-desktop/claude-desktop",
+        "com.anthropic.Claude",
+    ),
+    ("tasklens", "/usr/bin/tasklens", "io.github.oysteinkrog.Tasklens"),
+    ("herdr-app", str(HOME / ".local/bin/herdr-app"), "herdr-app"),
+)
+CHROME_DIR = "/opt/google/chrome/"
+CHROME_LAUNCHER = "/usr/bin/google-chrome-stable"
+# Never chosen, whatever else matches: matched against argv[0] and the cgroup path.
+APP_EXCLUDE = (
+    "kwin_wayland",
+    "plasmashell",
+    "xwayland",
+    "herdr-core",
+    "comfyui",
+    "meetrec",
+    "ytring",
+    "voxtype",
+    "fooyin",
+    "/.local/share/claude/",  # Claude Code CLI versions
+    "aiolos",
+    "builds.slice",
+    "claude.slice",
+    "jobd",
+    "background.slice",
+    "session.slice",
+)
+APP_PARK_FILE = STATE_DIR / "apps-parked"
+APP_PARK_MIN = 20  # minutes in away before parking (app_park_min)
+APP_EXIT_WAIT_S = 60  # an app that has not exited by then is left alone
+APP_SCAN_S = 60  # how often to look for apps to park while away
+PROC = Path(os.environ.get("PRESENCE_PROC", "/proc"))
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+_cic = None
+
+
+def chrome_helpers():
+    """chrome-idle-close loaded as a module, for its Chrome profile helpers. None
+    when it cannot be loaded; Chrome is then never parked."""
+    global _cic
+    if _cic is None:
+        try:
+            import importlib.machinery
+            import importlib.util
+
+            path = str(Path(os.path.realpath(__file__)).with_name("chrome-idle-close"))
+            loader = importlib.machinery.SourceFileLoader("chrome_idle_close", path)
+            spec = importlib.util.spec_from_loader("chrome_idle_close", loader)
+            mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+            loader.exec_module(mod)
+            _cic = mod
+        except Exception as e:  # noqa: BLE001
+            log(f'event=error error="chrome-idle-close not loaded: {e}"')
+            _cic = False
+    return _cic or None
+
+
+def proc_argv(pid: int) -> list[str]:
+    try:
+        raw = (PROC / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return []
+    argv = [a for a in raw.decode(errors="replace").split("\0") if a]
+    if len(argv) == 1 and " " in argv[0] and argv[0].startswith("/"):
+        argv = argv[0].split(" ")  # a rewritten process title
+    return argv
+
+
+def proc_cgroup(pid: int) -> str:
+    try:
+        return (PROC / str(pid) / "cgroup").read_text().strip().split("::", 1)[-1]
+    except OSError:
+        return ""
+
+
+def proc_ppid(pid: int) -> int:
+    try:
+        stat = (PROC / str(pid) / "stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def proc_start_ticks(pid: int) -> int:
+    """Start time in clock ticks since boot; tells a reused pid apart."""
+    try:
+        stat = (PROC / str(pid) / "stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def proc_uid(pid: int) -> int:
+    try:
+        return (PROC / str(pid)).stat().st_uid
+    except OSError:
+        return -1
+
+
+def unit_of_cgroup(cgroup: str) -> str:
+    return cgroup.rstrip("/").rsplit("/", 1)[-1]
+
+
+def unescape_unit(s: str) -> str:
+    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), s)
+
+
+def desktop_id_of_cgroup(cgroup: str) -> str | None:
+    """app-<id>@<random>.service or app-<id>-<pid>.scope -> <id>."""
+    unit = unit_of_cgroup(cgroup)
+    m = re.fullmatch(r"app-(.+)@[0-9a-zA-Z]*\.service", unit) or re.fullmatch(
+        r"app-(.+)-\d+\.scope", unit
+    )
+    return unescape_unit(m.group(1)) if m else None
+
+
+def desktop_exists(did: str) -> bool:
+    dirs = [os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))]
+    dirs += os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    return any(Path(d, "applications", f"{did}.desktop").exists() for d in dirs if d)
+
+
+def excluded(argv0: str, cgroup: str) -> bool:
+    text = f"{argv0} {cgroup}".lower()
+    return any(x in text for x in APP_EXCLUDE)
+
+
+def flag(argv: list[str], name: str) -> str | None:
+    for a in argv[1:]:
+        if a.startswith(f"--{name}="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def classify_proc(pid: int, argv: list[str], cgroup: str, uid: int) -> dict | None:
+    """The app to park for this process, or None. Only Oystein's own main app
+    processes in app.slice, never a helper (--type=) and never anything excluded."""
+    if uid != os.getuid() or not argv or "/app.slice/" not in cgroup:
+        return None
+    argv0 = argv[0]
+    if excluded(argv0, cgroup) or any(a.startswith("--type=") for a in argv):
+        return None
+    for name, path, fallback in APP_SPECS:
+        if argv0 == path:
+            did = desktop_id_of_cgroup(cgroup)
+            if not (did and desktop_exists(did)):
+                did = fallback if desktop_exists(fallback) else None
+            how = {"desktop": did} if did else {"argv": argv}
+            return {"key": name, "name": name, "pid": pid, "how": how}
+    if argv0.startswith(CHROME_DIR) and os.path.basename(argv0) == "chrome":
+        data = os.path.normpath(
+            os.path.expanduser(
+                flag(argv, "user-data-dir") or str(HOME / ".config/google-chrome")
+            )
+        )
+        prof = flag(argv, "profile-directory")
+        cls = flag(argv, "class")
+        cmd = [CHROME_LAUNCHER, f"--user-data-dir={data}"]
+        if prof:
+            cmd.append(f"--profile-directory={prof}")
+        if cls:
+            cmd.append(f"--class={cls}")
+        name = f"chrome:{cls or 'google-chrome'}"
+        return {
+            "key": f"chrome:{data}:{prof or '-'}",
+            "name": name,
+            "pid": pid,
+            "how": {"argv": cmd},
+            "chrome": {"data_dir": data, "profile_dir": prof},
+        }
+    return None
+
+
+def find_apps() -> list[dict]:
+    found = []
+    try:
+        entries = list(PROC.iterdir())
+    except OSError:
+        return []
+    for e in entries:
+        if not e.name.isdigit():
+            continue
+        pid = int(e.name)
+        app = classify_proc(pid, proc_argv(pid), proc_cgroup(pid), proc_uid(pid))
+        if app:
+            app["start"] = proc_start_ticks(pid)
+            found.append(app)
+    return found
+
+
+def busy_pids() -> set[int] | None:
+    """Pids playing audio, recording from a mic or holding a camera. None when
+    pactl fails, so nothing is parked."""
+    pids: set[int] = set()
+    for kind in ("sink-inputs", "source-outputs"):
+        out = run("pactl", "-f", "json", "list", kind, timeout=10)
+        try:
+            streams = json.loads(out) if out is not None else None
+        except ValueError:
+            streams = None
+        if not isinstance(streams, list):
+            return None
+        for s in streams:
+            if s.get("corked"):
+                continue
+            try:
+                pids.add(int((s.get("properties") or {}).get("application.process.id")))
+            except (TypeError, ValueError):
+                continue
+    try:
+        entries = list(PROC.iterdir())
+    except OSError:
+        return None
+    for e in entries:
+        if not e.name.isdigit():
+            continue
+        try:
+            fds = list((e / "fd").iterdir())
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(fd).startswith("/dev/video"):
+                    pids.add(int(e.name))
+                    break
+            except OSError:
+                continue
+    return pids
+
+
+def descends_from(pid: int, root: int) -> bool:
+    for _ in range(64):
+        if pid == root:
+            return True
+        if pid <= 1:
+            return False
+        pid = proc_ppid(pid)
+    return False
+
+
+def cgroup_procs(cgroup: str) -> list[int]:
+    try:
+        text = (CGROUP_ROOT / cgroup.lstrip("/") / "cgroup.procs").read_text()
+    except OSError:
+        return []
+    return [int(x) for x in text.split() if x.isdigit()]
+
+
+def foreign_procs(app: dict) -> list[int]:
+    """Processes in the app's own unit that are not the app or its children.
+    Closing the app would make systemd stop the unit and SIGTERM them too. On the
+    office desktop, Chrome's zygotes and crashpad sit in herdr-app's unit."""
+    pid = app["pid"]
+    return [
+        p
+        for p in cgroup_procs(proc_cgroup(pid))
+        if p != pid and not descends_from(p, pid)
+    ]
+
+
+def owner_of(pid: int, apps: list[dict]) -> dict | None:
+    """The app pid is a child of, or (for Chrome) a helper from the same install
+    folder, such as chrome_crashpad_handler, which is re-parented to init."""
+    for a in apps:
+        if descends_from(pid, a["pid"]):
+            return a
+        argv = proc_argv(pid)
+        if a["key"].startswith("chrome:") and argv and argv[0].startswith(CHROME_DIR):
+            return a
+    return None
+
+
+def chrome_restores(app: dict) -> int | None:
+    """Chrome's restore-on-startup value for the profile(s) this main process has
+    open (1 = continue where you left off). None when unknown."""
+    cic = chrome_helpers()
+    if cic is None:
+        return None
+    pol = cic.policy_restore()
+    if pol is not None:
+        return pol
+    c = app["chrome"]
+    dirs = (
+        [c["profile_dir"]]
+        if c["profile_dir"]
+        else cic.opened_profile_dirs(c["data_dir"])
+    )
+    for d in dirs:
+        try:
+            prefs = json.loads((Path(c["data_dir"]) / d / "Preferences").read_text())
+        except (OSError, ValueError):
+            return None
+        value = (prefs.get("session") or {}).get("restore_on_startup")
+        if value != 1:
+            return value
+    return 1
+
+
+def send_term(pid: int) -> bool:
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
+def pid_alive(pid: int, start: int) -> bool:
+    return (PROC / str(pid)).exists() and (not start or proc_start_ticks(pid) == start)
+
+
+def launch(how: dict) -> bool:
+    """Start an app again in its own app.slice unit, the way the launcher does."""
+    if how.get("desktop"):
+        cmd = ["kstart", "--application", how["desktop"]]
+    else:
+        cmd = ["kstart", "--", *how["argv"]]
+    return run(*cmd, timeout=30) is not None
+
+
+class AppPark:
+    """Closes Slack, Chrome, Tasklens, Claude Desktop and herdr-app after app_park_min
+    minutes in away, and starts again on here exactly the ones it closed.
+
+    Remote never parks and never starts anything. What was parked lives in
+    APP_PARK_FILE, so a detector restart still brings the apps back on here.
+    Starting happens on here whatever the switch and mode say. Each app gets one
+    SIGTERM to its main process, never SIGKILL; one that has not exited in 60 s is
+    left alone and dropped from the list.
+    """
+
+    def __init__(self):
+        self.last_scan = 0.0
+        self.noted: set[str] = set()  # log lines already written this away period
+        self.given_up: set[str] = set()  # apps that ignored SIGTERM this away period
+
+    def parked(self) -> list[dict]:
+        try:
+            data = json.loads(APP_PARK_FILE.read_text())
+            return [e for e in data if isinstance(e, dict) and "key" in e]
+        except (OSError, ValueError):
+            return []
+
+    def save(self, entries: list[dict]) -> None:
+        if not entries:
+            try:
+                APP_PARK_FILE.unlink()
+            except FileNotFoundError:
+                pass
+            return
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = APP_PARK_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(entries, indent=1) + "\n")
+        tmp.replace(APP_PARK_FILE)
+
+    def note(self, key: str, line: str) -> None:
+        if key not in self.noted:
+            self.noted.add(key)
+            log(line)
+
+    def follow(self, now: float, entries: list[dict]) -> list[dict]:
+        keep = []
+        for e in entries:
+            e = dict(e)  # the caller compares against the list it read
+            if e.get("status") == "closing":
+                if not pid_alive(e["pid"], e.get("start", 0)):
+                    e["status"] = "parked"
+                    log(
+                        f"action=app-park-exited app={e['name']} pid={e['pid']} "
+                        f"after_s={now - e['t']:.0f}"
+                    )
+                elif now - e["t"] > APP_EXIT_WAIT_S:
+                    log(
+                        f"action=app-park-still-running app={e['name']} pid={e['pid']} "
+                        f'reason="no exit {APP_EXIT_WAIT_S} s after SIGTERM, left alone"'
+                    )
+                    self.given_up.add(e["key"])  # no second SIGTERM this away period
+                    continue
+            keep.append(e)
+        return keep
+
+    def restart(self, entries: list[dict]) -> None:
+        running = {a["key"] for a in find_apps()} if entries else set()
+        for e in entries:
+            if e.get("status") != "parked":
+                continue
+            if e["key"] in running:
+                log(
+                    f'action=app-park-restart-skip app={e["name"]} reason="already running"'
+                )
+                continue
+            ok = launch(e["how"])
+            how = e["how"].get("desktop") or " ".join(e["how"].get("argv", []))
+            log(
+                f"action=app-park-restart app={e['name']} via={how!r} "
+                f"result={'ok' if ok else 'failed'}"
+            )
+
+    def tick(self, now: float, rec: dict, conf: dict[str, str]) -> None:
+        state = rec.get("state")
+        if state is None:
+            return
+        saved = self.parked()
+        entries = self.follow(now, saved)
+        if state == "here":
+            self.noted.clear()
+            self.given_up.clear()
+            self.last_scan = 0.0
+            if entries:
+                self.restart(entries)
+            self.save([])  # once, then forget
+            return
+        if entries != saved:
+            self.save(entries)
+        if state != "away":
+            self.noted.clear()
+            self.given_up.clear()
+            self.last_scan = 0.0
+            return
+        if not on(conf, "app_park"):
+            return
+        try:
+            minimum = float(conf.get("app_park_min", APP_PARK_MIN))
+        except ValueError:
+            minimum = APP_PARK_MIN
+        if now - rec.get("since", now) < minimum * 60:
+            return
+        if now - self.last_scan < APP_SCAN_S:
+            return
+        self.last_scan = now
+        live = conf.get("app_park_mode", "dry-run") == "live"
+        mode = "live" if live else "dry-run"
+        busy = busy_pids()
+        if busy is None:
+            self.note("pactl", 'action=app-park-skip app=all reason="pactl failed"')
+            return
+        done = {e["key"] for e in entries} | self.given_up
+        apps = [a for a in find_apps() if a["key"] not in done]
+        # Chrome first: on the office desktop its helpers sit in herdr-app's unit.
+        apps.sort(
+            key=lambda a: (not a["key"].startswith("chrome:"), a["name"] == "herdr-app")
+        )
+        # Apps closed (or, in dry-run, that would be closed) before this one.
+        gone = [e for e in entries if e.get("status") == "closing"]
+        for app in apps:
+            name, pid = app["name"], app["pid"]
+            why = None
+            after = ""
+            users = [p for p in busy if descends_from(p, pid)]
+            if users:
+                why = f"playing audio, using the mic or a camera (pid {users[0]})"
+            elif "chrome" in app and chrome_restores(app) != 1:
+                why = "Chrome does not restore its tabs on start"
+            else:
+                foreign = foreign_procs(app)
+                owners = [owner_of(q, gone) for q in foreign]
+                owned = foreign and all(owners)
+                if foreign and (live or not owned):
+                    why = (
+                        f"{len(foreign)} other processes in its unit (pid {foreign[0]}), "
+                        "waiting for them to exit"
+                    )
+                elif foreign:
+                    after = ", after " + "+".join(
+                        sorted({o["name"] for o in owners if o})
+                    )
+            if why:
+                self.note(
+                    f"skip:{app['key']}:{why[:20]}",
+                    f'action=app-park-skip mode={mode} app={name} pid={pid} reason="{why}"',
+                )
+                continue
+            reason = f"away {(now - rec['since']) / 60:.0f} min"
+            if not live:
+                gone.append(app)
+                self.note(
+                    f"would:{app['key']}",
+                    f"action=app-park-would mode=dry-run app={name} pid={pid} "
+                    f'start_with={app["how"]} reason="{reason}{after}"',
+                )
+                continue
+            entry = {
+                "key": app["key"],
+                "name": name,
+                "pid": pid,
+                "start": app.get("start", 0),
+                "how": app["how"],
+                "status": "closing",
+                "t": now,
+            }
+            entries.append(entry)
+            self.save(entries)  # record first, so a crash never loses the app
+            if send_term(pid):
+                gone.append(entry)
+                log(
+                    f"action=app-park-close mode=live app={name} pid={pid} via=SIGTERM "
+                    f'start_with={app["how"]} reason="{reason}"'
+                )
+            else:
+                entries.remove(entry)
+                self.save(entries)
+                log(
+                    f'action=app-park-close-failed app={name} pid={pid} reason="kill failed"'
+                )
+
+
 # ---------------------------------------------------------------- main loop
 
 
@@ -680,12 +1222,22 @@ def main() -> int:
         )
         for name, p in fooyin_players().items():
             print(f"fooyin: {name} {p['status']} pid={p['pid']}")
+        conf = read_conf()
+        print(
+            f"app park: {'on' if on(conf, 'app_park') else 'off'}, "
+            f"mode {conf.get('app_park_mode')}, after {conf.get('app_park_min')} min away"
+        )
+        for e in AppPark().parked():
+            print(f"  parked: {e['name']} pid={e['pid']} status={e.get('status')}")
+        for a in find_apps():
+            print(f"  candidate: {a['name']} pid={a['pid']} start_with={a['how']}")
         return 0
 
     rec = load_state()
     boost = Boost(rec)
     fy = Fooyin()
     voice = Voice()
+    park = AppPark()
 
     def stop(*_):
         boost.apply(False, time.time(), "presence-detect stopping")
@@ -706,7 +1258,7 @@ def main() -> int:
         li = last_local_input()
         if now - last_check >= CHECK_S or li != last_input:
             last_check, last_input = now, li
-            rec = check(now, rec, boost, fy, voice)
+            rec = check(now, rec, boost, fy, voice, park)
             held["rec"] = rec
         time.sleep(1)
 
@@ -717,7 +1269,12 @@ def want_boost(rec: dict, conf: dict[str, str]) -> bool:
 
 
 def check(
-    now: float, rec: dict, boost: Boost, fy: Fooyin, voice: Voice | None = None
+    now: float,
+    rec: dict,
+    boost: Boost,
+    fy: Fooyin,
+    voice: Voice | None = None,
+    park: AppPark | None = None,
 ) -> dict:
     """One check: read the signals, step the state, apply the actions. A failed check
     leaves the state unknown, so the boost goes off until a check works again."""
@@ -736,6 +1293,8 @@ def check(
         fy.tick(now, rec, on(conf, "fooyin_quit"))
         if voice is not None:
             voice.tick(rec, on(conf, "voice_unload"))
+        if park is not None:
+            park.tick(now, rec, conf)
     except Exception as e:  # keep watching; the next check retries
         log(f'event=error error="{e}"')
         try:
