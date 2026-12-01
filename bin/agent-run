@@ -216,8 +216,8 @@ status() {
 result() {
   log "result: $1"
   case $1 in
-    "left open"*|"waiting for an answer"*|"still working"*) status open "$(date '+%H:%M') $1";;
-    *) status waiting "$(date '+%H:%M') $1";;
+    "left open"*|"waiting for an answer"*|"still working"*) status open "$(TZ=Europe/Oslo date '+%H:%M') $1";;
+    *) status waiting "$(TZ=Europe/Oslo date '+%H:%M') $1";;
   esac
   exit "${2:-0}"
 }
