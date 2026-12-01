@@ -669,6 +669,187 @@ class AppParkRule(unittest.TestCase):
         self.assertEqual(len(self.terms), 5)  # one SIGTERM each, never more
 
 
+class FooyinPark(unittest.TestCase):
+    """A fooyin quit by fooyin_quit is started again on here through app park."""
+
+    NAME = "org.mpris.MediaPlayer2.fooyin"
+    INFO = {
+        "key": "fooyin:/home/o/.config/fooyin/fooyin.conf",
+        "name": "fooyin",
+        "kind": "fooyin",
+        "pid": 4242,
+        "start": 7,
+        "exe": "/usr/bin/fooyin",
+        "config": "/home/o/.config/fooyin/fooyin.conf",
+        "argv": ["/usr/bin/fooyin"],
+        "unit": "app-fooyin\\x2dold@1.service",
+        "how": {"desktop": "fooyin-old"},
+    }
+
+    def setUp(self):
+        names = (
+            "fooyin_players",
+            "run",
+            "fooyin_save_state",
+            "fooyin_park_info",
+            "running_fooyin_configs",
+            "launch",
+            "find_apps",
+            "pid_alive",
+            "APP_PARK_FILE",
+        )
+        self.orig = {k: getattr(pd, k) for k in names}
+        pd.APP_PARK_FILE = Path(_tmp) / "apps-parked"
+        pd.APP_PARK_FILE.unlink(missing_ok=True)
+        self.alive = {4242}
+        self.players = {self.NAME: {"status": "Paused", "pid": 4242}}
+        self.launches, self.calls = [], []
+        pd.fooyin_players = lambda: self.players
+        pd.run = lambda *cmd, **kw: self.calls.append(cmd) or ""
+        pd.fooyin_save_state = lambda *a: None
+        pd.fooyin_park_info = lambda pid: dict(self.INFO) if pid == 4242 else None
+        pd.running_fooyin_configs = lambda: set()
+        pd.launch = lambda how: self.launches.append(how) or True
+        pd.find_apps = lambda: []
+        pd.pid_alive = lambda pid, start: pid in self.alive
+        self.live = {"app_park": "1", "app_park_mode": "live"}
+
+    def tearDown(self):
+        for k, v in self.orig.items():
+            setattr(pd, k, v)
+
+    def quit_and_exit(self, fy, ap, conf):
+        """30 min remote, fooyin paused: it is recorded, quit, then exits."""
+        rec = {"state": "remote", "since": 0.0, "not_here_since": 0.0}
+        fy.tick(0.0, rec, True)
+        fy.tick(1800.0, rec, True)
+        ap.tick(1800.0, rec, conf)
+        self.assertEqual(self.calls[-1][-1], "Quit")
+        saved = ap.parked()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["status"], "closing")
+        self.players = {}
+        self.alive.clear()
+        fy.tick(1805.0, rec, True)
+        ap.tick(1805.0, rec, conf)
+        return rec
+
+    def test_quit_is_recorded(self):
+        fy, ap = pd.Fooyin(), pd.AppPark()
+        self.quit_and_exit(fy, ap, self.live)
+        saved = ap.parked()
+        self.assertEqual(len(saved), 1)
+        e = saved[0]
+        self.assertEqual(e["status"], "parked")
+        self.assertEqual(e["kind"], "fooyin")
+        self.assertEqual(e["config"], self.INFO["config"])
+        self.assertEqual(e["how"], {"desktop": "fooyin-old"})
+        self.assertEqual(e["argv"], ["/usr/bin/fooyin"])
+        self.assertEqual(self.launches, [])
+
+    def test_here_starts_it_once_and_clears(self):
+        fy, ap = pd.Fooyin(), pd.AppPark()
+        self.quit_and_exit(fy, ap, self.live)
+        here = {"state": "here", "since": 2000.0}
+        fy.tick(2000.0, here, True)
+        ap.tick(2000.0, here, self.live)
+        self.assertEqual(self.launches, [{"desktop": "fooyin-old"}])
+        self.assertFalse(pd.APP_PARK_FILE.exists())
+        fy.tick(2005.0, here, True)
+        ap.tick(2005.0, here, self.live)
+        self.assertEqual(len(self.launches), 1)
+
+    def test_remote_does_not_start_it(self):
+        fy, ap = pd.Fooyin(), pd.AppPark()
+        rec = self.quit_and_exit(fy, ap, self.live)
+        fy.tick(5000.0, rec, True)
+        ap.tick(5000.0, rec, self.live)
+        self.assertEqual(self.launches, [])
+        self.assertEqual(len(ap.parked()), 1)
+
+    def test_dry_run_does_not_start_it(self):
+        fy, ap = pd.Fooyin(), pd.AppPark()
+        dry = {"app_park": "1", "app_park_mode": "dry-run"}
+        self.quit_and_exit(fy, ap, dry)
+        ap.tick(2000.0, {"state": "here", "since": 2000.0}, dry)
+        self.assertEqual(self.launches, [])
+        self.assertFalse(pd.APP_PARK_FILE.exists())
+
+    def test_switch_off_does_not_start_it(self):
+        fy, ap = pd.Fooyin(), pd.AppPark()
+        self.quit_and_exit(fy, ap, self.live)
+        off = dict(self.live, app_park="0")
+        ap.tick(2000.0, {"state": "here", "since": 2000.0}, off)
+        self.assertEqual(self.launches, [])
+        self.assertFalse(pd.APP_PARK_FILE.exists())
+
+    def test_already_running_is_not_started(self):
+        fy, ap = pd.Fooyin(), pd.AppPark()
+        self.quit_and_exit(fy, ap, self.live)
+        pd.running_fooyin_configs = lambda: {Path(self.INFO["config"])}
+        ap.tick(2000.0, {"state": "here", "since": 2000.0}, self.live)
+        self.assertEqual(self.launches, [])
+
+    def test_no_exit_drops_the_record(self):
+        fy, ap = pd.Fooyin(), pd.AppPark()
+        rec = {"state": "away", "since": 0.0, "not_here_since": 0.0}
+        fy.tick(0.0, rec, True)
+        fy.tick(1800.0, rec, True)
+        self.assertEqual(len(ap.parked()), 1)
+        fy.tick(1800.0 + pd.FOOYIN_EXIT_WAIT_S + 1, rec, False)  # still alive
+        self.assertEqual(ap.parked(), [])
+
+
+class FooyinStartWith(unittest.TestCase):
+    """desktop_starts: which .desktop id really starts a given fooyin binary."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(dir=_tmp))
+        self.env = {k: os.environ.get(k) for k in ("XDG_DATA_HOME", "XDG_DATA_DIRS")}
+        user, system = self.d / "user", self.d / "system"
+        for base in (user, system):
+            (base / "applications").mkdir(parents=True)
+        os.environ["XDG_DATA_HOME"] = str(user)
+        os.environ["XDG_DATA_DIRS"] = str(system)
+        root = self.d / "fooyin-experimental"
+        (root / "bin").mkdir(parents=True)
+        self.portable = root / "bin/fooyin"
+        self.portable.write_text("")
+        (root / "bin/PORTABLE").write_text("")
+        self.normal = self.d / "usr/bin/fooyin"
+        self.normal.parent.mkdir(parents=True)
+        self.normal.write_text("")
+        wrapper = self.d / "wrapper"
+        wrapper.write_text(
+            f'#!/bin/sh\n[ {self.normal} -nt x ]\nexec "{root}/bin/fooyin" "$@"\n'
+        )
+        # The user .desktop shadows the system one with the same id.
+        (user / "applications/org.fooyin.fooyin.desktop").write_text(
+            f"[Desktop Entry]\nExec={wrapper} %F\n"
+        )
+        (system / "applications/org.fooyin.fooyin.desktop").write_text(
+            f"[Desktop Entry]\nExec={self.normal} %F\n"
+        )
+        (user / "applications/fooyin-old.desktop").write_text(
+            f"[Desktop Entry]\nExec={self.normal} %F\n"
+        )
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_desktop_ids(self):
+        f = pd.desktop_starts
+        self.assertTrue(f("org.fooyin.fooyin", self.portable))
+        self.assertFalse(f("org.fooyin.fooyin", self.normal))  # shadowed by wrapper
+        self.assertTrue(f("fooyin-old", self.normal))
+        self.assertFalse(f("fooyin-old", self.portable))
+        self.assertFalse(f("missing", self.normal))
+
+
 class AppClassify(unittest.TestCase):
     def setUp(self):
         self.orig = pd.desktop_exists
