@@ -1,0 +1,12 @@
+[Unit]
+Description=Mirror new music to the office STORAGE drive
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -w 30 /run/user/1000/music-sync-office.lock /usr/bin/rsync -a --delete --stats /mnt/nas/media/MUSIC/_incoming/ office:/run/media/oystein/STORAGE/MUSIC/_incoming/
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=12h
