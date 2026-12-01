@@ -196,12 +196,22 @@ T=
 # Status for the herdr window, as labels on the agent's terminal (herdr.agent-*). The next run
 # is written in Oslo time, the time the window shows, whatever the host's clock zone (castor: UTC).
 # state running | open (left open after a run, see last result) | waiting (between runs).
+# The same goes to $ODIR/status.json, which `agent-schedule status` reports: between runs the
+# window closes the agent's idle shell, and then the labels are gone with it.
 status() {
+  local nxt f=$ODIR/status.json last=${2:-} space=${SPACE:-}
+  nxt=$("$(dirname "$SELF")/agent-schedule" next "$NAME" 2>/dev/null)
+  if [ "$DRY" = 0 ]; then
+    [ -n "$last" ] || last=$(jq -r '.last_result // empty' "$f" 2>/dev/null)
+    [ -n "$space" ] || space=$(jq -r '.space // empty' "$f" 2>/dev/null)
+    jq -nc --arg agent "$NAME" --arg space "$space" --arg terminal "$T" --arg state "$1" --arg next "$nxt" \
+      --arg last "$last" --arg at "$(date -Is)" \
+      '{agent:$agent, space:$space, terminal:$terminal, state:$state, next_run:$next, last_result:$last, updated:$at}' \
+      > "$f.new" 2>/dev/null && mv -f "$f.new" "$f"
+  fi
   [ -n "$T" ] || return 0
-  local nxt
-  nxt=$(systemctl --user show "agent-run-$NAME.timer" -p NextElapseUSecRealtime --value 2>/dev/null)
   hc label "$T" herdr.agent="$NAME" herdr.agent-state="$1" \
-    herdr.agent-next-run="$(TZ=Europe/Oslo date -d "$nxt" '+%F %H:%M' 2>/dev/null)" ${2:+herdr.agent-last-result="$2"} >/dev/null 2>&1
+    herdr.agent-next-run="$nxt" ${2:+herdr.agent-last-result="$2"} >/dev/null 2>&1
 }
 result() {
   log "result: $1"
@@ -261,13 +271,34 @@ for t in $(hc ls --json | jq -r '.. | objects | select(has("address")) | .addres
 done
 [ -n "$terms" ] || ! herdr-app ls >/dev/null 2>&1 ||
   terms=$(herdr-app ls | jq -r --arg s "$SPACE" '.spaces[] | select(.id == $s) | .tabs[].terminals[].terminal')
+# Only the agent's own terminal (labelled by an earlier run, or named after the agent): another
+# terminal in the space may be one Oystein opened there, so with none of the agent's own a new
+# one starts below.
 T=
-for t in $terms; do case $(hc get "$t" --json | jq -r '.name // empty') in "$NAME"*) T=$t; break;; esac; done
-[ -n "$T" ] || T=$(echo "$terms" | head -1)
-[ -n "$T" ] || result "no terminal in space $SPACE" 1
+for t in $terms; do
+  case $(hc get "$t" --json | jq -r --arg n "$NAME" 'select(.state == "live") | if .labels["herdr.agent"] == $n then $n else (.name // "") end') in
+    "$NAME") T=$t; break;;
+  esac
+done
 F=$HOME/.config/herdr-app/mods/space-freeze/freeze.sh
 [ -f "$F" ] && bash "$F" list | jq -e --arg s "$SPACE" 'any(.[]; .space == $s)' >/dev/null &&
   result "space $SPACE is frozen; a scheduled agent's space must not be (thaw it or clear the freeze)" 1
+# Between runs a scheduled space has no terminal: the herdr window shows a Scheduled tab there
+# and closes the agent's idle shell once a run has ended (helm and space-folders). So start a
+# shell in the space; herdr-app gives it a tab of its own. The cwd does not matter (launch.sh
+# changes folder), and on castor the agents user cannot enter the agent user's folders.
+new_terminal() {
+  local d=$WORK; [ -d "$d" ] && [ -x "$d" ] || d=$HOME
+  T=$(hc run --json --bg --keep --no-parent --name "$NAME" --cwd "$d" --label "herdr.space=$SPACE" 2>/dev/null | jq -r '.address // empty')
+  [ -n "$T" ] || result "no terminal in space $SPACE, and hc run could not start one" 1
+  log "started terminal $T in space $SPACE"
+  sleep 2  # the shell's first prompt, before hc send types into it
+}
+[ -n "$T" ] || new_terminal
+# Mark the run at once and take back the done mark: the window closes an agent's shell only
+# while its state is waiting and agent-run has marked it done (herdr.agent-done, see the end).
+hc label "$T" herdr.agent-done= >/dev/null 2>&1
+status running
 
 # A Claude still open from an earlier run: end it when idle, skip this run when it is busy.
 if has_claude "$T"; then
@@ -281,11 +312,14 @@ fi
 START=$(date +%s)
 SID=$(cat /proc/sys/kernel/random/uuid)
 L=$(as_target launch "$WHY" "$SID" "$START") && [ -n "$L" ] || result "could not write launch.sh" 1
-if [ -n "$RUNAS" ]; then
-  # A login shell as the agent's user, so its ~/.profile PATH applies.
-  hc send "$T" "sudo -n -u $RUNAS -H -i bash $L" >/dev/null || result "hc send to $T failed" 1
-else
-  hc send "$T" "bash $L" >/dev/null || result "hc send to $T failed" 1
+# A login shell as the agent's user, so its ~/.profile PATH applies.
+cmd="bash $L"; [ -z "$RUNAS" ] || cmd="sudo -n -u $RUNAS -H -i bash $L"
+if ! hc send "$T" "$cmd" >/dev/null; then
+  # A window may have closed the old shell just as this run took it: start a new one, once.
+  [ "$(hc get "$T" --json 2>/dev/null | jq -r .state)" != live ] || result "hc send to $T failed" 1
+  log "terminal $T closed before the run started; starting a new one"
+  new_terminal; status running
+  hc send "$T" "$cmd" >/dev/null || result "hc send to $T failed" 1
 fi
 hc label "$T" herdr.scheduled-run= herdr.agent-run-started="$(date '+%F %H:%M')" >/dev/null 2>&1
 status running
@@ -321,4 +355,7 @@ if [ -z "$why" ] && [ -n "$cpid" ] && ps -o comm= --ppid "$cpid" 2>/dev/null | g
 fi
 [ -z "$why" ] || result "left open: $why (session $SID)" 0
 end_claude "$T"
+# The shell runs nothing now (no child process): mark it done, so the window may close it.
+tpid=$(hc get "$T" --json 2>/dev/null | jq -r '.pid // empty')
+[ -n "$tpid" ] && [ -z "$(pgrep -P "$tpid")" ] && hc label "$T" herdr.agent-done=1 >/dev/null 2>&1
 result "done in $(( ($(date +%s) - START) / 60 )) min, session $SID ended"
