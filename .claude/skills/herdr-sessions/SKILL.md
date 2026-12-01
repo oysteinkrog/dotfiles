@@ -245,6 +245,10 @@ agent-schedule sync                         # rewrite the timers after a Runs: l
 - SendMessage cannot reach it between runs. Use `agent-inbox`.
 - Its run log is `~/.local/share/agents/NAME/runs.log`. A run that stayed open says why
   (someone typed in it, questions for Oystein, something still running).
+- On castor, each company agent's home (`/home/mgr-*`) holds its tokens. Read only named
+  files there (its state file, runs.log, inbox, a verdict file). Never run a recursive grep
+  or find over a whole mgr-* home, since that reads the token files too (manager-security,
+  2026-12-01).
 
 Status for the herdr window: `agent-run` sets labels on the agent's terminal.
 - `herdr.agent`: the agent's name.
