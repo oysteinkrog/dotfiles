@@ -4,10 +4,14 @@ Documentation=file://%h/bin/presence-detect
 After=plasma-core.target
 
 [Service]
-# Writes ~/.local/state/presence/{state,log,heavy-build.override}. Quits fooyin only
-# through its own MPRIS Quit; never sends a signal to any app. On stop it removes the
-# build boost (builds.slice CPUWeight back to 20, override file removed).
-# Switches: ~/.config/presence.conf (fooyin_quit, build_boost, chrome_away_min).
+# Writes ~/.local/state/presence/{state,log,apps-parked,voice-unloaded,heavy-build.override}.
+# Quits fooyin only through its own MPRIS Quit, never a signal. App park (app_park_mode=live)
+# sends one SIGTERM, never SIGKILL, to Slack, Chrome, Tasklens, Claude Desktop and herdr-app
+# after a while away, and on here starts them again with kstart. A fooyin that fooyin_quit
+# quit is started again on here too, but only with app_park=1 and app_park_mode=live.
+# On stop it removes the build boost (builds.slice CPUWeight back to 20, override file removed).
+# Switches: ~/.config/presence.conf (fooyin_quit, build_boost, voice_unload, app_park,
+# app_park_min, app_park_mode, chrome_away_min).
 Slice=background.slice
 Type=simple
 ExecStartPre=/usr/bin/python3 %h/bin/presence-detect.test.py

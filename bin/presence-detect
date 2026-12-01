@@ -16,8 +16,9 @@ Files (PRESENCE_STATE_DIR, default ~/.local/state/presence):
                         updated, reason, and the timers below. Readers trust it only
                         while updated is recent.
   log                   one line per state change and per action taken.
-  apps-parked           JSON list of the apps app park closed: name, pid, status
-                        (closing or parked) and how to start it again.
+  apps-parked           JSON list of the apps app park closed, and of any fooyin
+                        that fooyin_quit quit: name, pid, status (closing or
+                        parked) and how to start it again.
   heavy-build.override  only while the build boost is on (away). heavy-build reads
                         HEAVY_BUILD_MAX_JOBS and HEAVY_BUILD_CPU_BUDGET from it, and
                         pressure-coordinator ignores desktop-app pressure for slow.
@@ -40,6 +41,16 @@ Actions (each can be turned off in ~/.config/presence.conf, key=value):
                   call fooyin's own MPRIS Quit. Never a signal, never a kill. After it
                   exits, set SavePlaybackState=true in its config (fooyin saves its
                   settings on exit, so the file is only edited while it is closed).
+                  Before the Quit, the fooyin is written to the apps-parked file:
+                  its binary, its config (the normal ~/.config/fooyin one or the
+                  portable one under ~/.local/opt/fooyin-experimental), its argv
+                  and its systemd unit, and how to start it again (the .desktop
+                  id of its unit when that .desktop starts this same fooyin, else
+                  the argv; the portable copy is started through its
+                  ~/.local/bin/fooyin-experimental wrapper). On here app park starts
+                  it again once, as for the other apps, but only while app_park=1,
+                  and in app_park_mode=dry-run it only logs that it would. Remote
+                  never starts it.
   build_boost=1   while away: builds.slice CPUWeight 20 -> 100 (systemctl --runtime),
                   and the override file above (jobs 11, CPU budget 32). On here or
                   remote: CPUWeight back to 20 and the file removed at once. Running
@@ -68,7 +79,9 @@ Actions (each can be turned off in ~/.config/presence.conf, key=value):
                   .desktop file, or Chrome's own profile flags), unless it already
                   runs, and the file is cleared. app_park_mode=dry-run (the default)
                   only logs what it would close; set app_park_mode=live to close.
-                  Starting on here happens whatever the switch and mode say.
+                  Starting the apps app park closed happens on here whatever the
+                  switch and mode say. A fooyin that fooyin_quit quit is the
+                  exception: it follows app_park and app_park_mode (see above).
 
 Signals:
   /run/local-input/last  mtime = last key press or click on local USB input,
@@ -87,6 +100,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -537,6 +551,116 @@ def fooyin_save_state(configs: list[Path] | None = None) -> None:
         log(f"action=fooyin-save-state config={c} SavePlaybackState=true")
 
 
+FOOYIN_PORTABLE_ROOT = HOME / ".local/opt/fooyin-experimental"
+FOOYIN_PORTABLE_WRAPPER = HOME / ".local/bin/fooyin-experimental"
+
+
+def desktop_file(did: str) -> Path | None:
+    """The .desktop file kstart --application <did> would use: the first in XDG order."""
+    dirs = [os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))]
+    dirs += os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    for d in dirs:
+        f = Path(d, "applications", f"{did}.desktop") if d else None
+        if f and f.exists():
+            return f
+    return None
+
+
+def desktop_starts(did: str, exe: Path) -> bool:
+    """True when the .desktop for did starts this binary: its Exec is the binary
+    itself, or, for a portable fooyin, a small script that names its folder (the
+    fooyin-experimental wrapper). A user .desktop can shadow the system one with the same
+    id, so the normal fooyin's unit id may start the portable one."""
+    f = desktop_file(did)
+    if f is None:
+        return False
+    try:
+        text = f.read_text(errors="replace")
+    except OSError:
+        return False
+    m = re.search(r"^Exec=(\S+)", text, re.M)
+    if not m:
+        return False
+    cmd = shutil.which(m.group(1)) or m.group(1)
+    if os.path.realpath(cmd) == os.path.realpath(exe):
+        return True
+    if not (exe.parent / "PORTABLE").exists():
+        return False
+    try:
+        if os.path.getsize(cmd) > 65536:
+            return False
+        script = Path(cmd).read_text(errors="replace")
+    except OSError:
+        return False
+    root = exe.parent.parent  # <root>/bin/fooyin
+    names = {str(root)}
+    if root.is_relative_to(HOME):
+        names.add(str(root.relative_to(HOME)))
+    return script.startswith("#!") and any(n in script for n in names)
+
+
+def fooyin_park_info(pid: int) -> dict | None:
+    """What app park needs to start this fooyin again: binary, config, argv, unit,
+    and how to start it. None when its process cannot be read."""
+    if pid <= 0:
+        return None
+    try:
+        exe = Path(os.readlink(PROC / str(pid) / "exe"))
+    except OSError:
+        return None
+    argv = proc_argv(pid)
+    config = fooyin_config_of(pid)
+    if not argv or config is None:
+        return None
+    cgroup = proc_cgroup(pid)
+    did = desktop_id_of_cgroup(cgroup)
+    portable = (exe.parent / "PORTABLE").exists()
+    if did and desktop_starts(did, exe):
+        how = {"desktop": did}
+    elif (
+        portable
+        and exe.is_relative_to(FOOYIN_PORTABLE_ROOT)
+        and FOOYIN_PORTABLE_WRAPPER.exists()
+    ):
+        # The wrapper sets its own TMPDIR (single-instance socket) and theme.
+        how = {"argv": [str(FOOYIN_PORTABLE_WRAPPER), *argv[1:]]}
+    else:
+        how = {"argv": argv}
+    return {
+        "key": f"fooyin:{config}",
+        "name": "fooyin-portable" if portable else "fooyin",
+        "kind": "fooyin",
+        "pid": pid,
+        "start": proc_start_ticks(pid),
+        "exe": str(exe),
+        "config": str(config),
+        "argv": argv,
+        "unit": unit_of_cgroup(cgroup),
+        "how": how,
+    }
+
+
+def fooyin_park_update(pid: int, status: str | None, now: float) -> None:
+    """Set the status of the fooyin entry for pid in the apps-parked file, or drop it
+    (status None). Also settles fooyin entries a restarted detector no longer
+    follows: parked once the process is gone, dropped after FOOYIN_EXIT_WAIT_S."""
+    entries = read_parked()
+    out = []
+    for e in entries:
+        if e.get("kind") == "fooyin" and e.get("status") == "closing":
+            if e.get("pid") == pid:
+                if status is None:
+                    continue
+                e = dict(e, status=status)
+            elif not pid_alive(e.get("pid", 0), e.get("start", 0)):
+                e = dict(e, status="parked")
+            elif now - e.get("t", now) > FOOYIN_EXIT_WAIT_S:
+                continue
+        out.append(e)
+    if out != entries:
+        write_parked(out)
+
+
 class Fooyin:
     def __init__(self):
         self.idle_since: dict[str, float] = {}
@@ -575,6 +699,20 @@ class Fooyin:
                 f"{rec['state']} for {(now - nh) / 60:.0f} min, fooyin {p['status']} "
                 f"for {idle / 60:.0f} min"
             )
+            info = fooyin_park_info(p["pid"])
+            if info is not None:
+                # Record first, so a crash never loses it.
+                entries = [e for e in read_parked() if e.get("key") != info["key"]]
+                write_parked(entries + [dict(info, status="closing", t=now)])
+                log(
+                    f"action=fooyin-park-record name={name} pid={p['pid']} "
+                    f"config={info['config']} start_with={info['how']}"
+                )
+            else:
+                log(
+                    f"action=fooyin-park-record-failed name={name} pid={p['pid']} "
+                    'reason="process not readable, it will not be started again"'
+                )
             r = run(
                 "busctl",
                 "--user",
@@ -593,19 +731,23 @@ class Fooyin:
 
     def follow_quits(self, now: float) -> None:
         for name, (pid, t0) in list(self.quitting.items()):
-            alive = pid > 0 and Path(f"/proc/{pid}").exists()
+            alive = pid > 0 and pid_alive(pid, 0)
             if not alive:
                 del self.quitting[name]
                 log(
                     f"action=fooyin-exited name={name} pid={pid} after_s={now - t0:.0f}"
                 )
+                fooyin_park_update(pid, "parked", now)
                 fooyin_save_state()
             elif now - t0 > FOOYIN_EXIT_WAIT_S:
                 del self.quitting[name]
+                fooyin_park_update(pid, None, now)
                 log(
                     f"action=fooyin-still-running name={name} pid={pid} "
                     f'reason="no exit {FOOYIN_EXIT_WAIT_S} s after Quit, left alone"'
                 )
+        if not self.quitting:
+            fooyin_park_update(-1, None, now)  # entries left by an earlier run
 
 
 # ---------------------------------------------------------------- voice apps
@@ -1003,13 +1145,36 @@ def launch(how: dict) -> bool:
     return run(*cmd, timeout=30) is not None
 
 
+def read_parked() -> list[dict]:
+    try:
+        data = json.loads(APP_PARK_FILE.read_text())
+        return [e for e in data if isinstance(e, dict) and "key" in e]
+    except (OSError, ValueError):
+        return []
+
+
+def write_parked(entries: list[dict]) -> None:
+    if not entries:
+        try:
+            APP_PARK_FILE.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = APP_PARK_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, indent=1) + "\n")
+    tmp.replace(APP_PARK_FILE)
+
+
 class AppPark:
     """Closes Slack, Chrome, Tasklens, Claude Desktop and herdr-app after app_park_min
     minutes in away, and starts again on here exactly the ones it closed.
 
     Remote never parks and never starts anything. What was parked lives in
     APP_PARK_FILE, so a detector restart still brings the apps back on here.
-    Starting happens on here whatever the switch and mode say. Each app gets one
+    Starting happens on here whatever the switch and mode say, except for a fooyin
+    that Fooyin quit (kind fooyin): that one starts only with app_park=1 and
+    app_park_mode=live, and in dry-run is only logged. Each app gets one
     SIGTERM to its main process, never SIGKILL; one that has not exited in 60 s is
     left alone and dropped from the list.
     """
@@ -1020,23 +1185,10 @@ class AppPark:
         self.given_up: set[str] = set()  # apps that ignored SIGTERM this away period
 
     def parked(self) -> list[dict]:
-        try:
-            data = json.loads(APP_PARK_FILE.read_text())
-            return [e for e in data if isinstance(e, dict) and "key" in e]
-        except (OSError, ValueError):
-            return []
+        return read_parked()
 
     def save(self, entries: list[dict]) -> None:
-        if not entries:
-            try:
-                APP_PARK_FILE.unlink()
-            except FileNotFoundError:
-                pass
-            return
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = APP_PARK_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(entries, indent=1) + "\n")
-        tmp.replace(APP_PARK_FILE)
+        write_parked(entries)
 
     def note(self, key: str, line: str) -> None:
         if key not in self.noted:
@@ -1047,6 +1199,9 @@ class AppPark:
         keep = []
         for e in entries:
             e = dict(e)  # the caller compares against the list it read
+            if e.get("kind") == "fooyin":
+                keep.append(e)  # Fooyin follows its own quit
+                continue
             if e.get("status") == "closing":
                 if not pid_alive(e["pid"], e.get("start", 0)):
                     e["status"] = "parked"
@@ -1064,10 +1219,36 @@ class AppPark:
             keep.append(e)
         return keep
 
-    def restart(self, entries: list[dict]) -> None:
-        running = {a["key"] for a in find_apps()} if entries else set()
+    def restart_fooyin(self, e: dict, conf: dict[str, str]) -> None:
+        how = e["how"].get("desktop") or " ".join(e["how"].get("argv", []))
+        if not on(conf, "app_park"):
+            log(f'action=app-park-restart-skip app={e["name"]} reason="app_park=0"')
+            return
+        if e.get("config") in {str(c) for c in running_fooyin_configs()}:
+            log(
+                f'action=app-park-restart-skip app={e["name"]} reason="already running"'
+            )
+            return
+        if conf.get("app_park_mode", "dry-run") != "live":
+            log(
+                f"action=app-park-would-restart mode=dry-run app={e['name']} "
+                f"via={how!r}"
+            )
+            return
+        ok = launch(e["how"])
+        log(
+            f"action=app-park-restart app={e['name']} via={how!r} "
+            f"result={'ok' if ok else 'failed'}"
+        )
+
+    def restart(self, entries: list[dict], conf: dict[str, str]) -> None:
+        apps = [e for e in entries if e.get("kind") != "fooyin"]
+        running = {a["key"] for a in find_apps()} if apps else set()
         for e in entries:
             if e.get("status") != "parked":
+                continue
+            if e.get("kind") == "fooyin":
+                self.restart_fooyin(e, conf)
                 continue
             if e["key"] in running:
                 log(
@@ -1092,7 +1273,7 @@ class AppPark:
             self.given_up.clear()
             self.last_scan = 0.0
             if entries:
-                self.restart(entries)
+                self.restart(entries, conf)
             self.save([])  # once, then forget
             return
         if entries != saved:
