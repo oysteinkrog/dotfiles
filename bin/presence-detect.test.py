@@ -381,5 +381,323 @@ class VoiceRule(unittest.TestCase):
         self.assertTrue(pd.on(pd.read_conf(), "voice_unload"))
 
 
+APP = "/user.slice/user-1000.slice/user@1000.service/app.slice/"
+UID = os.getuid()
+# pid: (argv, cgroup, uid). The first five are the apps to park.
+PROCS = {
+    101: (["/usr/lib/slack/slack", "-s"], APP + "app-slack-101.scope", UID),
+    102: (
+        [
+            "/opt/google/chrome/chrome",
+            "--profile-directory=Default",
+            "--class=chrome-work",
+        ],
+        APP + "app-com.google.Chrome-102.scope",
+        UID,
+    ),
+    103: (
+        ["/usr/bin/tasklens"],
+        APP + "app-io.github.oysteinkrog.Tasklens@ab.service",
+        UID,
+    ),
+    104: (
+        ["/usr/lib/claude-desktop/claude-desktop", "--ozone-platform=wayland"],
+        APP + "app-com.anthropic.Claude-104.scope",
+        UID,
+    ),
+    105: (
+        [str(Path.home() / ".local/bin/herdr-app")],
+        APP + "app-herdr\\x2dapp@cd.service",
+        UID,
+    ),
+    # Never chosen.
+    201: (
+        ["/usr/bin/kwin_wayland", "--wayland-fd"],
+        "/user.slice/session.slice/x",
+        UID,
+    ),
+    202: (["/usr/bin/plasmashell"], APP + "plasma-plasmashell.service", UID),
+    203: (["/usr/bin/Xwayland", ":0"], APP + "app-Xwayland.scope", UID),
+    204: (
+        [str(Path.home() / ".local/bin/herdr-core"), "hold"],
+        APP + "hc-hold-1.service",
+        UID,
+    ),
+    205: (
+        ["/home/o/apps/comfyui/.venv/bin/python", "main.py"],
+        APP + "comfyui.service",
+        UID,
+    ),
+    206: (["/usr/bin/python3", "meetrec"], APP + "meetrec.service", UID),
+    207: (["/usr/bin/ytring"], APP + "ytring.service", UID),
+    208: (["/usr/bin/voxtype"], APP + "voxtype.service", UID),
+    209: (["/usr/bin/fooyin"], APP + "app-fooyin@1.service", UID),
+    210: (
+        [str(Path.home() / ".local/share/claude/versions/2.1.332"), "--resume", "x"],
+        "/user.slice/user-1000.slice/user@1000.service/claude.slice/claude-1.scope",
+        UID,
+    ),
+    211: (["/usr/lib/slack/slack"], APP + "../builds.slice/job-1.scope", UID),
+    212: (
+        ["/usr/lib/slack/slack", "--type=renderer"],
+        APP + "app-slack@1.service",
+        UID,
+    ),
+    213: (
+        ["/opt/google/chrome/chrome", "--type=gpu-process"],
+        APP + "app-herdr\\x2dapp@cd.service",
+        UID,
+    ),
+    214: (
+        ["/usr/bin/tasklens"],
+        APP + "app-io.github.oysteinkrog.Tasklens@1.service",
+        UID + 1,
+    ),
+    215: (
+        ["/opt/google/chrome/chrome", "--headless"],
+        "/user.slice/user-1000.slice/user@1000.service/claude.slice/claude-9.scope",
+        UID,
+    ),
+}
+
+
+def fake_find_apps(procs=PROCS):
+    out = []
+    for pid, (argv, cg, uid) in procs.items():
+        a = pd.classify_proc(pid, argv, cg, uid)
+        if a:
+            out.append(a)
+    return out
+
+
+class AppParkRule(unittest.TestCase):
+    def setUp(self):
+        self.orig = {
+            k: getattr(pd, k)
+            for k in (
+                "find_apps",
+                "busy_pids",
+                "send_term",
+                "pid_alive",
+                "launch",
+                "foreign_procs",
+                "chrome_restores",
+                "desktop_exists",
+                "APP_PARK_FILE",
+            )
+        }
+        pd.APP_PARK_FILE = Path(_tmp) / "apps-parked"
+        pd.APP_PARK_FILE.unlink(missing_ok=True)
+        self.running = dict(PROCS)
+        self.terms, self.launches = [], []
+        pd.find_apps = lambda: fake_find_apps(self.running)
+        pd.busy_pids = lambda: set()
+        pd.send_term = lambda pid: self.terms.append(pid) or True
+        pd.pid_alive = lambda pid, start: pid in self.running
+        pd.launch = lambda how: self.launches.append(how) or True
+        pd.foreign_procs = lambda app: []
+        pd.chrome_restores = lambda app: 1
+        pd.desktop_exists = lambda did: True
+        self.live = {"app_park": "1", "app_park_min": "20", "app_park_mode": "live"}
+
+    def tearDown(self):
+        for k, v in self.orig.items():
+            setattr(pd, k, v)
+
+    def away(self, mins):
+        return {"state": "away", "since": 0.0}, mins * 60.0
+
+    def test_conf_defaults_on_and_dry_run(self):
+        conf = pd.read_conf()
+        self.assertTrue(pd.on(conf, "app_park"))
+        self.assertEqual(conf["app_park_mode"], "dry-run")
+        self.assertEqual(conf["app_park_min"], "20")
+
+    def test_away_under_minimum_does_nothing(self):
+        ap = pd.AppPark()
+        rec, now = self.away(19.9)
+        ap.tick(now, rec, self.live)
+        self.assertEqual(self.terms, [])
+        self.assertFalse(pd.APP_PARK_FILE.exists())
+
+    def test_away_past_minimum_parks_listed_apps_only(self):
+        ap = pd.AppPark()
+        rec, now = self.away(20)
+        ap.tick(now, rec, self.live)
+        self.assertEqual(sorted(self.terms), [101, 102, 103, 104, 105])
+        self.assertEqual(self.terms[0], 102)  # Chrome first
+        self.assertEqual(self.terms[-1], 105)  # herdr-app last
+        saved = {e["name"]: e for e in ap.parked()}
+        self.assertEqual(
+            set(saved),
+            {"slack", "chrome:chrome-work", "tasklens", "claude-desktop", "herdr-app"},
+        )
+        self.assertEqual(saved["slack"]["how"], {"desktop": "slack"})
+        self.assertEqual(saved["herdr-app"]["how"], {"desktop": "herdr-app"})
+        self.assertIn(
+            "--profile-directory=Default", saved["chrome:chrome-work"]["how"]["argv"]
+        )
+        # The apps exit; a later check marks them parked and closes nothing more.
+        for pid in (101, 102, 103, 104, 105):
+            del self.running[pid]
+        ap.tick(now + 61, rec, self.live)
+        self.assertEqual(len(self.terms), 5)
+        self.assertEqual({e["status"] for e in ap.parked()}, {"parked"})
+
+    def test_dry_run_closes_nothing(self):
+        ap = pd.AppPark()
+        rec, now = self.away(60)
+        ap.tick(now, rec, dict(self.live, app_park_mode="dry-run"))
+        ap.tick(now, rec, {})  # no keys: default mode is dry-run
+        self.assertEqual(self.terms, [])
+        self.assertFalse(pd.APP_PARK_FILE.exists())
+
+    def test_switch_off_closes_nothing(self):
+        rec, now = self.away(60)
+        pd.AppPark().tick(now, rec, dict(self.live, app_park="0"))
+        self.assertEqual(self.terms, [])
+
+    def test_busy_app_and_waiting_unit_are_skipped(self):
+        pd.busy_pids = lambda: {101}  # slack in a huddle
+        pd.foreign_procs = lambda app: [213] if app["pid"] == 105 else []
+        rec, now = self.away(30)
+        pd.AppPark().tick(now, rec, self.live)
+        self.assertEqual(sorted(self.terms), [102, 103, 104])
+
+    def test_chrome_without_tab_restore_is_skipped(self):
+        pd.chrome_restores = lambda app: 5
+        rec, now = self.away(30)
+        pd.AppPark().tick(now, rec, self.live)
+        self.assertNotIn(102, self.terms)
+
+    def test_pactl_failure_parks_nothing(self):
+        pd.busy_pids = lambda: None
+        rec, now = self.away(30)
+        pd.AppPark().tick(now, rec, self.live)
+        self.assertEqual(self.terms, [])
+
+    def test_remote_neither_parks_nor_restarts(self):
+        ap = pd.AppPark()
+        rec, now = self.away(30)
+        ap.tick(now, rec, self.live)
+        for pid in (101, 102, 103, 104, 105):
+            del self.running[pid]
+        self.terms.clear()
+        ap.tick(now + 5000, {"state": "remote", "since": 0.0}, self.live)
+        self.assertEqual(self.terms, [])
+        self.assertEqual(self.launches, [])
+        self.assertEqual(len(ap.parked()), 5)
+
+    def test_here_restarts_exactly_the_parked_set_and_clears_the_file(self):
+        ap = pd.AppPark()
+        ap.save(
+            [
+                {
+                    "key": "slack",
+                    "name": "slack",
+                    "pid": 901,
+                    "how": {"desktop": "slack"},
+                    "status": "parked",
+                    "t": 0.0,
+                },
+                {
+                    "key": "c",
+                    "name": "chrome:chrome-work",
+                    "pid": 902,
+                    "how": {
+                        "argv": [
+                            "/usr/bin/google-chrome-stable",
+                            "--profile-directory=Default",
+                        ]
+                    },
+                    "status": "parked",
+                    "t": 0.0,
+                },
+                # SIGTERM sent but it never exited: still running, not started again.
+                {
+                    "key": "tasklens",
+                    "name": "tasklens",
+                    "pid": 103,
+                    "how": {"desktop": "io.github.oysteinkrog.Tasklens"},
+                    "status": "closing",
+                    "t": 0.0,
+                },
+            ]
+        )
+        self.running = {103: PROCS[103]}  # tasklens never exited
+        ap.tick(10.0, {"state": "here", "since": 10.0}, {})
+        self.assertEqual(
+            self.launches,
+            [
+                {"desktop": "slack"},
+                {
+                    "argv": [
+                        "/usr/bin/google-chrome-stable",
+                        "--profile-directory=Default",
+                    ]
+                },
+            ],
+        )
+        self.assertFalse(pd.APP_PARK_FILE.exists())
+        ap.tick(20.0, {"state": "here", "since": 10.0}, {})
+        self.assertEqual(len(self.launches), 2)  # once only
+
+    def test_here_skips_an_app_already_running(self):
+        ap = pd.AppPark()
+        ap.save(
+            [
+                {
+                    "key": "slack",
+                    "name": "slack",
+                    "pid": 901,
+                    "how": {"desktop": "slack"},
+                    "status": "parked",
+                    "t": 0.0,
+                }
+            ]
+        )
+        ap.tick(10.0, {"state": "here", "since": 10.0}, {})  # 101 slack runs again
+        self.assertEqual(self.launches, [])
+        self.assertFalse(pd.APP_PARK_FILE.exists())
+
+    def test_app_that_does_not_exit_is_left_alone(self):
+        ap = pd.AppPark()
+        rec, now = self.away(30)
+        ap.tick(now, rec, self.live)
+        ap.tick(now + 61, rec, self.live)  # all still running after 60 s
+        self.assertEqual(ap.parked(), [])
+        self.assertEqual(len(self.terms), 5)  # one SIGTERM each, never more
+
+
+class AppClassify(unittest.TestCase):
+    def setUp(self):
+        self.orig = pd.desktop_exists
+        pd.desktop_exists = lambda did: True
+
+    def tearDown(self):
+        pd.desktop_exists = self.orig
+
+    def test_excluded_processes_are_never_chosen(self):
+        for pid, (argv, cg, uid) in PROCS.items():
+            got = pd.classify_proc(pid, argv, cg, uid)
+            if pid >= 200:
+                self.assertIsNone(got, argv)
+            else:
+                self.assertIsNotNone(got, argv)
+
+    def test_desktop_id_from_unit(self):
+        f = pd.desktop_id_of_cgroup
+        self.assertEqual(f(APP + "app-slack-13976.scope"), "slack")
+        self.assertEqual(f(APP + "app-herdr\\x2dapp@84892139.service"), "herdr-app")
+        self.assertEqual(
+            f(APP + "app-io.github.oysteinkrog.Tasklens@395dd125.service"),
+            "io.github.oysteinkrog.Tasklens",
+        )
+        self.assertEqual(
+            f(APP + "app-com.anthropic.Claude-13969.scope"), "com.anthropic.Claude"
+        )
+        self.assertIsNone(f(APP + "hc-hold-052b690e.service"))
+
+
 if __name__ == "__main__":
     unittest.main()
