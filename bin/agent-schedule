@@ -4,6 +4,11 @@
 # Usage: agent-schedule sync     write or remove timers so they match the agent files
 #        agent-schedule list --json  one JSON line per agent, for the herdr window
 #        agent-schedule list     the scheduled agents on this desktop and their next run
+#        agent-schedule next NAME    NAME's next timer run, "YYYY-MM-DD HH:MM" in Oslo time
+#        agent-schedule status       JSON array: the status.json that agent-run keeps for each
+#                                    agent it ran here (space, state, last result), with the next
+#                                    run and the state read fresh. The herdr window reads this
+#                                    (helm and space-folders: the Scheduled tab and the clock tag).
 #
 # An agent is scheduled on this desktop when its file has a **Runs:** line with one or more
 # systemd calendar times in backticks, and its **Runs on:** line names this desktop
@@ -43,6 +48,25 @@ aread() {
   else cat "$HOME/.local/share/agents/$1/$2" 2>/dev/null; fi
 }
 times() { sed -n 's/^\*\*Runs:\*\* *//p' "$(deffile "$1")" | head -1 | grep -o '`[^`]*`' | tr -d '`'; }
+# NAME's next timer run in Oslo time, empty without a timer. systemd leaves NextElapseUSecRealtime
+# empty while the timer's service runs (castor, 2026-12-01), and agent-run asks during its own
+# run, so then each OnCalendar line of the timer is asked and the earliest wins.
+next_run() {
+  local u="agent-run-$1.timer" n c t best=
+  n=$(systemctl --user show "$u" -p NextElapseUSecRealtime --value 2>/dev/null)
+  if [ -z "$n" ]; then
+    # An empty OnCalendar= (in a drop-in) clears the lines before it.
+    while IFS= read -r c; do
+      t=$(systemd-analyze calendar "$c" 2>/dev/null | sed -n 's/^ *Next elapse: *//p' | head -1)
+      [ -n "$t" ] && t=$(date -d "$t" +%s 2>/dev/null) || continue
+      { [ -z "$best" ] || [ "$t" -lt "$best" ]; } && best=$t
+    done < <(systemctl --user cat "$u" 2>/dev/null | sed -n 's/^OnCalendar=//p' \
+      | awk '$0 == "" {n = 0; next} {l[n++] = $0} END {for (i = 0; i < n; i++) print l[i]}')
+    [ -n "$best" ] || return 0
+    n="@$best"
+  fi
+  TZ=Europe/Oslo date -d "$n" '+%F %H:%M' 2>/dev/null
+}
 
 case ${1:-} in
   sync)
@@ -73,8 +97,7 @@ case ${1:-} in
   list)
     json=0; [ "${2:-}" = --json ] && json=1
     for n in $(agents); do
-      nxt=$(systemctl --user show "agent-run-$n.timer" -p NextElapseUSecRealtime --value 2>/dev/null)
-      nxt=$(date -d "$nxt" '+%F %H:%M' 2>/dev/null)
+      nxt=$(next_run "$n")
       last=$(aread "$n" runs.log | grep 'result:' | tail -1)
       d=$HOME/.local/share/agents/$n
       running=false; flock -n "$d/run.lock" true 2>/dev/null || running=true
@@ -90,5 +113,21 @@ case ${1:-} in
       fi
     done
     ;;
-  *) sed -n 2,10p "$0"; exit 2;;
+  next)
+    next_run "${2:?usage: agent-schedule next NAME}" ;;
+  status)
+    # agent-run writes ~/.local/share/agents/NAME/status.json for every agent it runs as this
+    # user (castor: the agents user, also for agents that run as their own user).
+    for f in "$HOME"/.local/share/agents/*/status.json; do
+      [ -f "$f" ] || continue
+      d=$(dirname "$f"); n=$(basename "$d")
+      # An agent that lost its timer is not scheduled here any more, whatever its old file says.
+      systemctl --user cat "agent-run-$n.timer" >/dev/null 2>&1 || continue
+      # Only a held lock (exit 75) means a run; another flock error (no access) does not.
+      running=false; flock -n -E 75 "$d/run.lock" true 2>/dev/null; [ $? = 75 ] && running=true
+      jq -c --arg next "$(next_run "$n")" --argjson running $running \
+        '. + {next_run: (if $next == "" then .next_run else $next end), running: $running,
+              state: (if $running then "running" elif .state == "running" then "waiting" else .state end)}' "$f" 2>/dev/null
+    done | jq -sc . ;;
+  *) sed -n 2,14p "$0"; exit 2;;
 esac
