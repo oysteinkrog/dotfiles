@@ -1,0 +1,17 @@
+[Unit]
+Description=fooyin
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=WAYLAND_DISPLAY=wayland-1
+Environment=DISPLAY=:0
+ExecStart=/home/oystein/.local/opt/fooyin-experimental/bin/fooyin
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
