@@ -16,6 +16,8 @@ Files (PRESENCE_STATE_DIR, default ~/.local/state/presence):
                         updated, reason, and the timers below. Readers trust it only
                         while updated is recent.
   log                   one line per state change and per action taken.
+  lock-wallpaper        JSON: the kscreenlockerrc values the lock wallpaper swap
+                        replaced, and when it turned the monitors off.
   apps-parked           JSON list of the apps app park closed, and of any fooyin
                         that fooyin_quit quit: name, pid, status (closing or
                         parked) and how to start it again.
@@ -82,6 +84,21 @@ Actions (each can be turned off in ~/.config/presence.conf, key=value):
                   Starting the apps app park closed happens on here whatever the
                   switch and mode say. A fooyin that fooyin_quit quit is the
                   exception: it follows app_park and app_park_mode (see above).
+  wallpaper_away=1  stop the shader lock screen from using the GPU when not here
+  wallpaper_away_mode=dry-run
+  wallpaper_away_image=file:///usr/share/wallpapers/cachyos-wallpapers/north.png
+                  (Oystein, 2026-12-02; the shader drew 200 W at 80% SM all morning).
+                  kscreenlocker_greet reads kscreenlockerrc only at start, so: when
+                  not here (remote or away) [Greeter] WallpaperPlugin becomes
+                  org.kde.image with the image above, for lock screens started from
+                  then on (KWin starts one when an RDP session ends); and on away the
+                  monitors go DPMS off, for the lock screen already up (again every
+                  10 min if they came back on). An RDP client turns them on at once,
+                  since KRDP streams a DPMS-off monitor black. On here the monitors
+                  come on and the saved values (lock-wallpaper file) go back exactly,
+                  unless changed by hand meanwhile. Putting back happens whatever the
+                  switch and mode say. dry-run (the default) only logs wallpaper-would
+                  lines; set wallpaper_away_mode=live to act.
 
 Signals:
   /run/local-input/last  mtime = last key press or click on local USB input,
@@ -185,6 +202,8 @@ def read_conf() -> dict[str, str]:
         "app_park": "1",
         "app_park_min": str(APP_PARK_MIN),
         "app_park_mode": "dry-run",
+        "wallpaper_away": "1",
+        "wallpaper_away_mode": "dry-run",
     }
     try:
         for line in CONF.read_text().splitlines():
@@ -1370,6 +1389,226 @@ class AppPark:
                 )
 
 
+# ---------------------------------------------------------------- lock screen wallpaper
+
+LOCK_RC = "kscreenlockerrc"
+LOCK_PLUGIN_KEY = (("Greeter",), "WallpaperPlugin")
+LOCK_IMAGE_PLUGIN = "org.kde.image"
+LOCK_IMAGE_KEY = (("Greeter", "Wallpaper", LOCK_IMAGE_PLUGIN, "General"), "Image")
+LOCK_IMAGE_DEFAULT = "file:///usr/share/wallpapers/cachyos-wallpapers/north.png"
+LOCK_WALLPAPER_FILE = STATE_DIR / "lock-wallpaper"
+DPMS_REAPPLY_S = 600  # while away, turn the monitors off again if they came back on
+ABSENT = "__presence_absent__"
+
+
+def kconf_read(key: tuple[tuple[str, ...], str]) -> str | None:
+    """A kscreenlockerrc value, or None when the key is not there."""
+    groups, name = key
+    args = ["kreadconfig6", "--file", LOCK_RC]
+    for g in groups:
+        args += ["--group", g]
+    out = run(*args, "--key", name, "--default", ABSENT)
+    if out is None:  # a failed read must never pass for "not there"
+        raise OSError(f"kreadconfig6 failed for {name}")
+    return None if out == ABSENT else out
+
+
+def kconf_write(key: tuple[tuple[str, ...], str], value: str | None) -> bool:
+    """Set a kscreenlockerrc value; None deletes the key."""
+    groups, name = key
+    args = ["kwriteconfig6", "--file", LOCK_RC]
+    for g in groups:
+        args += ["--group", g]
+    args += ["--key", name]
+    args += ["--delete"] if value is None else [value]
+    return run(*args) is not None
+
+
+def wayland_env() -> None:
+    """kscreen-doctor needs WAYLAND_DISPLAY; the unit may start before it is set."""
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return
+    rt = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    socks = sorted(p.name for p in rt.glob("wayland-*") if not p.name.endswith(".lock"))
+    if socks:
+        os.environ["WAYLAND_DISPLAY"] = socks[0]
+
+
+def dpms_set(mode: str) -> bool:
+    wayland_env()
+    return run("kscreen-doctor", "--dpms", mode, timeout=10) is not None
+
+
+def dpms_any_on() -> bool | None:
+    """True when a monitor is in DPMS on, None when kscreen-doctor gives no answer."""
+    wayland_env()
+    out = run("kscreen-doctor", "--dpms", "show", timeout=10)
+    if out is None:
+        return None
+    modes = [
+        line.rsplit(":", 1)[-1].strip() for line in out.splitlines() if ":" in line
+    ]
+    return any(m == "on" for m in modes) if modes else None
+
+
+class LockWallpaper:
+    """Stops the shader lock screen from using the GPU while Oystein is not here
+    (Oystein, 2026-12-02: a still image when away, the shader back on return).
+
+    kscreenlocker_greet reads kscreenlockerrc only when it starts, so a change does not
+    reach a lock screen that is already up. Two parts:
+      - Not here (remote or away): [Greeter] WallpaperPlugin becomes org.kde.image with
+        wallpaper_away_image. Lock screens started from then on are still, which covers
+        the one KWin starts when an RDP session ends. The old values are saved in the
+        lock-wallpaper file first and put back exactly on here, unless they were
+        changed by hand in between.
+      - Away: the monitors go DPMS off (kscreen-doctor --dpms off), for the lock screen
+        that was already up. Turned off again every 10 min while away if they came on.
+        Turned on as soon as an RDP client connects (KRDP streams a DPMS-off monitor
+        black) and on here.
+    Putting things back (here, an RDP client) happens whatever the switch and mode say.
+    wallpaper_away_mode=dry-run (the default) only logs wallpaper-would lines.
+    """
+
+    def __init__(self):
+        self.would: set[str] = set()  # dry-run lines already logged this period
+
+    def load(self) -> dict:
+        try:
+            d = json.loads(LOCK_WALLPAPER_FILE.read_text())
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save(self, d: dict) -> None:
+        if not d:
+            LOCK_WALLPAPER_FILE.unlink(missing_ok=True)
+            return
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = LOCK_WALLPAPER_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d) + "\n")
+        tmp.replace(LOCK_WALLPAPER_FILE)
+
+    def would_log(self, what: str, line: str) -> None:
+        if what not in self.would:
+            self.would.add(what)
+            log(line)
+
+    def tick(self, now: float, rec: dict, sig: dict, conf: dict[str, str]) -> None:
+        state = rec.get("state")
+        if state is None:
+            return
+        clients = sig.get("rdp_clients") or []
+        d = self.load()
+        live = conf.get("wallpaper_away_mode", "dry-run") == "live"
+        enabled = on(conf, "wallpaper_away")
+
+        # Monitors back on: an RDP client (a DPMS-off monitor streams black) or here.
+        if d.get("dpms_off_at") is not None and (clients or state != "away"):
+            why = "RDP client connected" if clients else f"state {state}"
+            if dpms_set("on"):
+                log(f'action=wallpaper-dpms-on reason="{why}"')
+                d.pop("dpms_off_at", None)
+                self.save(d)
+            else:
+                log("action=wallpaper-dpms-on-failed retrying")
+        if state == "here":
+            if d.get("swap"):
+                self.restore(d)
+            if "swap" in self.would or "dpms-off" in self.would:
+                log('action=wallpaper-would restore reason="state here"')
+            self.would.clear()
+            return
+        if state == "remote" or clients:
+            self.would.discard("dpms-off")
+        if not enabled:
+            return
+
+        if not d.get("swap") and (live or "swap" not in self.would):
+            self.swap(d, live, state, conf)
+        if state != "away" or clients:
+            return
+        last = d.get("dpms_off_at")
+        if not live:
+            self.would_log(
+                "dpms-off", 'action=wallpaper-would dpms-off reason="state away"'
+            )
+            return
+        if last is None:
+            why = "state away"
+        elif now - last >= DPMS_REAPPLY_S and dpms_any_on():
+            why = "away, a monitor came back on"
+        else:
+            return
+        if dpms_set("off"):
+            d["dpms_off_at"] = now
+            self.save(d)
+            log(f'action=wallpaper-dpms-off reason="{why}"')
+        else:
+            log("action=wallpaper-dpms-off-failed retrying")
+
+    def swap(self, d: dict, live: bool, state: str, conf: dict[str, str]) -> None:
+        image = conf.get("wallpaper_away_image") or LOCK_IMAGE_DEFAULT
+        plugin = kconf_read(LOCK_PLUGIN_KEY)
+        if plugin == LOCK_IMAGE_PLUGIN:
+            return  # already a still image; nothing to do or put back
+        if not live:
+            self.would_log(
+                "swap",
+                f"action=wallpaper-would swap lock-screen plugin={plugin or '-'} "
+                f'to={LOCK_IMAGE_PLUGIN} image={image} reason="state {state}"',
+            )
+            return
+        # Save the old values first, so a crash never loses them.
+        d["swap"] = {
+            "plugin": plugin,
+            "image": kconf_read(LOCK_IMAGE_KEY),
+            "wrote_plugin": LOCK_IMAGE_PLUGIN,
+            "wrote_image": image,
+        }
+        self.save(d)
+        # Image first, so a greeter starting in between never sees the plugin without it.
+        if kconf_write(LOCK_IMAGE_KEY, image) and kconf_write(
+            LOCK_PLUGIN_KEY, LOCK_IMAGE_PLUGIN
+        ):
+            log(
+                f"action=wallpaper-swap plugin={plugin or '-'} to={LOCK_IMAGE_PLUGIN} "
+                f'image={image} reason="state {state}"'
+            )
+        else:
+            log("action=wallpaper-swap-failed putting back")
+            self.restore(d)
+
+    def restore(self, d: dict) -> None:
+        s = d["swap"]
+        ok = True
+        cur = kconf_read(LOCK_PLUGIN_KEY)
+        if cur == s["wrote_plugin"]:
+            ok = kconf_write(LOCK_PLUGIN_KEY, s["plugin"]) and ok
+        else:
+            log(
+                f"action=wallpaper-restore-skip key=WallpaperPlugin now={cur or '-'} "
+                'reason="changed by hand"'
+            )
+        cur = kconf_read(LOCK_IMAGE_KEY)
+        if cur == s["wrote_image"]:
+            ok = kconf_write(LOCK_IMAGE_KEY, s["image"]) and ok
+        else:
+            log(
+                f"action=wallpaper-restore-skip key=Image now={cur or '-'} "
+                'reason="changed by hand"'
+            )
+        if not ok:
+            log("action=wallpaper-restore-failed retrying")
+            return
+        d.pop("swap", None)
+        self.save(d)
+        log(
+            f"action=wallpaper-restore plugin={s['plugin'] or '-'} "
+            f"image={s['image'] or '-'}"
+        )
+
+
 # ---------------------------------------------------------------- main loop
 
 
@@ -1412,6 +1651,13 @@ def main() -> int:
             print(f"  parked: {e['name']} pid={e['pid']} status={e.get('status')}")
         for a in find_apps():
             print(f"  candidate: {a['name']} pid={a['pid']} start_with={a['how']}")
+        lw = LockWallpaper().load()
+        print(
+            f"lock wallpaper: {'on' if on(conf, 'wallpaper_away') else 'off'}, "
+            f"mode {conf.get('wallpaper_away_mode')}, "
+            f"swapped {'yes' if lw.get('swap') else 'no'}, "
+            f"dpms off by us {'yes' if lw.get('dpms_off_at') else 'no'}"
+        )
         return 0
 
     rec = load_state()
@@ -1419,6 +1665,7 @@ def main() -> int:
     fy = Fooyin()
     voice = Voice()
     park = AppPark()
+    wall = LockWallpaper()
 
     def stop(*_):
         boost.apply(False, time.time(), "presence-detect stopping")
@@ -1439,7 +1686,7 @@ def main() -> int:
         li = last_local_input()
         if now - last_check >= CHECK_S or li != last_input:
             last_check, last_input = now, li
-            rec = check(now, rec, boost, fy, voice, park)
+            rec = check(now, rec, boost, fy, voice, park, wall)
             held["rec"] = rec
         time.sleep(1)
 
@@ -1456,6 +1703,7 @@ def check(
     fy: Fooyin,
     voice: Voice | None = None,
     park: AppPark | None = None,
+    wall: LockWallpaper | None = None,
 ) -> dict:
     """One check: read the signals, step the state, apply the actions. A failed check
     leaves the state unknown, so the boost goes off until a check works again."""
@@ -1476,6 +1724,8 @@ def check(
             voice.tick(rec, on(conf, "voice_unload"))
         if park is not None:
             park.tick(now, rec, conf)
+        if wall is not None:
+            wall.tick(now, rec, sig, conf)
     except Exception as e:  # keep watching; the next check retries
         log(f'event=error error="{e}"')
         try:

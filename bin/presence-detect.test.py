@@ -381,6 +381,154 @@ class VoiceRule(unittest.TestCase):
         self.assertTrue(pd.on(pd.read_conf(), "voice_unload"))
 
 
+SHADER = "online.knowmad.shaderwallpaper"
+
+
+class LockWallpaperRule(unittest.TestCase):
+    def setUp(self):
+        self.orig = {
+            k: getattr(pd, k)
+            for k in (
+                "kconf_read",
+                "kconf_write",
+                "dpms_set",
+                "dpms_any_on",
+                "LOCK_WALLPAPER_FILE",
+            )
+        }
+        pd.LOCK_WALLPAPER_FILE = Path(_tmp) / "lock-wallpaper"
+        pd.LOCK_WALLPAPER_FILE.unlink(missing_ok=True)
+        self.rc = {pd.LOCK_PLUGIN_KEY: SHADER}  # no Image key, as on home today
+        self.writes, self.dpms = [], []
+        self.screen_on = True
+        pd.kconf_read = lambda key: self.rc.get(key)
+
+        def write(key, value):
+            self.writes.append((key[1], value))
+            if value is None:
+                self.rc.pop(key, None)
+            else:
+                self.rc[key] = value
+            return True
+
+        def dpms(mode):
+            self.dpms.append(mode)
+            self.screen_on = mode == "on"
+            return True
+
+        pd.kconf_write, pd.dpms_set = write, dpms
+        pd.dpms_any_on = lambda: self.screen_on
+        self.live = {"wallpaper_away": "1", "wallpaper_away_mode": "live"}
+
+    def tearDown(self):
+        for k, v in self.orig.items():
+            setattr(pd, k, v)
+
+    def tick(self, w, now, state, conf=None, clients=None):
+        w.tick(now, {"state": state}, sig(clients=clients), conf or self.live)
+
+    def test_conf_defaults_on_and_dry_run(self):
+        conf = pd.read_conf()
+        self.assertTrue(pd.on(conf, "wallpaper_away"))
+        self.assertEqual(conf["wallpaper_away_mode"], "dry-run")
+
+    def test_here_does_nothing(self):
+        self.tick(pd.LockWallpaper(), 0.0, "here")
+        self.assertEqual((self.writes, self.dpms), ([], []))
+
+    def test_away_swaps_turns_off_and_here_restores_exactly(self):
+        before = dict(self.rc)
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "away")
+        self.assertEqual(self.rc[pd.LOCK_PLUGIN_KEY], pd.LOCK_IMAGE_PLUGIN)
+        self.assertEqual(self.rc[pd.LOCK_IMAGE_KEY], pd.LOCK_IMAGE_DEFAULT)
+        self.assertEqual(self.writes[0][0], "Image")  # image before plugin
+        self.assertEqual(self.dpms, ["off"])
+        self.tick(w, 60.0, "away")
+        self.assertEqual(self.dpms, ["off"])  # once, not every check
+        self.tick(w, 120.0, "here")
+        self.assertEqual(self.rc, before)  # Image key deleted again, plugin back
+        self.assertEqual(self.dpms, ["off", "on"])
+        self.assertFalse(pd.LOCK_WALLPAPER_FILE.exists())
+
+    def test_existing_image_value_comes_back(self):
+        self.rc[pd.LOCK_IMAGE_KEY] = "file:///old.png"
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "remote")
+        self.tick(w, 1.0, "here")
+        self.assertEqual(self.rc[pd.LOCK_IMAGE_KEY], "file:///old.png")
+        self.assertEqual(self.rc[pd.LOCK_PLUGIN_KEY], SHADER)
+
+    def test_remote_swaps_but_keeps_monitors_on(self):
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "remote", clients=["c"])
+        self.assertEqual(self.rc[pd.LOCK_PLUGIN_KEY], pd.LOCK_IMAGE_PLUGIN)
+        self.assertEqual(self.dpms, [])
+
+    def test_rdp_client_turns_monitors_on_at_once(self):
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "away")
+        self.tick(w, 5.0, "away", clients=["c"])  # before remote (10 s)
+        self.assertEqual(self.dpms, ["off", "on"])
+        self.tick(w, 10.0, "away", clients=["c"])
+        self.assertEqual(self.dpms, ["off", "on"])
+
+    def test_off_again_only_after_ten_minutes_and_only_if_on(self):
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "away")
+        self.screen_on = True  # a mouse bump woke it
+        self.tick(w, 300.0, "away")
+        self.assertEqual(self.dpms, ["off"])
+        self.tick(w, 600.0, "away")
+        self.assertEqual(self.dpms, ["off", "off"])
+        self.tick(w, 1300.0, "away")  # still off: nothing
+        self.assertEqual(self.dpms, ["off", "off"])
+
+    def test_dry_run_changes_nothing_and_logs_once(self):
+        w = pd.LockWallpaper()
+        dry = {"wallpaper_away": "1", "wallpaper_away_mode": "dry-run"}
+        mark = pd.LOG.stat().st_size if pd.LOG.exists() else 0
+        for t in (0.0, 5.0, 10.0):
+            self.tick(w, t, "away", dry)
+        self.tick(w, 20.0, "here", dry)
+        self.assertEqual((self.writes, self.dpms), ([], []))
+        self.assertEqual(self.rc, {pd.LOCK_PLUGIN_KEY: SHADER})
+        lines = pd.LOG.read_text()[mark:].splitlines()
+        would = [x for x in lines if "wallpaper-would" in x]
+        self.assertEqual(len(would), 3, would)  # swap, dpms-off, restore
+
+    def test_switch_off_does_nothing(self):
+        w = pd.LockWallpaper()
+        self.tick(
+            w, 0.0, "away", {"wallpaper_away": "0", "wallpaper_away_mode": "live"}
+        )
+        self.assertEqual((self.writes, self.dpms), ([], []))
+
+    def test_switch_off_still_puts_back(self):
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "away")
+        off = {"wallpaper_away": "0", "wallpaper_away_mode": "dry-run"}
+        self.tick(pd.LockWallpaper(), 9.0, "here", off)  # restarted detector
+        self.assertEqual(self.rc, {pd.LOCK_PLUGIN_KEY: SHADER})
+        self.assertEqual(self.dpms, ["off", "on"])
+
+    def test_hand_change_is_kept(self):
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "away")
+        self.rc[pd.LOCK_PLUGIN_KEY] = "org.kde.potd"
+        self.tick(w, 9.0, "here")
+        self.assertEqual(self.rc[pd.LOCK_PLUGIN_KEY], "org.kde.potd")
+        self.assertNotIn(pd.LOCK_IMAGE_KEY, self.rc)  # ours, so put back
+        self.assertFalse(pd.LOCK_WALLPAPER_FILE.exists())
+
+    def test_already_still_image_is_left_alone(self):
+        self.rc[pd.LOCK_PLUGIN_KEY] = pd.LOCK_IMAGE_PLUGIN
+        w = pd.LockWallpaper()
+        self.tick(w, 0.0, "remote")
+        self.tick(w, 1.0, "here")
+        self.assertEqual(self.writes, [])
+
+
 APP = "/user.slice/user-1000.slice/user@1000.service/app.slice/"
 UID = os.getuid()
 # pid: (argv, cgroup, uid). The first five are the apps to park.
