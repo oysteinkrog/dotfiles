@@ -1,0 +1,5 @@
+[Unit]
+Description=Refresh fooyin library and incoming playlist
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user restart fooyin.service

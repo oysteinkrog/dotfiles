@@ -1,0 +1,7 @@
+[Unit]
+Description=Hourly fooyin rescan while music syncs
+[Timer]
+OnCalendar=*:17
+Persistent=true
+[Install]
+WantedBy=timers.target
