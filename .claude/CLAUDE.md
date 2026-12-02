@@ -294,6 +294,11 @@ the aliases work from anywhere. sshd
 accepts keys only. The shell is Windows, so wrap commands in `powershell -NoProfile -Command`.
 To deploy a build or pull logs, load `lab-deploy`.
 
+**Use the test PCs without asking.** Oystein, 2026-12-02: any agent may use `trd-pc-1-lab`
+and `trd-pc-2-lowend` as soon as it needs them, day or night. Do not ask Oystein first and do
+not wait for him. Book the slot in Laben and stay out of someone else's booking. Installs,
+drivers and services still need his yes.
+
 **Book the lab PC for the time the runs need, never a whole night.** Oystein, 2026-11-10:
 other agents need the lab too. In Laben, book from the run plan (sessions times pairs, plus
 setup), with a short margin, and put a "no new run after" time in the event. Shorten the

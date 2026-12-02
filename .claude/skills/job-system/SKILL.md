@@ -183,11 +183,10 @@ move. Rules, all hard:
   `trd-lab-pc` (the lab PC, renamed from Hawk on 2026-11-05; `hawk` still works as
   an alias for now). rigel and vega are not approved.
 - No job may read golf take files or athlete data on a worker.
-- Lab PC: on weekends and weekday nights, use it freely when Laben is not
-  booked, without asking Oystein (Oystein, 2026-11-07). Weekdays 07:00 to 18:00
-  still need his yes for each run (`--lab-ok` records that he said yes). Never
-  run during a Laben booking (`job status trd-lab-pc` shows it; never pass
-  `--force`). Never overlap someone's testing on the lab PC.
+- Test PCs (`trd-lab-pc` and `trd-lab-pc2`): use them as soon as you need them, at
+  any hour, without asking Oystein (Oystein, 2026-12-02). Book the slot in Laben
+  first. Never run during someone else's Laben booking (`job status trd-lab-pc`
+  shows it; never pass `--force`), and never overlap someone's testing.
 - Home: its guard holds jobs back while the machine is busy (`frozen` in
   `job status home`). That is normal; do not work around it.
 - Forward environment variables with `-e NAME`, never a secret.
