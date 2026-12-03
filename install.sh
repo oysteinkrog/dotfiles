@@ -303,6 +303,12 @@ if [ -n "$native_linux" ]; then
     # Output device, HRIR and headphone EQ romklang starts from (state.json overrides).
     link_one "$host_dir/romklang.json" "$HOME/.config/romklang/defaults.json"
   fi
+  if [ -f "$host_dir/agents.md" ]; then
+    echo ""
+    echo "=== Linking the agent machine notes for $host ==="
+    # Machine facts for agents (data corpora, paths). ~/.claude/CLAUDE.md imports this link.
+    link_one "$host_dir/agents.md" "$HOME/.config/agent-machine/AGENTS.md"
+  fi
   if [ -f "$host_dir/voxtype.toml" ]; then
     echo ""
     echo "=== Linking the voxtype settings for $host ==="
