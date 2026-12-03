@@ -1,0 +1,69 @@
+#!/bin/bash
+# Gather every manager's agent-log entries into the "Manager log" herdr artifact.
+# Runs on the office desktop (timer agent-log-collect.timer). Reads only the named log files:
+#   office: ~/.local/share/agents/<name>/log.jsonl
+#   home:   the same path over `ssh home`
+#   castor: /home/<user>/.local/share/agents/<name>/log.jsonl over `ssh castor`, as that user
+# A machine that does not answer is named on the page; its entries come back on the next run.
+# The page shows the last $DAYS days, newest first, grouped by manager. Each line opens into
+# its details. It is republished only when the content changed.
+set -uo pipefail
+DAYS=${AGENT_LOG_DAYS:-14}
+STATE=$HOME/.local/share/manager-agentic/manager-log
+OFFICE=(manager-agentic manager-cto manager-office manager-tokens)
+HOME_AGENTS=(manager-home manager-life)
+CASTOR=(manager-prs:mgr-prs manager-ci:mgr-ci manager-security:mgr-security manager-rigs:mgr-rigs)
+mkdir -p "$STATE/page"
+all=$STATE/all.jsonl; : > "$all"; missing=()
+
+for n in "${OFFICE[@]}"; do
+  f=$HOME/.local/share/agents/$n/log.jsonl
+  [ -f "$f" ] && cat "$f" >> "$all"
+done
+
+cmd=; for n in "${HOME_AGENTS[@]}"; do cmd+="cat ~/.local/share/agents/$n/log.jsonl 2>/dev/null; "; done
+timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=8 home "$cmd true" >> "$all" 2>/dev/null || missing+=(home)
+
+cmd=; for p in "${CASTOR[@]}"; do n=${p%%:*} u=${p#*:}
+  cmd+="sudo -n -u $u cat /home/$u/.local/share/agents/$n/log.jsonl 2>/dev/null; "; done
+timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=8 castor "$cmd true" >> "$all" 2>/dev/null || missing+=(castor)
+
+since=$(date -d "-$DAYS days" +%F)
+missing_json=$(printf '%s\n' "${missing[@]}" | jq -R . | jq -sc 'map(select(length > 0))')
+jq -R 'fromjson? // empty' "$all" | jq -s --arg since "$since" --argjson missing "$missing_json" \
+  --arg now "$(date '+%F %H:%M')" '
+  def entry: {type: "details", summary: "\(.ts[11:16])  \(.line)",
+              blocks: [{type: "text", md: .details},
+                       {type: "text", md: "_\(.agent) on \(.host), \(.ts[0:16] | sub("T"; " "))_"}]};
+  map(select(.ts[0:10] >= $since and (.line | type) == "string"))
+  | unique_by([.ts, .agent, .line])
+  | {recipe: 1, blocks: (
+      [{type: "text", md: "What the managers did on their own, newest first. Click a line to read what was done, why, what was checked and how to undo it. Updated \($now)."}]
+      + (if ($missing | length) > 0 then [{type: "callout", tone: "warn", title: "Not reached this time",
+            md: "No answer from \($missing | join(" and ")). Their newest entries may be missing until the next update."}] else [] end)
+      + (if length == 0 then [{type: "text", md: "Nothing logged yet."}] else
+          (group_by(.ts[0:10]) | reverse | map(
+            [{type: "heading", level: 2, text: (.[0].ts[0:10])}]
+            + (group_by(.agent) | map(
+                [{type: "heading", level: 3, text: .[0].agent}]
+                + (sort_by(.ts) | reverse | map(entry)))
+              | add))
+          | add) end))}' > "$STATE/page/recipe.json.new" || { echo "agent-log-collect: building the page failed" >&2; exit 1; }
+
+if cmp -s "$STATE/page/recipe.json.new" "$STATE/page/recipe.json" 2>/dev/null; then
+  rm "$STATE/page/recipe.json.new"; exit 0
+fi
+# Only the "Updated" time changed: keep the old page.
+strip() { jq -c 'del(.blocks[0])' "$1" 2>/dev/null; }
+if [ -f "$STATE/page/recipe.json" ] && [ "$(strip "$STATE/page/recipe.json.new")" = "$(strip "$STATE/page/recipe.json")" ]; then
+  rm "$STATE/page/recipe.json.new"; exit 0
+fi
+mv "$STATE/page/recipe.json.new" "$STATE/page/recipe.json"
+cd "$HOME" || exit 1
+if [ -s "$STATE/id" ]; then
+  herdr-artifact update "$(cat "$STATE/id")" "$STATE/page" --note "new log entries" >/dev/null
+else
+  herdr-artifact publish "$STATE/page" --title "Manager log" >/dev/null
+  id=$(herdr-artifact list | awk '$NF == "log" && $(NF-1) == "Manager" {print $1; exit}')
+  [ -n "$id" ] && echo "$id" > "$STATE/id"
+fi

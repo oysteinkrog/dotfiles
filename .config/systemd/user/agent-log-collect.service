@@ -1,0 +1,7 @@
+[Unit]
+Description=Collect the managers' agent-log entries into the Manager log page
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/agent-log-collect
+TimeoutStartSec=180
