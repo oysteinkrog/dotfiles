@@ -36,6 +36,8 @@ import datetime
 import json
 import os
 import re
+import shlex
+import sqlite3
 import stat
 import sys
 import time
@@ -353,8 +355,31 @@ def log_lines(path):
         return []
 
 
+JOBD_DB = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "jobd.state", "jobd.db")
+
+
+def real_cmd(rid, fallback):
+    """The job's own command from jobd's database, else FALLBACK (the text
+    after `job submit ... --` in the Bash call). Oystein, 2026-12-03: the Bash
+    call can run other lines before `job submit`, and readers took those for
+    the job's command (load-opts, twice)."""
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % JOBD_DB, uri=True, timeout=1)
+        try:
+            row = con.execute("select argv from requests where id=?", (rid,)).fetchone()
+        finally:
+            con.close()
+        argv = json.loads(row[0]) if row and row[0] else None
+        if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+            return CTRL.sub("", shlex.join(argv))[:200]
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        pass
+    return fallback
+
+
 def report(job, code, waited, lines, tail_lines=TAIL_LINES, width=300):
     rid, log, _exit, cmd = job
+    cmd = real_cmd(rid, cmd)
     lines = [CTRL.sub("", ln) for ln in lines]
     # jobd appends its footer last, so only trailing lines count, and only in
     # jobd's own fixed shape: job output could print a "jobd: " line too.
@@ -692,7 +717,7 @@ def main(rec):
                 note = (
                     "Detached job %s has not finished after %s; the job-wake hook stopped waiting%s. "
                     "Check it with `job queue` or `job wait %s`. Command: %s"
-                    % (job[0], fmt(cap), why, job[0], job[3])
+                    % (job[0], fmt(cap), why, job[0], real_cmd(job[0], job[3]))
                 )
                 msgs.append(note)
                 inbox_msgs.append(note)
