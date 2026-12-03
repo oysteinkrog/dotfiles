@@ -1,0 +1,39 @@
+#!/bin/bash
+# Log one thing an agent did on its own, for Oystein to read afterwards.
+#   agent-log NAME "<one line>" --details "<what, why, what was checked, how to undo>"
+#   agent-log NAME --show [N]      print the last N entries (default 10)
+#
+# The line is read with no context, so it says in plain words what happened and why it
+# matters ("Castor lost its network link; I rolled Tailscale back and the four castor
+# managers work again"). The details are the deeper story: what was done, why, what was
+# checked, and how to undo it.
+#
+# Appends one JSON line to ~/.local/share/agents/NAME/log.jsonl on this machine.
+# agent-log-collect on the office desktop gathers these files from office, home and castor
+# into the "Manager log" page.
+set -euo pipefail
+name=${1:?usage: agent-log NAME "<line>" --details "<text>" | agent-log NAME --show [N]}
+shift
+dir=$HOME/.local/share/agents/$name
+log=$dir/log.jsonl
+if [ "${1:-}" = --show ]; then
+  [ -f "$log" ] || exit 0
+  tail -n "${2:-10}" "$log" | jq -r '"\(.ts)  \(.line)"'
+  exit 0
+fi
+line=${1:?agent-log: the one-line summary is missing}
+shift
+details=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --details) details=${2:?agent-log: --details needs text}; shift 2 ;;
+    *) echo "agent-log: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$details" ] || { echo 'agent-log: --details is required (what, why, what was checked, how to undo)' >&2; exit 2; }
+[ ${#line} -le 300 ] || { echo "agent-log: keep the line under 300 characters (it is ${#line}); put the rest in --details" >&2; exit 2; }
+mkdir -p "$dir"
+jq -cn --arg ts "$(date -Is)" --arg agent "$name" --arg host "$(hostname -s)" \
+  --arg line "$line" --arg details "$details" \
+  '{ts: $ts, agent: $agent, host: $host, line: $line, details: $details}' >> "$log"
+echo "agent-log: logged for $name"
