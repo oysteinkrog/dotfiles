@@ -38,6 +38,12 @@ Chat replies, docs, commit and PR messages, and comments meant for a person all 
   length only.
 - Never commit a secret. Reference it by its variable name.
 
+## This machine
+
+Read `~/.config/agent-machine/AGENTS.md` at the start of any task that touches golf data, takes or
+local paths. It lists this machine's approved data corpora and where they live. No file means the
+machine has no notes yet.
+
 ## Repos and scratch space
 
 - Never `git clone` a repo that already exists on this machine. For a second checkout, add

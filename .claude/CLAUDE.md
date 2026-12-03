@@ -278,6 +278,15 @@ spaces, tabs and terminals. The old `herdr` CLI (`herdr workspace list`, `herdr 
   2026-11-20, manager-office (office, since 2026-11-30) and manager-home freeze idle spaces on their own desktop
   under the rules in that skill. `hc label <terminal> herdr.nofreeze=1` protects a space.
 
+## This machine
+
+Facts that belong to one machine (approved data corpora and where they live, local paths) are in
+the private Life repo at `setup/machines/<hostname>/agents.md`. `install.sh` links that file to
+`~/.config/agent-machine/AGENTS.md`, and it loads below. Add machine facts there, never here: this
+repo is public. No file means the machine has no notes yet.
+
+@~/.config/agent-machine/AGENTS.md
+
 ## Office test PCs
 
 Two Windows PCs in the Trondheim office are for QA and performance runs. They follow one
