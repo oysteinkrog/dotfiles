@@ -85,6 +85,11 @@ tabs and terminals. The old `herdr` CLI is retired; do not use it.
 - Your pane has `HC_TERMINAL_ID`; `hc get $HC_TERMINAL_ID --json` shows its name and space.
 - Names change by hand and terminal addresses change after a reboot. Store ids, look names
   up when you report.
+- **A new project gets its own session** (Oystein, 2026-12-04). When your work moves into a
+  new project or area of responsibility outside the session's scope, start a new session in
+  its own space with `herdr-space-new`, without asking. Give it a self-contained first
+  prompt, tell the owning manager, and stop that work in your session. The full rule is in
+  `~/.claude/CLAUDE.md` under "Multi-agent work".
 
 ## Tools
 
