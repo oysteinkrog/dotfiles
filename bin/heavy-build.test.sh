@@ -3425,6 +3425,14 @@ jb HEAVY_BUILD_BACKEND=jobd -- --class app-run --est 4,2,900 -- bash run.sh
 check "jobd: --est is passed on to job submit (rc $rc)" '(( rc == 42 )) && grep -qx "submit --class app-run --est 4,2,900 -- bash run.sh" "$T/job.calls"'
 jb HEAVY_BUILD_BACKEND=jobd HEAVY_BUILD_EST=4.5,2,900 -- true
 check "jobd: HEAVY_BUILD_EST is passed on as --est, not refused (rc $rc)" '(( rc == 42 )) && grep -qx "submit --est 4.5,2,900 -- true" "$T/job.calls"'
+jb HEAVY_BUILD_BACKEND=jobd -- --class app-run --est-vram 0.6 -- bash run.sh
+check "jobd: --est-vram is passed on to job submit (rc $rc)" '(( rc == 42 )) && grep -Fqx "submit --class app-run --est-vram 0.6 -- bash run.sh" "$T/job.calls"'
+jb HEAVY_BUILD_BACKEND=jobd HEAVY_BUILD_EST_VRAM=0.56 -- true
+check "jobd: HEAVY_BUILD_EST_VRAM is passed on as --est-vram, not refused (rc $rc)" '(( rc == 42 )) && grep -Fqx "submit --est-vram 0.56 -- true" "$T/job.calls"'
+jb HEAVY_BUILD_BACKEND=jobd HEAVY_BUILD_EST_VRAM=0.56 -- --est-vram= -- true
+check "jobd: an empty --est-vram is refused with exit 2, not a cleared estimate (rc $rc)" '(( rc == 2 )) && [[ ! -e $T/job.calls ]] && grep -q "needs GiB" "$T/out"'
+jb HEAVY_BUILD_BACKEND=jobd -- --est-vram lots -- true
+check "jobd: a malformed --est-vram is refused with exit 2 before job submit (rc $rc)" '(( rc == 2 )) && [[ ! -e $T/job.calls ]] && grep -q "takes GiB" "$T/out"'
 jb HEAVY_BUILD_BACKEND=jobd -- --est 4,two,900 -- true
 check "jobd: a malformed --est is refused with exit 2 before job submit (rc $rc)" '(( rc == 2 )) && [[ ! -e $T/job.calls ]] && grep -q "takes MEM_GIB,CORES,WALL_S" "$T/out"'
 jb HEAVY_BUILD_BACKEND=jobd HEAVY_BUILD_WINE_ORPHAN=stop HEAVY_BUILD_FORCE=1 -- true
