@@ -163,6 +163,22 @@ Rules, all hard:
 
 ## Multi-agent work
 
+**Do not wake large, cold contexts you can avoid waking.** Oystein, 2026-12-05: the prompt
+cache lasts 1 hour, and the first call after that writes the whole context again at 2x the
+input price (a 300k context costs about 600k before any work). So:
+
+- Send a SendMessage that starts a turn only when the receiver must act now. News goes to its
+  inbox (`agent-inbox`, Agent Hub), and several items go in one message.
+- On a 150k+ context, the gap from the end of one loop tick to the start of the next stays
+  under 55 minutes, or the loop runs as a scheduled agent with a fresh session. A 2-hour
+  loop or a daily cron on such a context starts cold every time.
+- Do not `space-wake` or thaw a context over about 200k tokens for a small job. Give it to a
+  fresh session with a short brief.
+- Keep one model per session: a `/model` switch rewrites the whole cache.
+
+The measurements and the full rules are in the life repo, `agents/README.md`, "Cold cache
+rules".
+
 Swarms run inside Claude Code via `Agent`, `SendMessage`, `TaskCreate` and `TeamCreate`.
 Sessions on this machine message each other with SendMessage; Agent Hub covers other machines.
 There is no external tmux manager.
