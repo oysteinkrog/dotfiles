@@ -211,22 +211,24 @@ def scan_all(path):
                     if args.get("stop") or when is None:
                         loop = None
                     else:
+                        # The tool clamps the delay to [60, 3600] seconds.
+                        delay = min(max(float(args.get("delaySeconds") or 0), 60), 3600)
                         loop = (
-                            when + float(args.get("delaySeconds") or 0),
+                            when + delay,
                             args.get("prompt") or "",
                         )
                 elif name == "CronCreate" and when is not None:
                     pending[block.get("id")] = (args, when)
                 elif name == "CronDelete" and args.get("id"):
                     deleted.add(str(args["id"]))
-    jobs = [j for k, j in crons.items() if k not in deleted]
-    jobs.sort(key=lambda j: j["created"])
     # A job re-created after a restart or thaw gets a new id while the old one
-    # stays in the transcript: keep only the newest of the same job.
+    # stays in the transcript: keep only the newest of the same job, and only
+    # then drop deleted ids, so deleting the newest copy does not bring back
+    # an older one.
     newest = {}
-    for j in jobs:
-        newest[(j["cron"], j["prompt"], j["recurring"])] = j
-    jobs = sorted(newest.values(), key=lambda j: j["created"])
+    for k, j in sorted(crons.items(), key=lambda kj: kj[1]["created"]):
+        newest[(j["cron"], j["prompt"], j["recurring"])] = (k, j)
+    jobs = sorted((j for k, j in newest.values() if k not in deleted), key=lambda j: j["created"])
     return {"goal": goal, "loop": loop, "crons": jobs}
 
 

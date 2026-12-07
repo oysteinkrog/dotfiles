@@ -133,7 +133,7 @@ space-wake SPACE "Check your hub inbox and answer what is there."
 its Claude once it is ready, waits until the job is done, and then freezes the space again.
 It runs in its own user unit and returns at once. It freezes again only if nobody typed in
 the session after the job, the session has no `/goal`, open question, jobd job or background
-shell, no `/loop` wakeup or cron job in the next hour, and the label is still there. Otherwise it leaves the space running and
+shell, no `/loop` wakeup or cron job in the next 55 minutes, and the label is still there. Otherwise it leaves the space running and
 says why. The log ends with one `result:` line: `~/.local/state/space-wake/<SPACE>.log`.
 
 - Find SPACE with `bash $F list` (the frozen spaces, by name). For a home space, run it there:
@@ -195,9 +195,11 @@ A space may be frozen when **all** of these hold:
 2. Every Claude in it is `idle` or `done`, and has been for at least **4 hours** (2 hours while
    memory is tight: MemAvailable under 20% of RAM or swap use rising). Measure with the
    transcript's last write time (`.transcript` in the claude-persist entry). A Claude on a
-   `/loop` or session cron whose next wakeup is at least 55 minutes away needs only 10 minutes
-   since its last tick ended: its ticks rewrite the cold cache anyway, and the wakeup thaws it.
-   (ScheduleWakeup caps a `/loop` delay at 60 minutes, and the cache is cold after 55.)
+   `/loop` or session cron whose next wakeup is at least 55 minutes away needs only 2 minutes
+   since its last tick ended: the cache is cold by its next tick anyway, and the wakeup thaws
+   it. ScheduleWakeup caps a `/loop` delay at 60 minutes, so for a loop this holds only in the
+   few minutes right after a tick; after the first freeze, space-wake freezes it again after
+   each tick. (The cache lasts 60 minutes; 55 leaves a margin.)
 3. Nothing would be lost: for each Claude, `python3 ~/.claude/hooks/claude-persist-resume.py
    <transcript> freezable` prints nothing. Any output means a `/goal`, or a `/loop` wakeup or
    session cron job less than 55 minutes away, so skip the space. An open question shows as
