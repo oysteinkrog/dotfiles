@@ -190,6 +190,10 @@ class Tray:
         st = get_status()
         recording = (st or {}).get("recording") or []
         queue = (st or {}).get("queue") or []
+        # Only uploads heard from in the last 10 minutes; an old one waits for the phone.
+        arriving = [
+            a for a in (st or {}).get("arriving") or [] if time.time() - a["last"] < 600
+        ]
         self.current = recording[0] if recording else None
         if self.current:
             what = LABEL.get(self.current["app"], "call")
@@ -200,6 +204,11 @@ class Tray:
             self.icon.setIcon(self.red)
             self.skip_action.setVisible(True)
             self.window.follow(self.current["dir"])
+        elif arriving:
+            n = len(arriving)
+            text = f"Receiving {n} room meeting{'s' if n > 1 else ''} from the phone"
+            self.icon.setIcon(self.amber)
+            self.skip_action.setVisible(False)
         elif queue:
             n = len(queue)
             text = f"Transcribing {n} call{'s' if n > 1 else ''}"
@@ -210,7 +219,7 @@ class Tray:
             self.skip_action.setVisible(False)
         self.status_action.setText(text.splitlines()[0])
         self.icon.setToolTip(text)
-        self.icon.setVisible(bool(self.current or queue))
+        self.icon.setVisible(bool(self.current or queue or arriving))
         if st is None:
             self.status_action.setText("Recorder not running")
 

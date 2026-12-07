@@ -9,12 +9,14 @@ LABEL = {
     "slack": "Slack huddle",
     "meet": "Google Meet call",
     "teams": "Teams call",
+    "room": "room meeting",
 }
 # Folder and transcript heading ("2026-11-04 1708 Microsoft Teams - Weekly sync").
 FOLDER = {
     "slack": "Slack huddle",
     "meet": "Google Meet",
     "teams": "Microsoft Teams",
+    "room": "Room meeting",
 }
 # Apps that run in Chrome. The meetrec extension or Chrome's history says which one.
 BROWSER = ("meet", "teams")
@@ -48,5 +50,9 @@ def meeting_title(app: str, title: str | None) -> str | None:
 
 def folder_label(app: str, title: str | None) -> str:
     label = FOLDER.get(app, app)
-    name = meeting_title(app, title)
+    if app == "room":
+        # A room meeting's title is what was typed on the phone, so it is used as is.
+        name = (title or "").strip() or None
+    else:
+        name = meeting_title(app, title)
     return f"{label} - {name}" if name else label

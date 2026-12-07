@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import shutil
+import time
 from pathlib import Path
 
 from . import config
@@ -41,6 +42,12 @@ def main() -> None:
     p = sub.add_parser("voices", help="list or remove stored voiceprints")
     p.add_argument("--forget", metavar="NAME", help="delete one person's voiceprints")
     sub.add_parser("status", help="show recordings in progress, queued and failed")
+    sub.add_parser(
+        "inbox", help="receive room recordings from the phone (meetrec-inbox.service)"
+    )
+    p = sub.add_parser("phone", help="pair the phone app with this desktop")
+    p.add_argument("action", choices=["pair", "list", "forget"])
+    p.add_argument("--name", default="phone", help="a name for this phone")
     sub.add_parser("tray", help="tray icon with recording status and live transcript")
     p = sub.add_parser(
         "live", help="live transcript for one recording (the recorder runs this)"
@@ -85,6 +92,14 @@ def main() -> None:
         pairs = dict(a.split("=", 1) for a in args.assignments)
         process.relabel(args.dir, pairs, frozenset(args.unsure))
         print(args.dir / "transcript.md")
+    elif args.cmd == "inbox":
+        from . import inbox
+
+        inbox.serve()
+    elif args.cmd == "phone":
+        from . import inbox
+
+        inbox.phone_command(args.action, args.name)
     elif args.cmd == "voices":
         from . import voices
 
@@ -105,6 +120,13 @@ def main() -> None:
                 app = json.loads(meta.read_text()).get("app") if meta.exists() else "?"
                 size = sum(f.stat().st_size for f in i.iterdir()) / 1e6
                 print(f"  {i.name} ({app}, {size:.1f} MB)")
+        from . import inbox
+
+        arriving = inbox.Store().pending()
+        print(f"arriving from the phone: {len(arriving)}")
+        for a in arriving:
+            ago = (time.time() - a["last"]) / 60
+            print(f"  {a['id']} ({a['chunks']} chunks, last {ago:.0f} min ago)")
         print(f"disk free: {shutil.disk_usage(root).free / 1e9:.0f} GB")
 
 
