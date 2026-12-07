@@ -379,8 +379,20 @@ def speech_pieces(audio: np.ndarray) -> list[list]:
     return [[s["start"], s["end"], None] for s in ts]
 
 
-def transcribe_turns(turns, me, others, asr: Asr, prompt: str) -> None:
-    """Pick English or Norwegian per piece of speech, so a speaker can switch mid-turn."""
+# A piece goes to the meeting's other language only on clear evidence. Whisper's
+# language guess on short Norwegian pieces often says English (2026-11-16: 8 of 207
+# turns in an all-Norwegian Meet).
+SWITCH_CONF = 0.9
+SWITCH_MIN_S = 2.0
+
+
+def transcribe_turns(
+    turns, me, others, asr: Asr, prompt: str, force: str | None = None
+) -> None:
+    """Pick English or Norwegian per piece of speech, so a speaker can switch mid-turn.
+
+    With `force` ("no" or "en") every piece uses that language.
+    """
 
     def clip(t):
         src = me if t["track"] == "me" else others
@@ -392,11 +404,14 @@ def transcribe_turns(turns, me, others, asr: Asr, prompt: str) -> None:
         t["pieces"] = []
         for a, b, _ in speech_pieces(audio):
             secs = (b - a) / RATE
+            if force:
+                t["pieces"].append([a, b, force])
+                continue
             lang, conf, share = asr.language(audio[a:b])
             # Short noise reads as some other language ("Продолжение следует..."): drop it.
             if share < 0.5 and secs < 2.0:
                 continue
-            piece = [a, b, lang if secs >= 1.0 else None]
+            piece = [a, b, lang if secs >= 1.0 else None, conf, secs]
             t["pieces"].append(piece)
             if piece[2]:
                 v = votes.setdefault(t["speaker"], {})
@@ -405,13 +420,23 @@ def transcribe_turns(turns, me, others, asr: Asr, prompt: str) -> None:
     for v in votes.values():
         for lang, w in v.items():
             overall[lang] = overall.get(lang, 0) + w
-    default = max(overall, key=lambda k: overall[k]) if overall else "no"
+    default = force or (max(overall, key=lambda k: overall[k]) if overall else "no")
 
     for t in turns:
         audio = clip(t)
         pieces = t.pop("pieces")
         v = votes.get(t["speaker"])
         fallback = max(v, key=lambda k: v[k]) if v else default
+        for p in pieces:
+            # Leave the meeting's main language only for a long, clear piece.
+            if (
+                len(p) > 3
+                and p[2]
+                and p[2] != default
+                and (p[3] < SWITCH_CONF or p[4] < SWITCH_MIN_S)
+            ):
+                p[2] = None
+        pieces = [p[:3] for p in pieces]
         # Pieces under 1 s take the language of the piece before them, or after them.
         for i, p in enumerate(pieces):
             if p[2] is None:
@@ -569,7 +594,8 @@ def process(d: Path) -> Path:
     )
     prompt = ", ".join(dict.fromkeys(names + cfg["vocabulary"])) + "."
     asr = Asr()
-    transcribe_turns(turns, np.clip(me * gain, -1, 1), others, asr, prompt)
+    force = meta.get("language") or cfg.get("language")
+    transcribe_turns(turns, np.clip(me * gain, -1, 1), others, asr, prompt, force)
     del asr
 
     langs: dict[str, float] = {}
@@ -618,7 +644,7 @@ def process(d: Path) -> Path:
     return out
 
 
-def redo(out: Path) -> Path:
+def redo(out: Path, language: str | None = None) -> Path:
     """Transcribe a finished call again from its saved audio, e.g. after a pipeline fix.
 
     Uses the raw streams in raw/ when the folder has them, else the two mixed tracks.
@@ -659,6 +685,9 @@ def redo(out: Path) -> Path:
         (q / "meta.json").write_text(
             json.dumps({"app": session["app"], "start": start})
         )
+    if language:
+        meta = json.loads((q / "meta.json").read_text())
+        (q / "meta.json").write_text(json.dumps(meta | {"language": language}))
     new = process(q)
     # Files added by hand (labels log, Slack's own transcript) carry over.
     for f in out.iterdir():

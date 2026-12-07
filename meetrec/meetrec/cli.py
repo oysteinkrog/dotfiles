@@ -35,6 +35,11 @@ def main() -> None:
     )
     p = sub.add_parser("redo", help="transcribe a finished call again from its audio")
     p.add_argument("dir", type=Path)
+    p.add_argument(
+        "--lang",
+        choices=["no", "en"],
+        help="transcribe every turn in this language (skip language detection)",
+    )
     p = sub.add_parser(
         "merge", help="join recordings of one call (left and rejoined) into one"
     )
@@ -81,7 +86,7 @@ def main() -> None:
     elif args.cmd == "redo":
         from . import process
 
-        print(process.redo(args.dir.resolve()))
+        print(process.redo(args.dir.resolve(), args.lang))
     elif args.cmd == "merge":
         from . import process
 
