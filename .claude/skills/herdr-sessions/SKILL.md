@@ -205,12 +205,15 @@ A space may be frozen when **all** of these hold:
    session cron job less than 55 minutes away, so skip the space. An open question shows as
    status `blocked`, and a cut-off turn as `working`.
 4. No jobd job from that session is queued or running, and the session has no background
-   shell or Monitor still running (child processes of `claude_pid` other than MCP servers).
+   shell, Monitor, background subagent or workflow still running. `freeze.sh freeze` refuses
+   these itself (since 2026-12-07) and says which; never retry with `FREEZE_FORCE=1`.
 5. The space is not shown in either herdr-app window right now (`herdr-app ls` on office, and
    `ssh home herdr-app ls`, `active` space), and Oystein has not typed in it for 4 hours.
-6. It is not a protected space: the manager-* sessions, agentic-oystein, the session in space
-   "herdr mods", and any space with a terminal labelled `herdr.nofreeze=1`
-   (`hc label tXX herdr.nofreeze=1` protects it).
+6. It is not a protected space: agentic-oystein, the session in space "herdr mods", and any
+   space with a terminal labelled `herdr.nofreeze=1` (`hc label tXX herdr.nofreeze=1` protects
+   it). manager-* sessions are no longer protected by name (manager-agentic, 2026-12-07): a
+   looping manager may sleep between ticks under rules 1 to 5. manager-office and
+   manager-agentic carry `herdr.nofreeze=1`.
 7. No terminal in it has `herdr.autothawed=1`. That space belongs to a running `space-wake`,
    which freezes it again itself; leave it alone.
 
