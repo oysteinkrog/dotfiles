@@ -2,18 +2,25 @@
 # Wake a frozen herdr space for one job, then freeze it again when the job is done.
 #
 # Usage: space-wake SPACE "JOB TEXT" [--terminal tXX] [--max-hours N] [--foreground]
+#        space-wake SPACE --scheduled [--max-hours N] [--foreground]
+#        space-wake --due
 #
 #   SPACE        space id (sp...) on this desktop. For a home space: ssh home space-wake ...
 #   JOB TEXT     the message typed into the Claude session after thaw
 #   --terminal   which Claude terminal gets the job (default: the first Claude in the space)
 #   --max-hours  give up waiting after this long and leave the space running (default 4)
 #   --foreground run here instead of in a detached user unit
+#   --scheduled  wake the space for its own wakeup (wake_at in the freeze state): no job text;
+#                the resume prompt that thaw makes runs the /loop tick or cron job that is due
+#   --due        what space-wake-due.timer runs every minute: --scheduled for each frozen
+#                space on this desktop whose wake_at has come, once per wake_at
 #
 # Steps: thaw, label the terminals herdr.autothawed=1, wait until Claude is ready, send the
 # job, wait until it stops working, then freeze again only when all of these hold:
 #   - the terminal still has herdr.autothawed=1 (nobody took the space over);
-#   - claude-persist-resume.py <transcript> idle prints nothing (no /loop, /goal, open
-#     question or cut-off turn);
+#   - claude-persist-resume.py <transcript> freezable prints nothing (no /goal, and no /loop
+#     wakeup or session cron job in the next hour; a later one is saved by the freeze, and
+#     --due wakes the space for it);
 #   - nobody typed in it after the job (Oystein's own messages count; peer and hook
 #     wrappers that start with "<" do not);
 #   - no jobd job from it waits or runs, and Claude has no background shell left.
@@ -24,25 +31,44 @@ set -uo pipefail
 F=$HOME/.config/herdr-app/mods/space-freeze/freeze.sh
 RESUMECHK=$HOME/.claude/hooks/claude-persist-resume.py
 STATE=$HOME/.local/state/space-wake
-SPACE= JOB= TERM_ADDR= MAXH=4 FG=0
+SPACE= JOB= TERM_ADDR= MAXH=4 FG=0 SCHED=0 DUE=0
 while [ $# -gt 0 ]; do
   case $1 in
+    --scheduled) SCHED=1; shift;;
+    --due) DUE=1; shift;;
     --terminal) TERM_ADDR=$2; shift 2;;
     --max-hours) MAXH=$2; shift 2;;
     --foreground) FG=1; shift;;
-    -h|--help) sed -n 2,24p "$0"; exit 0;;
+    -h|--help) sed -n 2,31p "$0"; exit 0;;
     *) if [ -z "$SPACE" ]; then SPACE=$1; elif [ -z "$JOB" ]; then JOB=$1; else echo "space-wake: extra argument $1" >&2; exit 2; fi; shift;;
   esac
 done
-[ -n "$SPACE" ] && [ -n "$JOB" ] || { echo "usage: space-wake SPACE \"JOB TEXT\" [--terminal tXX] [--max-hours N] [--foreground]" >&2; exit 2; }
 mkdir -p "$STATE"
+FS=${XDG_STATE_HOME:-$HOME/.local/state}/space-freeze
+
+if [ "$DUE" = 1 ]; then
+  # Each wake_at is tried once (the .due file keeps it): a wake that fails is left to a person,
+  # and the log says why. A thaw or kill removes the state file, so its wakeup goes with it.
+  now=$(date +%s)
+  bash "$F" list 2>/dev/null | jq -r '.[] | select(.wake_at != null) | "\(.space) \(.wake_at)"' |
+  while read -r sp at; do
+    [ "${at%.*}" -le "$now" ] || continue
+    [ "$(cat "$STATE/$sp.due" 2>/dev/null)" = "$at" ] && continue
+    echo "$at" > "$STATE/$sp.due"
+    "$0" "$sp" --scheduled
+  done
+  exit 0
+fi
+
+[ -n "$SPACE" ] && { [ -n "$JOB" ] || [ "$SCHED" = 1 ]; } || { echo "usage: space-wake SPACE \"JOB TEXT\" [--terminal tXX] [--max-hours N] [--foreground]" >&2; exit 2; }
 LOG=$STATE/$SPACE.log
 
 if [ "$FG" = 0 ]; then
   bash "$F" list | jq -e --arg s "$SPACE" 'any(.[]; .space == $s)' >/dev/null ||
     { echo "space-wake: $SPACE is not frozen on this desktop; nothing to wake" >&2; exit 3; }
   unit=space-wake-${SPACE:2:12}-$$
-  args=("$SPACE" "$JOB" --max-hours "$MAXH" --foreground); [ -n "$TERM_ADDR" ] && args+=(--terminal "$TERM_ADDR")
+  args=("$SPACE" --max-hours "$MAXH" --foreground); [ -n "$TERM_ADDR" ] && args+=(--terminal "$TERM_ADDR")
+  if [ "$SCHED" = 1 ]; then args+=(--scheduled); unit=space-wake-${SPACE:2:12}-due; else args+=("$JOB"); fi
   systemd-run --user --unit="$unit" --collect --quiet -E PATH -E HOME \
     bash -c 'exec "$0" "$@" >>"'"$LOG"'" 2>&1' "$(readlink -f "$0")" "${args[@]}" || exit 1
   echo "space-wake: started unit $unit; log $LOG"
@@ -60,8 +86,17 @@ entry_for() {  # claude-persist entry file for a terminal, with a live pid
   done
 }
 
-log "space-wake $SPACE: $(printf %.80s "$JOB")"
+if [ "$SCHED" = 1 ]; then log "space-wake $SPACE: its own wakeup"; else log "space-wake $SPACE: $(printf %.80s "$JOB")"; fi
 bash "$F" list | jq -e --arg s "$SPACE" 'any(.[]; .space == $s)' >/dev/null || result "not frozen at start; left alone" 3
+# --scheduled: the session whose wakeup is due gets watched.
+SID=
+[ "$SCHED" = 1 ] && SID=$(jq -r '[.terminals[] | select(.wake_at != null)] | min_by(.wake_at) | .session // empty' "$FS/$SPACE.json" 2>/dev/null)
+term_of_sid() {  # the hc terminal of a live Claude session, from its claude-persist entry
+  local f
+  for f in "$HOME"/.local/state/claude-persist/sessions/"$1"@*.json; do
+    [ -f "$f" ] && kill -0 "$(jq -r .pid "$f")" 2>/dev/null && { jq -r '.hc.terminal // .hc.id // .hc // empty' "$f"; return; }
+  done
+}
 out=$(bash "$F" thaw "$SPACE" 2>&1); rc=$?; log "thaw: $out"
 [ $rc -eq 0 ] || result "thaw failed (exit $rc); check by hand" 1
 
@@ -73,11 +108,15 @@ clear_label() { for t in $terms; do hc label "$t" herdr.autothawed= >/dev/null 2
 T=$TERM_ADDR entry=
 for _ in $(seq 60); do
   sleep 10
-  if [ -z "$TERM_ADDR" ]; then
+  if [ -n "$SID" ]; then
+    T=$(term_of_sid "$SID")
+  elif [ -z "$TERM_ADDR" ]; then
     T=; for t in $terms; do [ "$(hc get "$t" --json | jq -r '.status.app // empty')" = claude-code ] && { T=$t; break; }; done
   fi
   [ -n "$T" ] || continue
   entry=$(entry_for "$T")
+  # --scheduled: the resume prompt makes it work at once, so any state counts once it is up.
+  [ "$SCHED" = 1 ] && [ -n "$entry" ] && break
   case $(state "$T") in done|idle) [ -n "$entry" ] && break;; esac
 done
 [ -n "$T" ] && [ -n "$entry" ] || { clear_label; result "no ready Claude in the space after 10 min; left running" 1; }
@@ -85,8 +124,14 @@ tr=$(jq -r .transcript "$entry"); cpid=$(jq -r .pid "$entry"); cwd=$(readlink "/
 log "ready: terminal $T, pid $cpid, transcript $tr"
 
 mark=$(date -u +%Y-%m-%dT%H:%M:%S)
-hc send "$T" "$JOB" >/dev/null || { clear_label; result "hc send failed; left running" 1; }
-log "job sent"
+if [ "$SCHED" = 1 ]; then
+  # The resume prompt already runs what is due; it may have started before the session was ready.
+  mark=$(date -u -d "-15 min" +%Y-%m-%dT%H:%M:%S)
+  log "no job to send: the resume prompt runs the wakeup"
+else
+  hc send "$T" "$JOB" >/dev/null || { clear_label; result "hc send failed; left running" 1; }
+  log "job sent"
+fi
 
 # Wait until it has been done or idle for two checks in a row, or blocked, or out of time.
 deadline=$(( $(date +%s) + MAXH * 3600 )); quiet=0
@@ -108,14 +153,15 @@ log "job finished ($s)"
 why=
 [ "$(hc get "$T" --json | jq -r '.labels["herdr.autothawed"] // empty')" = 1 ] || why="autothawed label is gone (someone took the space over)"
 if [ -z "$why" ]; then
-  r=$(python3 "$RESUMECHK" "$tr" idle 2>/dev/null); [ -z "$r" ] || why="resume check: $(printf %.120s "$r")"
+  r=$(python3 "$RESUMECHK" "$tr" freezable 3600 2>/dev/null); [ -z "$r" ] || why="resume check: $(printf %.120s "$r")"
 fi
 if [ -z "$why" ]; then
   typed=$(jq -n --arg m "$mark" --arg job "$JOB" '[inputs | select(.type=="user" and (.isMeta|not) and .timestamp > $m)
       | .message.content | if type=="string" then . else (map(select(.type=="text") | .text) | join(" ")) end
       | select(length > 0)
       | if startswith("<hc ") then (sub("^<hc [^>]*>"; "") | sub("</hc>\\s*$"; "")) else . end
-      | select(startswith("<") | not) | select((. | rtrimstr("\n")) != $job)] | length' "$tr" 2>/dev/null)
+      | select(startswith("<") | not) | select((. | rtrimstr("\n")) != $job)
+      | select(startswith("This session was ") or startswith("A /loop ") | not)] | length' "$tr" 2>/dev/null)
   [ "${typed:-0}" -eq 0 ] || why="someone typed in it after the job ($typed message(s))"
 fi
 if [ -z "$why" ]; then

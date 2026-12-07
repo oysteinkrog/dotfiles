@@ -1,0 +1,6 @@
+[Unit]
+Description=Wake frozen herdr spaces whose /loop wakeup or cron job is due (space-wake --due)
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/space-wake --due
