@@ -221,6 +221,12 @@ def scan_all(path):
                     deleted.add(str(args["id"]))
     jobs = [j for k, j in crons.items() if k not in deleted]
     jobs.sort(key=lambda j: j["created"])
+    # A job re-created after a restart or thaw gets a new id while the old one
+    # stays in the transcript: keep only the newest of the same job.
+    newest = {}
+    for j in jobs:
+        newest[(j["cron"], j["prompt"], j["recurring"])] = j
+    jobs = sorted(newest.values(), key=lambda j: j["created"])
     return {"goal": goal, "loop": loop, "crons": jobs}
 
 
@@ -243,7 +249,7 @@ def live_crons(jobs, now, since=None):
             continue
         if not job["recurring"]:
             fire = job["next_fire"] or cron_next(job["cron"], job["created"])
-            if fire is None or (fire <= now and (since is None or fire <= since - 90)):
+            if fire is None or (fire <= now and (since is None or fire <= since)):
                 continue
         out.append(job)
     return out
@@ -334,9 +340,7 @@ def analyze(path, status, now=None):
     due = [
         j
         for j in crons
-        if last_write
-        and (f := cron_fire(j, last_write)) is not None
-        and f <= now + RUN_NOW_WITHIN
+        if last_write and (f := cron_fire(j, last_write)) is not None and f <= now
     ]
     keep = [j for j in crons if j["recurring"] or j not in due]
     # The wakeup was due after the transcript's last write, so it had not
@@ -404,6 +408,9 @@ def main():
         # else why not. freeze.sh saves the wakeup and a timer wakes the space.
         least = float(sys.argv[3]) if len(sys.argv) > 3 else 3600
         now = time.time()
+        if not os.path.isfile(path):
+            print("no transcript, so its wakeups are unknown")
+            return
         info = analyze(path, "idle", now)
         if info["goal"]:
             print("a /goal is active: " + info["goal"][:80])
