@@ -88,8 +88,13 @@ entry_for() {  # claude-persist entry file for a terminal, with a live pid
 
 if [ "$SCHED" = 1 ]; then log "space-wake $SPACE: its own wakeup"; else log "space-wake $SPACE: $(printf %.80s "$JOB")"; fi
 bash "$F" list | jq -e --arg s "$SPACE" 'any(.[]; .space == $s)' >/dev/null || result "not frozen at start; left alone" 3
-# --scheduled: the session whose wakeup is due gets watched.
+# --scheduled: the session whose wakeup is due gets watched. A thaw and a new freeze since --due
+# saw the space give it a new wake_at: wake only when that one has come too.
 SID=
+if [ "$SCHED" = 1 ]; then
+  at=$(jq -r '.wake_at // empty' "$FS/$SPACE.json" 2>/dev/null)
+  [ -n "$at" ] && [ "${at%.*}" -le "$(( $(date +%s) + 60 ))" ] || result "its wakeup is not due (wake_at ${at:-none}); left frozen" 3
+fi
 [ "$SCHED" = 1 ] && SID=$(jq -r '[.terminals[] | select(.wake_at != null)] | min_by(.wake_at) | .session // empty' "$FS/$SPACE.json" 2>/dev/null)
 term_of_sid() {  # the hc terminal of a live Claude session, from its claude-persist entry
   local f
@@ -152,18 +157,28 @@ log "job finished ($s)"
 # The checks before freezing again.
 why=
 [ "$(hc get "$T" --json | jq -r '.labels["herdr.autothawed"] // empty')" = 1 ] || why="autothawed label is gone (someone took the space over)"
+# Every Claude in the space: a freeze stops them all.
+others=
+for t in $terms; do
+  [ "$t" = "$T" ] && continue
+  e=$(entry_for "$t"); [ -n "$e" ] && others+=" $(jq -r .transcript "$e")"
+done
 if [ -z "$why" ]; then
-  r=$(python3 "$RESUMECHK" "$tr" freezable 3600 2>/dev/null); [ -z "$r" ] || why="resume check: $(printf %.120s "$r")"
+  for x in "$tr" $others; do
+    r=$(python3 "$RESUMECHK" "$x" freezable 3600 2>&1) || r="the check failed: $r"
+    [ -z "$r" ] || { why="resume check ($(basename "$x" .jsonl | cut -c1-8)): $(printf %.120s "$r")"; break; }
+  done
 fi
-if [ -z "$why" ]; then
+for x in "$tr" $others; do
+  [ -z "$why" ] || break
   typed=$(jq -n --arg m "$mark" --arg job "$JOB" '[inputs | select(.type=="user" and (.isMeta|not) and .timestamp > $m)
       | .message.content | if type=="string" then . else (map(select(.type=="text") | .text) | join(" ")) end
       | select(length > 0)
       | if startswith("<hc ") then (sub("^<hc [^>]*>"; "") | sub("</hc>\\s*$"; "")) else . end
       | select(startswith("<") | not) | select((. | rtrimstr("\n")) != $job)
-      | select(startswith("This session was ") or startswith("A /loop ") | not)] | length' "$tr" 2>/dev/null)
+      | select(startswith("This session was ") or startswith("A /loop ") | not)] | length' "$x" 2>/dev/null)
   [ "${typed:-0}" -eq 0 ] || why="someone typed in it after the job ($typed message(s))"
-fi
+done
 if [ -z "$why" ]; then
   # jobd names a job's session by the session's name; match every name it may use. A folder
   # match counts only for a folder of its own (not ~, where many sessions run).
