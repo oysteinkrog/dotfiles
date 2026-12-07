@@ -141,3 +141,47 @@ def test_complete_reports_missing_then_queues(server):
     assert len(list((root / ".queue").iterdir())) == 1
     code, st = call("GET", f"/v1/recordings/{RID}")
     assert st["complete"] and set(st["chunks"]) == {"0", "1", "2"}
+
+
+def test_manifest_must_cover_every_stored_chunk(server):
+    call, root = server
+    a = wav(np.full(100, 1, dtype=np.int16))
+    b = wav(np.full(100, 2, dtype=np.int16))
+    put(call, RID, 0, a)
+    put(call, RID, 1, b)
+    only_a = manifest([{"index": 0, "sha256": hashlib.sha256(a).hexdigest()}])
+    code, r = call("POST", f"/v1/recordings/{RID}/complete", only_a)
+    assert code == 409 and not (root / ".inbox" / RID / "done.json").exists()
+    # Listing a chunk twice is refused before anything is written.
+    twice = manifest([{"index": 0, "sha256": hashlib.sha256(a).hexdigest()}] * 2)
+    assert call("POST", f"/v1/recordings/{RID}/complete", twice)[0] == 422
+    # A chunk the phone gave up on may be left out when it says so.
+    skip = json.loads(only_a) | {"excluded": [1]}
+    code, r = call("POST", f"/v1/recordings/{RID}/complete", json.dumps(skip).encode())
+    assert code == 200 and r["complete"] and r["manifest_sha256"]
+    # The same recording completed with another manifest is a conflict.
+    both = manifest(
+        [
+            {"index": 0, "sha256": hashlib.sha256(a).hexdigest()},
+            {"index": 1, "sha256": hashlib.sha256(b).hexdigest()},
+        ]
+    )
+    assert call("POST", f"/v1/recordings/{RID}/complete", both)[0] == 409
+
+
+def test_recording_belongs_to_its_phone(server):
+    call, root = server
+    put(call, RID, 0, wav(np.zeros(10, dtype=np.int16)))
+    other = inbox.new_token("other-phone")
+    data = wav(np.ones(10, dtype=np.int16))
+    code, _ = call(
+        "PUT",
+        f"/v1/recordings/{RID}/chunks/1",
+        data,
+        {
+            "X-Sha256": hashlib.sha256(data).hexdigest(),
+            "Authorization": f"Bearer {other}",
+        },
+        auth=False,
+    )
+    assert code == 409
