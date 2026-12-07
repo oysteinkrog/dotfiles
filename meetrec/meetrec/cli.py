@@ -46,6 +46,14 @@ def main() -> None:
     p.add_argument("dirs", type=Path, nargs="+")
     p = sub.add_parser("voices", help="list or remove stored voiceprints")
     p.add_argument("--forget", metavar="NAME", help="delete one person's voiceprints")
+    p.add_argument(
+        "--enroll-me",
+        nargs="?",
+        const=10,
+        type=int,
+        metavar="CALLS",
+        help="learn your own voice from the mic track of recent calls (default 10)",
+    )
     sub.add_parser("status", help="show recordings in progress, queued and failed")
     sub.add_parser(
         "inbox", help="receive room recordings from the phone (meetrec-inbox.service)"
@@ -108,12 +116,20 @@ def main() -> None:
     elif args.cmd == "voices":
         from . import voices
 
+        if args.enroll_me:
+            from . import process
+
+            n = process.enroll_me(args.enroll_me)
+            print(f"learned your voice from {n} calls")
         lib = voices.load()
         if args.forget:
             lib.pop(args.forget, None)
             voices.save(lib)
         for name, person in sorted(lib.items()):
-            print(f"{name}: {len(person['embeddings'])} samples")
+            doms = voices.domains(person)
+            print(
+                f"{name}: {doms.count('call')} call samples, {doms.count('room')} room samples"
+            )
     elif args.cmd == "status":
         root = config.root()
         for state in (".recording", ".queue", ".failed"):

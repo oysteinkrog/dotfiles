@@ -85,15 +85,21 @@ def pipeline_info(gain: float) -> dict:
     }
 
 
-def build_tracks(d: Path) -> tuple[np.ndarray, np.ndarray]:
-    parts: dict[str, list[tuple[float, np.ndarray]]] = {"me": [], "others": []}
+def load_tracks(d: Path) -> dict[str, np.ndarray]:
+    """Every stream placed on one clock, one track per role, all the same length.
+
+    Calls have "me" and "others". A room recording from the phone has only "room".
+    """
+    parts: dict[str, list[tuple[float, np.ndarray]]] = {}
     for meta_path in sorted(d.glob("*-*-*.json")):
         m = json.loads(meta_path.read_text())
         pcm = meta_path.with_suffix(".pcm")
         if not pcm.exists():
             continue
         audio = np.fromfile(pcm, dtype="<i2").astype(np.float32) / 32768.0
-        parts[m["role"]].append((m["offset_s"], to_rate(audio, m.get("rate", RATE))))
+        parts.setdefault(m["role"], []).append(
+            (m["offset_s"], to_rate(audio, m.get("rate", RATE)))
+        )
     length = max(
         [int(off * RATE) + len(a) for role in parts.values() for off, a in role] or [0]
     )
@@ -104,7 +110,20 @@ def build_tracks(d: Path) -> tuple[np.ndarray, np.ndarray]:
             s = int(off * RATE)
             t[s : s + len(a)] += a
         tracks[role] = np.clip(t, -1, 1)
-    return tracks["me"], tracks["others"]
+    return tracks
+
+
+def build_tracks(d: Path) -> tuple[np.ndarray, np.ndarray]:
+    tracks = load_tracks(d)
+    empty = np.zeros(max((len(t) for t in tracks.values()), default=0), np.float32)
+    return tracks.get("me", empty), tracks.get("others", empty)
+
+
+def is_room(d: Path) -> bool:
+    """A recording from the phone app: one track with everyone in the room on it."""
+    return any(
+        json.loads(p.read_text()).get("role") == "room" for p in d.glob("*-*-*.json")
+    )
 
 
 # Meet events ----------------------------------------------------------------------
@@ -283,6 +302,43 @@ def name_clusters(
             }
     n = 0
     for cid in sorted(by_cluster):
+        if cid not in names:
+            n += 1
+            names[cid] = {"name": None, "how": "unknown", "label": f"S{n}"}
+    return names
+
+
+def name_room_clusters(segs: list[dict], centroids: dict) -> dict[str, dict]:
+    """Map senko cluster ids to {name, how, label} for a room recording.
+
+    Every cluster is matched against the voiceprints, the recorder's own included.
+    One name goes to one cluster at most: the best-scoring cluster gets it, and the
+    others try their next match. The rest are numbered by when they first speak.
+    """
+    first: dict[str, float] = {}
+    for s in segs:
+        first[s["speaker"]] = min(first.get(s["speaker"], s["start"]), s["start"])
+    order = sorted(first, key=lambda c: first[c])
+    names: dict[str, dict] = {}
+    taken: set[str] = set()
+    todo = [c for c in order if c in centroids]
+    while todo:
+        best = None
+        for cid in todo:
+            name, score, margin, domain = voices.match_room(centroids[cid], taken)
+            if name and (best is None or score > best[2]):
+                best = (cid, name, score, margin, domain)
+        if best is None:
+            break
+        cid, name, score, margin, domain = best
+        names[cid] = {
+            "name": name,
+            "how": f"voiceprint from {domain} audio ({score:.2f}, margin {margin:.2f})",
+        }
+        taken.add(name)
+        todo.remove(cid)
+    n = 0
+    for cid in order:
         if cid not in names:
             n += 1
             names[cid] = {"name": None, "how": "unknown", "label": f"S{n}"}
@@ -475,11 +531,20 @@ def fmt_ts(sec: float) -> str:
     )
 
 
+def speaker_number(label: str) -> str:
+    """ "S2" -> "Speaker 2", the name an unknown room speaker gets in the transcript."""
+    return f"Speaker {label[1:]}" if re.fullmatch(r"S\d+", label) else label
+
+
 def display_name(t: dict, clusters: dict) -> str:
     if t["track"] == "me":
         return config.load()["my_name"]
     c = clusters[t["speaker"]]
-    return c["name"] or f"Unknown speaker {c['label']}"
+    if c["name"]:
+        return c["name"]
+    if t["track"] == "room":
+        return speaker_number(c["label"])
+    return f"Unknown speaker {c['label']}"
 
 
 def write_transcript(d: Path) -> None:
@@ -489,14 +554,20 @@ def write_transcript(d: Path) -> None:
     lines = [f"# {info['heading']}", ""]
     lines.append(f"- Date: {info['date']}")
     lines.append(f"- Length: {fmt_ts(info['duration'])}")
-    present = [config.load()["my_name"]] + sorted(
-        {c["name"] for c in clusters.values() if c["name"]}
+    room = info.get("mode") == "room"
+    named = sorted({c["name"] for c in clusters.values() if c["name"]})
+    present = named if room else [config.load()["my_name"]] + named
+    unknown = sorted(
+        (c["label"] for c in clusters.values() if not c["name"]),
+        key=lambda s: (len(s), s),
     )
-    unknown = sorted(c["label"] for c in clusters.values() if not c["name"])
-    lines.append(f"- Speakers: {', '.join(present)}")
+    if room:
+        present += [speaker_number(u) for u in unknown]
+    lines.append(f"- Speakers: {', '.join(present) or 'nobody heard'}")
     if unknown:
+        shown = ", ".join(speaker_number(u) if room else u for u in unknown)
         lines.append(
-            f'- Not yet named: {", ".join(unknown)}. Run `meetrec label "{d}" S1="Full Name"`.'
+            f'- Not yet named: {shown}. Run `meetrec label "{d}" {unknown[0]}="Full Name"`.'
         )
     if info.get("roster"):
         lines.append(f"- Meet participants: {', '.join(info['roster'])}")
@@ -504,11 +575,18 @@ def write_transcript(d: Path) -> None:
         f"{c['name'] or c.get('label')}: {c['how']}" for c in clusters.values()
     )
     lines.append(f"- Name source: {how or 'only my microphone track'}")
-    lines.append(
-        "- Method: my mic and the call audio recorded as separate tracks; senko diarization on the "
-        "call track; Norwegian turns by NbAiLab nb-whisper-large, English turns by Whisper "
-        "large-v3-turbo."
-    )
+    if room:
+        lines.append(
+            "- Method: one phone on the table recorded the room; senko diarization on that "
+            "track, names from stored voiceprints; Norwegian turns by NbAiLab "
+            "nb-whisper-large, English turns by Whisper large-v3-turbo."
+        )
+    else:
+        lines.append(
+            "- Method: my mic and the call audio recorded as separate tracks; senko "
+            "diarization on the call track; Norwegian turns by NbAiLab nb-whisper-large, "
+            "English turns by Whisper large-v3-turbo."
+        )
     lines.append("")
     prev = None
     for t in turns:
@@ -558,7 +636,86 @@ def safe_name(s: str) -> str:
     return re.sub(r"[^\w .,&()+-]+", "", s).strip()[:80] or "call"
 
 
+def new_out_dir(label: str, t0: float) -> Path:
+    stamp = time.strftime("%Y-%m-%d %H%M", time.localtime(t0))
+    out = config.root() / safe_name(f"{stamp} {label}")
+    i = 2
+    while out.exists():
+        out = config.root() / safe_name(f"{stamp} {label} {i}")
+        i += 1
+    out.mkdir()
+    return out
+
+
+def process_room(d: Path) -> Path:
+    """A meeting recorded by the phone app: one track, several people in one room."""
+    cfg = config.load()
+    meta = json.loads((d / "meta.json").read_text())
+    t0 = meta["start"]
+    room = load_tracks(d).get("room")
+    if room is None or not room.any():
+        raise ValueError(f"{d.name}: the room track is empty")
+    # A phone on the table records far-field speech with no AGC, often quiet.
+    gain = mic_gain(room)
+    room = np.clip(room * gain, -1, 1)
+    log.info("%s: room recording, %.0f s, gain %.1fx", d.name, len(room) / RATE, gain)
+
+    hint = int(meta.get("speakers") or 0)
+    segs, centroids = diarize(room, hint if 2 <= hint <= 15 else 0)
+    clusters = name_room_clusters(segs, centroids)
+    turns = merge_turns(
+        [
+            {
+                "start": s["start"],
+                "end": s["end"],
+                "track": "room",
+                "speaker": s["speaker"],
+            }
+            for s in segs
+        ]
+    )
+    names = [c["name"] for c in clusters.values() if c["name"]]
+    prompt = ", ".join(dict.fromkeys(names + cfg["vocabulary"])) + "."
+    asr = Asr()
+    force = meta.get("language") or cfg.get("language")
+    transcribe_turns(turns, room, room, asr, prompt, force)
+    del asr
+
+    langs: dict[str, float] = {}
+    for t in turns:
+        langs[t["lang"]] = langs.get(t["lang"], 0) + t["end"] - t["start"]
+    label = apps.folder_label("room", meta.get("title"))
+    out = new_out_dir(label, t0)
+    sf.write(out / "room.flac", room, RATE)
+    for cid, c in clusters.items():
+        if cid in centroids:
+            c["centroid"] = [round(float(x), 5) for x in centroids[cid]]
+    session = {
+        "heading": f"{label}, {time.strftime('%Y-%m-%d %H:%M', time.localtime(t0))}",
+        "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(t0)),
+        "app": "room",
+        "mode": "room",
+        "start": t0,
+        "duration": len(room) / RATE,
+        "roster": [],
+        "phone": meta.get("phone", {}),
+        "main_lang": max(langs, key=lambda k: langs[k]) if langs else "no",
+        "clusters": clusters,
+        "turns": turns,
+        "pipeline": pipeline_info(gain),
+    }
+    (out / "session.json").write_text(json.dumps(session, indent=1, ensure_ascii=False))
+    write_transcript(out)
+    summarize(out)
+    archive_raw(d, out)
+    shutil.rmtree(d)
+    log.info("done: %s", out)
+    return out
+
+
 def process(d: Path) -> Path:
+    if is_room(d):
+        return process_room(d)
     cfg = config.load()
     meta = json.loads((d / "meta.json").read_text())
     t0 = meta["start"]
@@ -672,7 +829,8 @@ def redo(out: Path, language: str | None = None) -> Path:
             elif f.is_file():
                 shutil.copy2(f, q / f.name)
     else:
-        for role in ("me", "others"):
+        roles = ("room",) if session.get("mode") == "room" else ("me", "others")
+        for role in roles:
             audio, _ = sf.read(out / f"{role}.flac", dtype="int16")
             stem = f"{role}-0-000000000"
             (q / f"{stem}.pcm").write_bytes(audio.astype("<i2").tobytes())
@@ -792,6 +950,9 @@ def relabel(
     by_label = {
         c.get("label") or c["name"]: cid for cid, c in session["clusters"].items()
     }
+    # Room transcripts show unknown speakers as "Speaker 2"; accept that form too.
+    by_label |= {speaker_number(k): v for k, v in by_label.items()}
+    domain = "room" if session.get("mode") == "room" else "call"
     for key, name in assignments.items():
         cid = by_label.get(key) or (key if key in session["clusters"] else None)
         if not cid:
@@ -809,11 +970,68 @@ def relabel(
             continue
         c["how"] = "labelled by hand"
         if "centroid" in c:
-            voices.enroll(name, c["centroid"], out.name)
+            voices.enroll(name, c["centroid"], out.name, domain)
     p.write_text(json.dumps(session, indent=1, ensure_ascii=False))
     write_transcript(out)
     if (out / "summary.md").exists():
         summarize(out)
+
+
+def enroll_me(count: int = 10) -> int:
+    """Learn the recorder's own voice from the mic track of recent calls.
+
+    Call recordings never enroll the recorder (their mic track is named by its track,
+    not by voice), but a room recording needs that print to name them. Uses only the
+    stretches of the mic track where the call audio is quiet, so no one else is on it.
+    Returns how many calls gave a print.
+    """
+    cfg = config.load()
+    root = config.root()
+    calls = sorted(
+        (
+            d
+            for d in root.iterdir()
+            if (d / "me.flac").exists() and (d / "others.flac").exists()
+        ),
+        key=lambda d: d.name,
+        reverse=True,
+    )
+    done = 0
+    for d in calls:
+        if done >= count:
+            break
+        me, _ = sf.read(d / "me.flac", dtype="float32")
+        others, _ = sf.read(d / "others.flac", dtype="float32")
+        n = min(len(me), len(others))
+        me, others = me[:n], others[:n]
+        gain = mic_gain(me)
+        turns = [
+            t for t in my_turns(me, others, [], gain) if t["end"] - t["start"] >= 1.5
+        ]
+        pieces, total = [], 0.0
+        for t in turns:
+            pieces.append(me[int(t["start"] * RATE) : int(t["end"] * RATE)])
+            total += t["end"] - t["start"]
+            if total >= 120:
+                break
+        if total < 20:
+            log.info("%s: only %.0f s of clean speech, skipped", d.name, total)
+            continue
+        audio = np.clip(np.concatenate(pieces) * gain, -1, 1)
+        segs, centroids = diarize(audio, 0)
+        if not centroids:
+            continue
+        talk: dict[str, float] = {}
+        for sg in segs:
+            talk[sg["speaker"]] = talk.get(sg["speaker"], 0) + sg["end"] - sg["start"]
+        main = max(talk, key=lambda c: talk[c]) if talk else next(iter(centroids))
+        if talk and talk[main] < 0.8 * sum(talk.values()):
+            log.info("%s: mic track holds more than one voice, skipped", d.name)
+            continue
+        voices.enroll(cfg["my_name"], centroids[main], d.name, "call")
+        log.info("%s: enrolled %.0f s", d.name, total)
+        done += 1
+    return done
 
 
 def notify_done(out: Path) -> None:
