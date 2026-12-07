@@ -155,9 +155,9 @@ class RecorderService : Service() {
         // other. The desktop wants the room as it sounds.
         val id = ar.audioSessionId
         sessionId = id
-        runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(id)?.enabled = false }
-        runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(id)?.enabled = false }
-        runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(id)?.enabled = false }
+        quiet { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(id)?.enabled = false }
+        quiet { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(id)?.enabled = false }
+        quiet { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(id)?.enabled = false }
         return ar
     }
 
@@ -219,8 +219,8 @@ class RecorderService : Service() {
                     }
                 }
             } finally {
-                runCatching { writer?.finish() }
-                runCatching { ar.stop() }
+                quiet { writer?.finish() }
+                quiet { ar.stop() }
                 ar.release()
             }
         }
@@ -347,7 +347,7 @@ class RecorderService : Service() {
     }
 
     private fun buzz() {
-        runCatching {
+        quiet {
             getSystemService(VibratorManager::class.java).defaultVibrator
                 .vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
         }
@@ -429,5 +429,13 @@ class ChunkWriter(
         info = info.copy(samples = samples, sha256 = Durable.sha256(wav))
         Durable.writeText(rec.sidecar(index), info.json().toString())
         return info
+    }
+}
+
+/** Run [block] and ignore a failure: for optional steps such as audio effects. */
+private inline fun quiet(block: () -> Unit) {
+    try {
+        block()
+    } catch (_: Exception) {
     }
 }

@@ -48,7 +48,9 @@ val networkConfig = tasks.register<NetworkConfigTask>("meetrecNetworkConfig") {
 
 android {
     namespace = "app.meetrec.recorder"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "app.meetrec.recorder"
@@ -102,6 +104,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // The code scanner brings an old Fragment; activity results need 1.3 or later.
+    implementation("androidx.fragment:fragment-ktx:1.9.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }
