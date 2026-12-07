@@ -19,7 +19,7 @@
 # job, wait until it stops working, then freeze again only when all of these hold:
 #   - the terminal still has herdr.autothawed=1 (nobody took the space over);
 #   - claude-persist-resume.py <transcript> freezable prints nothing (no /goal, and no /loop
-#     wakeup or session cron job in the next hour; a later one is saved by the freeze, and
+#     wakeup or session cron job in the next 55 minutes; a later one is saved by the freeze, and
 #     --due wakes the space for it);
 #   - nobody typed in it after the job (Oystein's own messages count; peer and hook
 #     wrappers that start with "<" do not);
@@ -54,8 +54,8 @@ if [ "$DUE" = 1 ]; then
   while read -r sp at; do
     [ "${at%.*}" -le "$now" ] || continue
     [ "$(cat "$STATE/$sp.due" 2>/dev/null)" = "$at" ] && continue
-    echo "$at" > "$STATE/$sp.due"
-    "$0" "$sp" --scheduled
+    # Marked only once the worker is launched: a launch that fails is tried again next minute.
+    "$0" "$sp" --scheduled && echo "$at" > "$STATE/$sp.due"
   done
   exit 0
 fi
@@ -102,8 +102,11 @@ term_of_sid() {  # the hc terminal of a live Claude session, from its claude-per
     [ -f "$f" ] && kill -0 "$(jq -r .pid "$f")" 2>/dev/null && { jq -r '.hc.terminal // .hc.id // .hc // empty' "$f"; return; }
   done
 }
+thawed_at=$(date -u +%Y-%m-%dT%H:%M:%S)
 out=$(bash "$F" thaw "$SPACE" 2>&1); rc=$?; log "thaw: $out"
 [ $rc -eq 0 ] || result "thaw failed (exit $rc); check by hand" 1
+left=$(tail -1 <<<"$out" | jq -r '.left // 0' 2>/dev/null)
+[ "${left:-1}" = 0 ] || result "thaw left ${left:-?} program(s) frozen; check by hand" 1
 
 terms=$(herdr-app ls | jq -r --arg s "$SPACE" '.spaces[] | select(.id == $s) | .tabs[].terminals[].terminal')
 for t in $terms; do hc label "$t" herdr.autothawed=1 >/dev/null; done
@@ -121,7 +124,7 @@ for _ in $(seq 60); do
   [ -n "$T" ] || continue
   entry=$(entry_for "$T")
   # --scheduled: the resume prompt makes it work at once, so any state counts once it is up.
-  [ "$SCHED" = 1 ] && [ -n "$entry" ] && break
+  [ "$SCHED" = 1 ] && [ -n "$entry" ] && [ -n "$(state "$T")" ] && break
   case $(state "$T") in done|idle) [ -n "$entry" ] && break;; esac
 done
 [ -n "$T" ] && [ -n "$entry" ] || { clear_label; result "no ready Claude in the space after 10 min; left running" 1; }
@@ -130,8 +133,9 @@ log "ready: terminal $T, pid $cpid, transcript $tr"
 
 mark=$(date -u +%Y-%m-%dT%H:%M:%S)
 if [ "$SCHED" = 1 ]; then
-  # The resume prompt already runs what is due; it may have started before the session was ready.
-  mark=$(date -u -d "-15 min" +%Y-%m-%dT%H:%M:%S)
+  # The resume prompt already runs what is due; it may have started before the session was ready,
+  # so anything typed since the thaw counts (the resume prompt itself is left out below).
+  mark=$thawed_at
   log "no job to send: the resume prompt runs the wakeup"
 else
   hc send "$T" "$JOB" >/dev/null || { clear_label; result "hc send failed; left running" 1; }
@@ -143,6 +147,11 @@ deadline=$(( $(date +%s) + MAXH * 3600 )); quiet=0
 sleep 30
 while :; do
   s=$(state "$T")
+  # Every other agent in the space must be quiet too: a freeze stops them all.
+  for t in $terms; do
+    [ "$t" = "$T" ] && continue
+    case $(state "$t") in working) [ "$s" = blocked ] || s=working;; blocked) s=blocked;; esac
+  done
   case $s in
     done|idle) quiet=$((quiet + 1)); [ $quiet -ge 2 ] && break;;
     blocked) clear_label; result "Claude is waiting for an answer; left running for Oystein" 0;;
@@ -157,11 +166,15 @@ log "job finished ($s)"
 # The checks before freezing again.
 why=
 [ "$(hc get "$T" --json | jq -r '.labels["herdr.autothawed"] // empty')" = 1 ] || why="autothawed label is gone (someone took the space over)"
-# Every Claude in the space: a freeze stops them all.
-others=
+# Every Claude in the space, read again now: a freeze stops them all.
+others= pids=$cpid
+terms=$(herdr-app ls | jq -r --arg s "$SPACE" '.spaces[] | select(.id == $s) | .tabs[].terminals[].terminal')
 for t in $terms; do
   [ "$t" = "$T" ] && continue
-  e=$(entry_for "$t"); [ -n "$e" ] && others+=" $(jq -r .transcript "$e")"
+  [ "$(hc get "$t" --json | jq -r '.status.app // empty')" = claude-code ] || continue
+  e=$(entry_for "$t")
+  if [ -z "$e" ]; then [ -n "$why" ] || why="Claude in $t has no claude-persist entry, so its state is unknown"; continue; fi
+  others+=" $(jq -r .transcript "$e")"; pids+=" $(jq -r .pid "$e")"
 done
 if [ -z "$why" ]; then
   for x in "$tr" $others; do
@@ -190,12 +203,16 @@ if [ -z "$why" ]; then
     '[.jobs[]? | select((.session as $s | $names | index($s)) or ($c != $h and .cwd == $c))] | length')
   [ "${n:-0}" -eq 0 ] || why="$n jobd job(s) from its folder still waiting or running"
 fi
-if [ -z "$why" ] && ps -o comm= --ppid "$cpid" 2>/dev/null | grep -qE '^(bash|zsh|sh|fish|timeout|sleep|tail|inotifywait)$'; then
-  why="Claude still has a background shell or Monitor"
-fi
+for p in $pids; do
+  [ -z "$why" ] || break
+  ps -o comm= --ppid "$p" 2>/dev/null | grep -qE '^(bash|zsh|sh|fish|timeout|sleep|tail|inotifywait)$' \
+    && why="Claude (pid $p) still has a background shell or Monitor"
+done
 [ -z "$why" ] || { clear_label; result "not frozen again: $why" 0; }
 
 out=$(bash "$F" freeze "$SPACE" space-wake 2>&1); rc=$?; log "freeze: $out"
 clear_label
 [ $rc -eq 0 ] || result "freeze again failed (exit $rc); space left running" 1
+tail -1 <<<"$out" | jq -e '.frozen > 0 and (.failed | length) == 0' >/dev/null 2>&1 \
+  || result "freeze again stopped only part of the space; check by hand" 1
 result "done and frozen again"
