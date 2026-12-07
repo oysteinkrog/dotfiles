@@ -404,9 +404,11 @@ def main():
         return
     if status == "freezable":
         # For auto-freeze and space-wake: nothing when the session may be frozen
-        # (no /goal, and nothing to do in the next MIN seconds, default 3600),
+        # (no /goal, and nothing to do in the next MIN seconds, default 3300),
         # else why not. freeze.sh saves the wakeup and a timer wakes the space.
-        least = float(sys.argv[3]) if len(sys.argv) > 3 else 3600
+        # 55 minutes: the prompt cache is cold by then anyway, and ScheduleWakeup
+        # caps a /loop delay at 3600 s, so a line at 60 minutes would never pass.
+        least = float(sys.argv[3]) if len(sys.argv) > 3 else 3300
         now = time.time()
         if not os.path.isfile(path):
             print("no transcript, so its wakeups are unknown")

@@ -111,9 +111,15 @@ A `/loop` wakeup and session-only cron jobs are kept (since 2026-12-07). Freeze 
 session next has something to do as `wake_at` in the state file (`bash $F list` shows it, in
 epoch seconds). `space-wake-due.timer` runs `space-wake --due` every minute on each desktop: a
 frozen space whose `wake_at` has come is thawed, its resume prompt runs the tick or cron job,
-and it is frozen again when the next wakeup is over an hour away. A thaw or kill removes the
-state file, so it cancels the wakeup too. Thaw at any other time re-arms the loop for its
+and it is frozen again when the next wakeup is at least 55 minutes away. A thaw or kill removes
+the state file, so it cancels the wakeup too. Thaw at any other time re-arms the loop for its
 original time.
+
+Freeze compacts first (since 2026-12-07) when a Claude's context is over 150k tokens, its last
+turn ended under 50 minutes ago (the cache is still warm), and it has a wakeup or an open
+`/goal`. It types `/compact`, waits for that turn, then stops the session, so every later thaw
+reloads the summary and not the whole context. This can add a minute or two to a freeze. The
+freeze output lists them under `compacted`; `FREEZE_COMPACT=0` turns it off.
 
 ## Wake a frozen session for one job
 
@@ -189,11 +195,12 @@ A space may be frozen when **all** of these hold:
 2. Every Claude in it is `idle` or `done`, and has been for at least **4 hours** (2 hours while
    memory is tight: MemAvailable under 20% of RAM or swap use rising). Measure with the
    transcript's last write time (`.transcript` in the claude-persist entry). A Claude on a
-   `/loop` or session cron whose next wakeup is more than 1 hour away needs only 10 minutes
+   `/loop` or session cron whose next wakeup is at least 55 minutes away needs only 10 minutes
    since its last tick ended: its ticks rewrite the cold cache anyway, and the wakeup thaws it.
+   (ScheduleWakeup caps a `/loop` delay at 60 minutes, and the cache is cold after 55.)
 3. Nothing would be lost: for each Claude, `python3 ~/.claude/hooks/claude-persist-resume.py
    <transcript> freezable` prints nothing. Any output means a `/goal`, or a `/loop` wakeup or
-   session cron job less than 1 hour away, so skip the space. An open question shows as
+   session cron job less than 55 minutes away, so skip the space. An open question shows as
    status `blocked`, and a cut-off turn as `working`.
 4. No jobd job from that session is queued or running, and the session has no background
    shell or Monitor still running (child processes of `claude_pid` other than MCP servers).

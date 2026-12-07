@@ -165,7 +165,7 @@ for t in $terms; do
 done
 if [ -z "$why" ]; then
   for x in "$tr" $others; do
-    r=$(python3 "$RESUMECHK" "$x" freezable 3600 2>&1) || r="the check failed: $r"
+    r=$(python3 "$RESUMECHK" "$x" freezable 3300 2>&1) || r="the check failed: $r"
     [ -z "$r" ] || { why="resume check ($(basename "$x" .jsonl | cut -c1-8)): $(printf %.120s "$r")"; break; }
   done
 fi
