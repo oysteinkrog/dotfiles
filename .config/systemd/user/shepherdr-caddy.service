@@ -1,0 +1,17 @@
+[Unit]
+Description=Caddy HTTPS front for Shepherdr's web app on the tailnet address (see ~/.config/shepherdr-front/Caddyfile)
+After=shepherdr.service network-online.target
+Wants=shepherdr.service
+
+[Service]
+EnvironmentFile=%h/.config/tailnet-https/shepherdr.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStartPre=/bin/sh -c 'for i in $(seq 120); do tailscale ip -4 >/dev/null 2>&1 && [ -s %h/.local/state/shepherdr/service/front-secret ] && exit 0; sleep 1; done; echo "no tailnet IP or Shepherdr front secret after 120 s"; exit 1'
+TimeoutStartSec=150
+ExecStart=/bin/sh -c 'BIND=$(tailscale ip -4) SHEPHERDR_FRONT_SECRET=$(cat %h/.local/state/shepherdr/service/front-secret) exec caddy run --adapter caddyfile --config %h/.config/shepherdr-front/Caddyfile'
+Restart=always
+RestartSec=10
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target
