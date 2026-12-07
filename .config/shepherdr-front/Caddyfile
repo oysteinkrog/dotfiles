@@ -12,6 +12,10 @@
 	admin off
 	auto_https disable_redirects
 	persist_config off
+	# TCP only (no HTTP/3): Shepherdr matches a browser on this machine by its TCP connection
+	servers {
+		protocols h1 h2
+	}
 }
 
 https://{$DOMAIN}:{$HTTPS_PORT} {
@@ -24,5 +28,6 @@ https://{$DOMAIN}:{$HTTPS_PORT} {
 		header_up -Tailscale-User-Profile-Pic
 		header_up X-Shepherdr-Front {$SHEPHERDR_FRONT_SECRET}
 		header_up X-Forwarded-For {remote_host}
+		header_up X-Shepherdr-Client-Port {remote_port}
 	}
 }
