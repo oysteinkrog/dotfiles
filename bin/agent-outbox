@@ -30,7 +30,10 @@ deliver() {  # json -> agent-inbox here; returns 0 when delivered
 
 term_for() {  # live Claude terminal on this desktop: named NAME, or the first one in space NAME
   hc ls --json 2>/dev/null | jq -r --arg n "$1" '(.terminals // .)[] | select(.agent // "" | test("claude"))
-    | select(.name == $n or ((.where // "") | startswith($n + " /"))) | .address' | grep -v / | head -1
+    | select(.name == $n or ((.where // "") | startswith($n + " /"))) | .address' | grep -v / | head -1 | grep . && return
+  # A Claude session name (the one SendMessage and ListAgents show) is not an hc name.
+  # claude-persist maps it to the terminal.
+  jq -r --arg n "$1" 'select(.name == $n) | .hc.terminal // empty' ~/.local/state/claude-persist/sessions/*.json 2>/dev/null | grep -v / | head -1
 }
 
 case ${1:-} in
