@@ -79,8 +79,13 @@ if [ "$URG" = 1 ]; then
   if ! flock -n "$D/run.lock" true 2>/dev/null && [ -s "$D/terminal" ]; then
     hc send "$(cat "$D/terminal")" "New urgent inbox item ($(date +%H:%M)): read $INBOX and handle it in this run." >/dev/null &&
       echo "agent-inbox: a run is going; told it in terminal $(cat "$D/terminal")"
-  else
+  elif command -v agent-run >/dev/null 2>&1; then
     agent-run "$NAME" --why "urgent inbox"
+  else
+    # Called through sudo as another user: secure_path has no ~/bin, and that user's copy of
+    # agent-run may not be the one the timers use. Leave the item and say how to start a run.
+    echo "agent-inbox: item left, but no run started: agent-run is not on PATH for $(id -un). From a desktop, use plain 'agent-inbox $NAME TEXT --urgent', which goes through ~/.config/agents/remote." >&2
+    exit 3
   fi
 fi
 exit 0
