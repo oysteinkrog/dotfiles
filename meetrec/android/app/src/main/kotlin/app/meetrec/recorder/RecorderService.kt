@@ -1,0 +1,433 @@
+package app.meetrec.recorder
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
+import android.media.AudioTimestamp
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.VibratorManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import app.meetrec.recorder.ui.MainActivity
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.log10
+import kotlin.math.sqrt
+
+/**
+ * Records the room in a foreground service, so it keeps going with the screen off.
+ *
+ * Audio goes straight to a .part file in 100 ms writes, so a killed process loses at
+ * most the last fraction of a second. Every 30 s the chunk is closed: header fixed,
+ * synced, renamed to .wav, hashed, and the uploader is told.
+ */
+class RecorderService : Service() {
+    @Volatile private var stopRequested = false
+    @Volatile private var stopReason: String? = null
+    private var worker: Thread? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var rec: RecordingDir? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
+    @Volatile private var sessionId = 0
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> start(
+                intent.getStringExtra(EXTRA_TITLE).orEmpty(),
+                intent.getIntExtra(EXTRA_SPEAKERS, 0),
+            )
+            ACTION_STOP -> requestStop(null)
+            else -> {
+                // Restarted by the system with no intent. Starting the mic from the
+                // background is not allowed, so finish cleanly; recovery saves the audio.
+                stopSelf()
+            }
+        }
+        // Not sticky: a restart without the user cannot open the microphone anyway.
+        return START_NOT_STICKY
+    }
+
+    private fun start(title: String, speakers: Int) {
+        if (worker != null) return
+        val settings = Settings(this)
+        val source = settings.audioSource
+        val r = Store.create(this, title, speakers, source)
+        rec = r
+        val started = r.meta().optLong("started_at_ms")
+        RecorderState.update {
+            RecState(recordingId = r.id, title = title, startedAtMs = started)
+        }
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                notification(title, started),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "cannot start in the foreground", e)
+            r.updateMeta { it.put("state", "finished").put("stop_reason", "Android did not allow recording: ${e.message}") }
+            RecorderState.update { RecState(lastStopReason = "Android did not allow recording.") }
+            stopSelf()
+            return
+        }
+        val pm = getSystemService(PowerManager::class.java)
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "meetrec:recording").apply {
+            setReferenceCounted(false)
+            acquire(12 * 60 * 60 * 1000L)
+        }
+        watchSilencing()
+        buzz()
+        stopRequested = false
+        worker = Thread({ runCatching { loop(r, source) }.onFailure { Log.e(TAG, "recorder failed", it) }; finish(r) }, "meetrec-recorder").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
+    private fun requestStop(reason: String?) {
+        if (reason != null) stopReason = reason
+        stopRequested = true
+        if (worker == null) stopSelf()
+    }
+
+    // Recording loop -----------------------------------------------------------------
+
+    @SuppressLint("MissingPermission")
+    private fun openMic(source: String): AudioRecord? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        val src = when (source) {
+            Settings.SOURCE_UNPROCESSED -> if (unprocessedSupported(this)) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION
+            Settings.SOURCE_MIC -> MediaRecorder.AudioSource.MIC
+            else -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+        }
+        val min = AudioRecord.getMinBufferSize(Audio.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val ar = try {
+            AudioRecord.Builder()
+                .setAudioSource(src)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(Audio.RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build(),
+                )
+                // Two seconds of buffer, so a slow disk write never drops audio.
+                .setBufferSizeInBytes(maxOf(min * 4, Audio.RATE * 2 * 2))
+                .build()
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioRecord failed", e)
+            return null
+        }
+        if (ar.state != AudioRecord.STATE_INITIALIZED) {
+            ar.release()
+            return null
+        }
+        // Processing makes quiet speakers quieter and changes their levels against each
+        // other. The desktop wants the room as it sounds.
+        val id = ar.audioSessionId
+        sessionId = id
+        runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(id)?.enabled = false }
+        runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(id)?.enabled = false }
+        runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(id)?.enabled = false }
+        return ar
+    }
+
+    private fun loop(r: RecordingDir, source: String) {
+        val buf = ShortArray(Audio.RATE / 10)
+        val bytes = ByteBuffer.allocate(buf.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var totalSamples = 0L
+        var firstSegment = true
+        while (!stopRequested) {
+            val ar = openMic(source)
+            if (ar == null) {
+                RecorderState.update { it.copy(micProblem = "The microphone is not available. Trying again.") }
+                SystemClock.sleep(1000)
+                continue
+            }
+            try {
+                ar.startRecording()
+            } catch (e: Exception) {
+                Log.w(TAG, "startRecording failed", e)
+                ar.release()
+                SystemClock.sleep(1000)
+                continue
+            }
+            RecorderState.update { it.copy(micProblem = null) }
+            val segment = r.nextSegment()
+            if (!firstSegment) r.updateMeta { it.put("gaps", it.optInt("gaps") + 1) }
+            firstSegment = false
+            var segmentStartMs = System.currentTimeMillis()
+            var timed = false
+            var offset = 0L
+            var writer: ChunkWriter? = null
+            try {
+                while (!stopRequested) {
+                    val n = ar.read(buf, 0, buf.size)
+                    if (n < 0) {
+                        Log.w(TAG, "read returned $n, reopening the microphone")
+                        RecorderState.update { it.copy(micProblem = "The microphone stopped. Reconnecting.") }
+                        break
+                    }
+                    if (n == 0) continue
+                    if (!timed && offset == 0L) {
+                        // Place sample 0 on the wall clock from the audio timestamp, so a
+                        // later segment lines up with this one on the desktop.
+                        segmentStartMs = frameZeroWallMs(ar) ?: segmentStartMs
+                        timed = true
+                    }
+                    val w = writer ?: ChunkWriter(r, r.nextIndex(), segment, segmentStartMs, offset).also { writer = it }
+                    bytes.clear()
+                    for (i in 0 until n) bytes.putShort(buf[i])
+                    w.write(bytes.array(), n * 2)
+                    offset += n
+                    totalSamples += n
+                    publishLevel(buf, n, totalSamples)
+                    if (w.samples >= Audio.CHUNK_SAMPLES) {
+                        w.finish()
+                        writer = null
+                        Uploads.kick(this)
+                        checkSpace()
+                    }
+                }
+            } finally {
+                runCatching { writer?.finish() }
+                runCatching { ar.stop() }
+                ar.release()
+            }
+        }
+    }
+
+    private fun frameZeroWallMs(ar: AudioRecord): Long? {
+        val ts = AudioTimestamp()
+        if (ar.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) != AudioRecord.SUCCESS) return null
+        val frameNanos = ts.nanoTime - ts.framePosition * 1_000_000_000L / Audio.RATE
+        val ageMs = (System.nanoTime() - frameNanos) / 1_000_000
+        return System.currentTimeMillis() - ageMs
+    }
+
+    private var lastPublish = 0L
+
+    private fun publishLevel(buf: ShortArray, n: Int, total: Long) {
+        var sum = 0.0
+        for (i in 0 until n) {
+            val v = buf[i] / 32768.0
+            sum += v * v
+        }
+        val rms = sqrt(sum / n)
+        // -60 dBFS shows as empty, 0 dBFS as full.
+        val level = ((20 * log10(rms + 1e-9) + 60) / 60).coerceIn(0.0, 1.0).toFloat()
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPublish >= 80) {
+            lastPublish = now
+            RecorderState.update { it.copy(level = level, seconds = total / Audio.RATE) }
+        }
+    }
+
+    private fun checkSpace() {
+        val free = Store.freeBytes(this)
+        RecorderState.update { it.copy(lowSpace = free < Audio.LOW_SPACE_BYTES) }
+        if (free < Audio.MIN_FREE_BYTES) {
+            requestStop("The phone is almost out of storage, so recording stopped. Everything up to then is saved.")
+        }
+    }
+
+    private fun finish(r: RecordingDir) {
+        r.recoverChunks()
+        r.updateMeta {
+            it.put("state", "finished").put("ended_at_ms", r.endMs())
+            stopReason?.let { reason -> it.put("stop_reason", reason) }
+        }
+        main.post {
+            recordingCallback?.let { getSystemService(AudioManager::class.java).unregisterAudioRecordingCallback(it) }
+            wakeLock?.let { if (it.isHeld) it.release() }
+            RecorderState.update { RecState(lastStopReason = stopReason) }
+            Uploads.syncNow(this, replace = false)
+            if (stopReason != null) notifyStopped(stopReason!!)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            worker = null
+            stopSelf()
+        }
+    }
+
+    // Silencing: a phone call or an assistant takes the mic --------------------------
+
+    private fun watchSilencing() {
+        val am = getSystemService(AudioManager::class.java)
+        val cb = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+                val mine = configs.firstOrNull { it.clientAudioSessionId == sessionId }
+                val silenced = mine?.isClientSilenced ?: false
+                RecorderState.update { it.copy(silenced = silenced) }
+                updateNotification()
+            }
+        }
+        am.registerAudioRecordingCallback(cb, main)
+        recordingCallback = cb
+    }
+
+    // Notification -------------------------------------------------------------------
+
+    private fun notification(title: String, startedAt: Long): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, RecorderService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val s = RecorderState.state.value
+        val text = when {
+            s.silenced -> "Another app has the microphone. Recording silence until it is free."
+            s.lowSpace -> "Phone storage is low."
+            else -> "Saved on the phone every 30 seconds."
+        }
+        return NotificationCompat.Builder(this, MeetrecApp.CHANNEL_RECORDING)
+            .setSmallIcon(R.drawable.ic_stat_recording)
+            .setContentTitle(if (title.isBlank()) "Recording room meeting" else "Recording: $title")
+            .setContentText(text)
+            .setColor(0xFFE5484D.toInt())
+            .setColorized(true)
+            .setWhen(startedAt)
+            .setUsesChronometer(true)
+            .setShowWhen(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(open)
+            .addAction(R.drawable.ic_stop, "Stop", stop)
+            .build()
+    }
+
+    private fun updateNotification() {
+        val s = RecorderState.state.value
+        if (!s.recording) return
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, notification(s.title, s.startedAtMs))
+    }
+
+    private fun notifyStopped(reason: String) {
+        val n = NotificationCompat.Builder(this, MeetrecApp.CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_recording)
+            .setContentTitle("Recording stopped")
+            .setContentText(reason)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_STOPPED_ID, n)
+    }
+
+    private fun buzz() {
+        runCatching {
+            getSystemService(VibratorManager::class.java).defaultVibrator
+                .vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+        }
+    }
+
+    override fun onDestroy() {
+        stopRequested = true
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "meetrec"
+        const val ACTION_START = "app.meetrec.recorder.START"
+        const val ACTION_STOP = "app.meetrec.recorder.STOP"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_SPEAKERS = "speakers"
+        const val NOTIFICATION_ID = 1
+        const val NOTIFICATION_STOPPED_ID = 2
+
+        fun start(ctx: Context, title: String, speakers: Int) {
+            ctx.startForegroundService(
+                Intent(ctx, RecorderService::class.java)
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_TITLE, title)
+                    .putExtra(EXTRA_SPEAKERS, speakers),
+            )
+        }
+
+        fun stop(ctx: Context) {
+            ctx.startService(Intent(ctx, RecorderService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun unprocessedSupported(ctx: Context): Boolean =
+            ctx.getSystemService(AudioManager::class.java)
+                .getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+    }
+}
+
+/** Writes one chunk: header placeholder, PCM in 100 ms writes, then finish(). */
+class ChunkWriter(
+    private val rec: RecordingDir,
+    val index: Int,
+    segment: Int,
+    segmentStartMs: Long,
+    sampleOffset: Long,
+) {
+    private val part: File = rec.part(index)
+    private val out = FileOutputStream(part)
+    private var info = Chunk(index, segment, segmentStartMs, sampleOffset, 0, null)
+    var samples = 0L
+        private set
+
+    init {
+        // The sidecar comes first, so a crash leaves enough to place the .part file.
+        Durable.writeText(rec.sidecar(index), info.json().toString())
+        out.write(Wav.header(0))
+    }
+
+    fun write(data: ByteArray, len: Int) {
+        // Unbuffered: each write reaches the kernel, so a killed process loses nothing
+        // already read from the mic.
+        out.write(data, 0, len)
+        samples += len / 2
+    }
+
+    fun finish(): Chunk {
+        out.flush()
+        out.fd.sync()
+        out.close()
+        if (samples == 0L) {
+            part.delete()
+            rec.sidecar(index).delete()
+            return info
+        }
+        Wav.fixHeader(part)
+        val wav = rec.wav(index)
+        part.renameTo(wav)
+        Durable.syncDir(rec.dir)
+        info = info.copy(samples = samples, sha256 = Durable.sha256(wav))
+        Durable.writeText(rec.sidecar(index), info.json().toString())
+        return info
+    }
+}
