@@ -133,7 +133,7 @@ def end_ticks(w) -> int:
 
 
 def test_rejoin_within_window_continues_the_call(watcher, monkeypatch):
-    # 2026-11-05: Oystein left and rejoined one huddle several times; each was a new call.
+    # 2026-11-05: the recorder left and rejoined one huddle several times; each was a new call.
     clock = [time.time()]
     monkeypatch.setattr(watch.time, "time", lambda: clock[0])
     watcher.on_event({"t": clock[0] * 1000, "source": "teams"})

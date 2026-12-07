@@ -62,11 +62,11 @@ all five.
 
 - `process()` sees a `room` track and takes the room path: one track, senko on all of
   it, no "me versus others" split.
-- Every cluster is matched against the voiceprints, including Oystein's own. The rest
+- Every cluster is matched against the voiceprints, including the recorder's own. The rest
   are labelled Speaker 1, Speaker 2, and so on. `meetrec label` works as today.
 - Voiceprints get a domain tag (`call` or `room`). Room clusters match room prints
   first, then call prints. Names confirmed with `meetrec label` enroll as room prints.
-- `meetrec voices --enroll-me` builds Oystein's print from the mic tracks of past
+- `meetrec voices --enroll-me` builds the recorder's print from the mic tracks of past
   calls, since call recordings never enrolled him.
 - Keep the 0.6 threshold and 0.08 margin until 2 or 3 real room meetings give data.
 
@@ -75,7 +75,7 @@ all five.
 1. Desktop inbox service, tests, systemd unit.
 2. Room path in `process.py`, voiceprint domains, `--enroll-me`.
 3. Android app: recorder, chunk files, uploader, UI, pairing.
-4. Build the APK. Ask Oystein before the first sideload.
+4. Build the APK. Ask the phone's owner before the first sideload.
 5. Test: a 2-hour screen-off recording, a kill during recording, the desktop off for
    part of it, airplane mode during upload.
 
