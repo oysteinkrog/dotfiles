@@ -30,6 +30,13 @@ class Settings(ctx: Context) {
         get() = p.getInt("last_speakers", 0)
         set(v) = p.edit().putInt("last_speakers", v).apply()
 
+    /** The recording in progress, so a restart after a kill knows what was lost. */
+    var activeRecording: String?
+        get() = p.getString("active_recording", null)
+        set(v) {
+            p.edit().putString("active_recording", v).commit()
+        }
+
     fun unpair() = p.edit().remove("token").apply()
 
     companion object {

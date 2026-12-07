@@ -29,14 +29,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** Set by the "stopped by the phone" notification: continue that recording. */
+        const val EXTRA_CONTINUE = "continue"
+    }
+
     /** A pairing link waiting for the person to confirm it. */
     private val pendingPairing = mutableStateOf<Pairing?>(null)
     private val message = mutableStateOf<String?>(null)
     private val battery = mutableStateOf(true)
     private var startAfterPermission: (() -> Unit)? = null
 
-    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted[Manifest.permission.RECORD_AUDIO] == true) {
+    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        // Check the permission itself: the result lists only what was asked this time.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startAfterPermission?.invoke()
         } else {
             message.value = "meetrec needs the microphone to record. Allow it in Android settings."
@@ -52,7 +58,7 @@ class MainActivity : ComponentActivity() {
             MeetrecTheme {
                 App(
                     actions = Actions(
-                        start = ::startRecording,
+                        start = { title, speakers -> startRecording(title, speakers) },
                         stop = { RecorderService.stop(this) },
                         syncNow = { Uploads.syncNow(this) },
                         scanPairing = ::scanPairing,
@@ -87,16 +93,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        intent?.getStringExtra(EXTRA_CONTINUE)?.let { lostId ->
+            intent.removeExtra(EXTRA_CONTINUE)
+            val m = app.meetrec.recorder.Store.get(this, lostId)?.meta()
+            val title = RecorderService.continuedTitle(m?.optString("title").orEmpty())
+            startRecording(title, m?.optInt("speakers") ?: 0, lostId)
+            return
+        }
         val data = intent?.data ?: return
         Pairing.parse(data.toString())?.let { pendingPairing.value = it }
     }
 
-    private fun startRecording(title: String, speakers: Int) {
+    private fun startRecording(title: String, speakers: Int, continues: String? = null) {
         val needed = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
             .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         val go = {
             Settings(this).lastSpeakers = speakers
-            RecorderService.start(this, title, speakers)
+            RecorderService.start(this, title, speakers, continues)
         }
         if (needed.isEmpty()) {
             go()

@@ -165,16 +165,26 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         val device = "${Build.MANUFACTURER} ${Build.MODEL}"
         val version = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
         SyncStatus.update { it.copy(running = true) }
+        val deadline = System.currentTimeMillis() + BUDGET_MS
         try {
             // Repeat until a pass finds nothing to send: chunks keep arriving while recording.
-            repeat(50) {
-                if (!pass(client, device, version)) {
+            while (true) {
+                val p = pass(client, device, version, deadline)
+                if (p.timeUp) {
+                    // Android gives a job about 10 minutes. Hand over to a fresh one.
+                    Uploads.kick(ctx)
+                    return Result.success()
+                }
+                if (p.failed > 0) {
+                    SyncStatus.update { it.copy(running = false, reachable = true, message = p.lastError) }
+                    return Result.retry()
+                }
+                if (!p.did) {
                     SyncStatus.update { it.copy(running = false, reachable = true, message = null, lastOkMs = System.currentTimeMillis()) }
                     Store.cleanup(ctx, s.keepDays)
                     return Result.success()
                 }
             }
-            return Result.success()
         } catch (e: HttpError) {
             SyncStatus.update { it.copy(running = false, reachable = true, message = DesktopClient.explain(e)) }
             if (e.code == 401) {
@@ -191,12 +201,39 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         }
     }
 
-    /** One pass over every recording. Returns true when it sent or changed anything. */
-    private fun pass(client: DesktopClient, device: String, version: String): Boolean {
-        var did = false
+    private class Pass(var did: Boolean = false, var failed: Int = 0, var lastError: String? = null, var timeUp: Boolean = false)
+
+    /**
+     * One pass over every recording, oldest first. A desktop error on one recording is
+     * noted on it and the pass goes on with the next, so one stuck meeting never holds
+     * back the others. A network error ends the pass: the desktop is away.
+     */
+    private fun pass(client: DesktopClient, device: String, version: String, deadline: Long): Pass {
+        val result = Pass()
         for (rec in Store.all(applicationContext).reversed()) {
+            if (isStopped || System.currentTimeMillis() > deadline) {
+                result.timeUp = true
+                return result
+            }
             if (rec.confirmed() != null || rec.meta().optBoolean("audio_deleted")) continue
+            try {
+                if (sendRecording(rec, client, device, version, deadline)) result.did = true
+            } catch (e: HttpError) {
+                if (e.code == 401) throw e
+                result.failed++
+                result.lastError = DesktopClient.explain(e)
+                rec.updateMeta { it.put("upload_problem", DesktopClient.explain(e)) }
+            }
+        }
+        return result
+    }
+
+    /** Send what is missing for one recording. Returns true when it sent or changed anything. */
+    private fun sendRecording(rec: RecordingDir, client: DesktopClient, device: String, version: String, deadline: Long): Boolean {
+        var did = false
+        run {
             for (c in rec.chunks()) {
+                if (isStopped || System.currentTimeMillis() > deadline) return did
                 if (!c.finished || c.sha256 == null) continue
                 if (rec.receipt(c.index) == c.sha256 || rec.rejectedFile(c.index).exists()) continue
                 val wav = rec.wav(c.index)
@@ -214,12 +251,21 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 }
                 did = true
             }
-            if (rec.isRecording) continue
+            if (rec.isRecording) return did
             val chunks = rec.chunks().filter { it.finished && !rec.rejectedFile(it.index).exists() }
-            if (chunks.isEmpty()) continue
-            if (chunks.any { rec.receipt(it.index) != it.sha256 }) continue
-            val answer = client.complete(rec.id, rec.manifest(device, version))
+            if (chunks.isEmpty()) return did
+            if (chunks.any { rec.receipt(it.index) != it.sha256 }) return did
+            // Every chunk must be accounted for: a sidecar without a finished chunk
+            // means audio that is not saved yet, so wait for recovery.
+            if (rec.chunks().any { !it.finished }) return did
+            val manifest = rec.manifest(device, version)
+            val answer = client.complete(rec.id, manifest)
             if (answer.optBoolean("complete")) {
+                val expected = manifestDigest(manifest)
+                if (answer.optString("manifest_sha256") != expected) {
+                    rec.updateMeta { it.put("upload_problem", "The desktop confirmed a different list of parts. The audio stays on the phone.") }
+                    return did
+                }
                 Durable.writeText(
                     rec.confirmedFile,
                     JSONObject()
@@ -240,12 +286,21 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 }
                 if (resend == 0) {
                     rec.updateMeta { it.put("upload_problem", "The desktop did not accept the recording. It stays on the phone.") }
-                    continue
+                    return did
                 }
             }
             did = true
         }
         return did
+    }
+
+    /** The same digest the desktop keeps: sha256 of [[index, sha], ...] sorted by index. */
+    private fun manifestDigest(manifest: JSONObject): String {
+        val arr = manifest.getJSONArray("chunks")
+        val pairs = (0 until arr.length()).map { arr.getJSONObject(it) }.sortedBy { it.getInt("index") }
+        val json = pairs.joinToString(", ", "[", "]") { "[${it.getInt("index")}, \"${it.getString("sha256")}\"]" }
+        val md = java.security.MessageDigest.getInstance("SHA-256").digest(json.toByteArray())
+        return md.joinToString("") { String.format(java.util.Locale.ROOT, "%02x", it) }
     }
 
     private fun notifyProblem(title: String, text: String) {
@@ -261,5 +316,6 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
     companion object {
         private const val TAG = "meetrec"
         private val lock = Mutex()
+        private const val BUDGET_MS = 8 * 60 * 1000L
     }
 }

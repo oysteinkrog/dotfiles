@@ -10,6 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 /** Audio format of every chunk: 16 kHz mono 16-bit PCM in a WAV file. */
@@ -61,7 +62,7 @@ object Durable {
                 md.update(buf, 0, n)
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return md.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it) }
     }
 }
 
@@ -168,7 +169,8 @@ class RecordingDir(val dir: File) {
 
     val isRecording get() = meta().optString("state") == "recording"
 
-    fun name(index: Int) = "chunk-%05d".format(index)
+    // Locale.ROOT: file names must use ASCII digits whatever the phone's language.
+    fun name(index: Int) = String.format(Locale.ROOT, "chunk-%05d", index)
     fun wav(index: Int) = File(dir, name(index) + ".wav")
     fun part(index: Int) = File(dir, name(index) + ".wav.part")
     fun sidecar(index: Int) = File(dir, name(index) + ".json")
@@ -208,9 +210,10 @@ class RecordingDir(val dir: File) {
                     continue
                 }
                 Wav.fixHeader(part)
-                part.renameTo(wav)
+                if (!part.renameTo(wav)) continue
                 Durable.syncDir(dir)
             }
+            if (part.exists()) continue // the rename failed; keep both files for a later try
             if (wav.exists()) {
                 val samples = (wav.length() - Audio.HEADER_BYTES) / 2
                 val done = c.copy(samples = samples, sha256 = Durable.sha256(wav))
@@ -238,6 +241,7 @@ class RecordingDir(val dir: File) {
             ?: if (rejected > 0) "The desktop refused $rejected chunk(s). They stay on the phone." else null
         val phase = when {
             recording -> Phase.RECORDING
+            rejected > 0 -> Phase.PROBLEM
             confirmed != null -> Phase.SAFE
             problem != null -> Phase.PROBLEM
             receipted > 0 -> Phase.UPLOADING
@@ -262,7 +266,10 @@ class RecordingDir(val dir: File) {
     fun manifest(device: String, version: String): JSONObject {
         val m = meta()
         val list = JSONArray()
-        for (c in chunks().filter { it.finished && !rejectedFile(it.index).exists() }) list.put(c.json())
+        val excluded = JSONArray()
+        for (c in chunks().filter { it.finished }) {
+            if (rejectedFile(c.index).exists()) excluded.put(c.index) else list.put(c.json())
+        }
         return JSONObject()
             .put("id", id)
             .put("title", m.optString("title"))
@@ -275,18 +282,36 @@ class RecordingDir(val dir: File) {
             .put("device", device)
             .put("app_version", version)
             .put("chunks", list)
+            .put("excluded", excluded)
+            .put("silenced", m.optJSONArray("silenced") ?: JSONArray())
+            .put("dropped_samples", m.optLong("dropped_samples"))
+            .apply { m.optString("continues").ifEmpty { null }?.let { put("continues", it) } }
     }
 
-    fun deleteAudio() {
-        dir.listFiles { f -> f.name.endsWith(".wav") || f.name.endsWith(".part") }.orEmpty().forEach { it.delete() }
-        updateMeta { it.put("audio_deleted", true) }
+    /**
+     * Delete the audio the desktop confirmed. A file is deleted only when its sidecar
+     * hash matches the desktop's receipt; anything else stays, and the recording keeps
+     * showing a problem.
+     */
+    fun deleteAudio(): Boolean {
+        val chunks = chunks().associateBy { it.index }
+        var kept = 0
+        for (f in dir.listFiles { f -> f.name.endsWith(".wav") || f.name.endsWith(".part") }.orEmpty()) {
+            val index = f.name.removePrefix("chunk-").take(5).toIntOrNull()
+            val c = index?.let { chunks[it] }
+            if (f.name.endsWith(".wav") && c?.sha256 != null && receipt(c.index) == c.sha256) f.delete() else kept++
+        }
+        updateMeta {
+            if (kept == 0) it.put("audio_deleted", true) else it.put("upload_problem", "$kept audio file(s) were never confirmed by the desktop. They stay on the phone.")
+        }
+        return kept == 0
     }
 }
 
 object Store {
     fun root(ctx: Context) = File(ctx.filesDir, "recordings").apply { mkdirs() }
 
-    fun create(ctx: Context, title: String, speakers: Int, source: String): RecordingDir {
+    fun create(ctx: Context, title: String, speakers: Int, source: String, continues: String? = null): RecordingDir {
         val id = UUID.randomUUID().toString().replace("-", "").take(20)
         val dir = File(root(ctx), id).apply { mkdirs() }
         val rec = RecordingDir(dir)
@@ -297,6 +322,7 @@ object Store {
                 .put("started_at_ms", System.currentTimeMillis())
                 .put("state", "recording")
                 .put("audio_source", source)
+            if (continues != null) it.put("continues", continues)
         }
         return rec
     }
@@ -346,6 +372,7 @@ object Store {
             val c = rec.confirmed() ?: continue
             if (rec.meta().optBoolean("audio_deleted")) continue
             if (rec.chunks().any { rec.rejectedFile(it.index).exists() }) continue
+            if (rec.meta().has("upload_problem")) continue
             if (c.optLong("confirmed_at_ms") < cutoff) rec.deleteAudio()
         }
     }
@@ -354,6 +381,8 @@ object Store {
     fun forget(ctx: Context, id: String): Boolean {
         val rec = get(ctx, id) ?: return false
         if (rec.confirmed() == null) return false
+        // Only once no audio is left that the desktop has not confirmed.
+        if (!rec.meta().optBoolean("audio_deleted") && !rec.deleteAudio()) return false
         return rec.dir.deleteRecursively()
     }
 }
