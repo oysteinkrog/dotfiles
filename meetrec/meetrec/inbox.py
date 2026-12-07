@@ -162,7 +162,11 @@ class Store:
                 raise Conflict("recording is already complete")
             if shutil.disk_usage(self.root).free < MIN_FREE + len(data):
                 raise OSError("desktop disk is nearly full")
-            d.mkdir(exist_ok=True)
+            if not d.exists():
+                d.mkdir()
+                fsync_dir(self.root)
+                write_durable(d / "owner.json", json.dumps({"phone": phone}).encode())
+            self.check_owner(d, phone)
             write_durable(d / f"chunk-{n:05d}.wav", data)
             receipt = {
                 "index": n,
@@ -176,6 +180,18 @@ class Store:
             write_durable(receipt_path, json.dumps(receipt).encode())
             return receipt
 
+    @staticmethod
+    def check_owner(d: Path, phone: str) -> None:
+        """A recording belongs to the phone that sent its first chunk."""
+        owner = d / "owner.json"
+        if owner.exists() and json.loads(owner.read_text())["phone"] != phone:
+            raise Conflict("this recording belongs to another phone")
+
+    @staticmethod
+    def digest(manifest: dict) -> str:
+        chunks = sorted((int(c["index"]), c["sha256"]) for c in manifest["chunks"])
+        return hashlib.sha256(json.dumps(chunks).encode()).hexdigest()
+
     def state(self, rid: str) -> dict:
         d = self.root / rid
         chunks = {}
@@ -186,19 +202,48 @@ class Store:
         done = d / "done.json"
         out: dict = {"id": rid, "chunks": chunks, "complete": done.exists()}
         if done.exists():
-            out["queued_as"] = json.loads(done.read_text())["queued_as"]
+            j = json.loads(done.read_text())
+            out["queued_as"] = j["queued_as"]
+            out["manifest_sha256"] = j.get("manifest_sha256")
         return out
 
-    def complete(self, rid: str, manifest: dict) -> dict:
+    def complete(self, rid: str, manifest: dict, phone: str = "") -> dict:
         d = self.root / rid
+        listed = manifest.get("chunks") or []
+        if not listed or len(listed) > MAX_CHUNKS:
+            raise ValueError("manifest lists no chunks, or too many")
+        indices = [int(c["index"]) for c in listed]
+        if len(set(indices)) != len(indices):
+            raise ValueError("manifest lists a chunk twice")
         with self.lock(rid):
+            if not d.exists():
+                return self.state(rid) | {"missing": sorted(indices), "mismatch": []}
+            if phone:
+                self.check_owner(d, phone)
             done = d / "done.json"
             if done.exists():
+                if json.loads(done.read_text()).get("manifest_sha256") != self.digest(
+                    manifest
+                ):
+                    raise Conflict("recording was completed with another manifest")
                 self._finish_move(d)
+                start_processing()  # harmless if it already ran
                 return self.state(rid)
-            listed = manifest.get("chunks") or []
-            if not listed or len(listed) > MAX_CHUNKS:
-                raise ValueError("manifest lists no chunks, or too many")
+            # Every chunk the desktop holds must be in the manifest, or listed as one the
+            # phone gave up on, so no audio is dropped by a partial manifest.
+            stored = {int(p.stem.split("-")[1]) for p in d.glob("chunk-*.json")}
+            excluded = {int(i) for i in manifest.get("excluded") or []}
+            extra = sorted(stored - set(indices) - excluded)
+            if extra:
+                raise Conflict(
+                    f"desktop holds chunks the manifest leaves out: {extra[:10]}"
+                )
+            need = sum(
+                json.loads((d / f"chunk-{n:05d}.json").read_text())["bytes"]
+                for n in stored
+            )
+            if shutil.disk_usage(self.root).free < MIN_FREE + need:
+                raise OSError("desktop disk is nearly full")
             missing, wrong = [], []
             for c in listed:
                 n = int(c["index"])
@@ -216,7 +261,14 @@ class Store:
             )
             name = self._build(d, rid, manifest)
             write_durable(
-                done, json.dumps({"queued_as": name, "t": time.time()}).encode()
+                done,
+                json.dumps(
+                    {
+                        "queued_as": name,
+                        "t": time.time(),
+                        "manifest_sha256": self.digest(manifest),
+                    }
+                ).encode(),
             )
             self._finish_move(d)
         log.info("%s: complete, queued as %s", rid, name)
@@ -259,7 +311,8 @@ class Store:
                     samples += len(pcm) // 2
                 out.flush()
                 os.fsync(out.fileno())
-            (build / f"{stem}.json").write_text(
+            write_durable(
+                build / f"{stem}.json",
                 json.dumps(
                     {
                         "role": "room",
@@ -269,7 +322,7 @@ class Store:
                         "props": {"source": manifest.get("audio_source")},
                     },
                     indent=1,
-                )
+                ).encode(),
             )
             end_s = max(end_s, offset_s + samples / (rate or 16000))
         t0 = start_ms / 1000
@@ -280,7 +333,14 @@ class Store:
             "inbox_id": rid,
             "phone": {
                 k: manifest.get(k)
-                for k in ("device", "app_version", "audio_source", "gaps")
+                for k in (
+                    "device",
+                    "app_version",
+                    "audio_source",
+                    "gaps",
+                    "silenced",
+                    "interrupted",
+                )
                 if manifest.get(k) is not None
             },
         }
@@ -290,10 +350,12 @@ class Store:
             meta["speakers"] = int(manifest["speakers"])
         if manifest.get("language") in ("no", "en"):
             meta["language"] = manifest["language"]
-        (build / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
-        fsync_dir(build)
+        write_durable(
+            build / "meta.json", json.dumps(meta, indent=2, ensure_ascii=False).encode()
+        )
+        fsync_dir(d)
         stamp = time.strftime("%Y-%m-%d_%H%M%S", time.localtime(t0))
-        return f"{stamp}-room-{rid[:8]}"
+        return f"{stamp}-room-{rid}"
 
     def _finish_move(self, d: Path) -> None:
         """Move d/build into the queue and drop the chunk copies. Safe to repeat."""
@@ -304,6 +366,7 @@ class Store:
             queue.mkdir(exist_ok=True)
             build.rename(queue / name)
             fsync_dir(queue)
+            fsync_dir(d)
         for wav in d.glob("chunk-*.wav"):
             wav.unlink()
 
@@ -334,6 +397,8 @@ def make_handler(store: Store):
     class Handler(BaseHTTPRequestHandler):
         server_version = "meetrec-inbox"
         protocol_version = "HTTP/1.1"
+        # An idle or stalled connection gives up its thread after a minute.
+        timeout = 60
 
         def reply(self, code: int, body: dict | None = None) -> None:
             data = json.dumps(body or {}).encode()
@@ -410,6 +475,12 @@ def make_handler(store: Store):
             if n is None:
                 self.reply(405, {"error": "PUT goes to /chunks/<n>"})
                 return
+            if store.root.joinpath(rid).exists():
+                try:
+                    store.check_owner(store.root / rid, phone)
+                except Conflict as e:
+                    self.reply(409, {"error": str(e)})
+                    return
             sha = (self.headers.get("X-Sha256") or "").lower()
             if not SHA_RE.match(sha):
                 self.reply(400, {"error": "X-Sha256 header missing or malformed"})
@@ -428,7 +499,8 @@ def make_handler(store: Store):
                 self.reply(507, {"error": str(e)})
 
         def do_POST(self) -> None:
-            if not self.auth():
+            phone = self.auth()
+            if not phone:
                 return
             r = self.route()
             if r is None:
@@ -442,7 +514,9 @@ def make_handler(store: Store):
                 return
             try:
                 manifest = json.loads(data)
-                self.reply(200, store.complete(rid, manifest))
+                self.reply(200, store.complete(rid, manifest, phone))
+            except Conflict as e:
+                self.reply(409, {"error": str(e)})
             except (ValueError, KeyError, TypeError) as e:
                 self.reply(422, {"error": f"bad manifest: {e}"})
             except OSError as e:
