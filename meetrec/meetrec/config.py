@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 DEFAULTS = {
-    "my_name": "Øystein",
+    "my_name": "Me",  # set your own name in ~/meetings/config.json
     "notify": True,
     # Seconds a call may be gone before its recording ends. Rejoining the same app
     # within this window continues the same recording instead of starting a new one.
