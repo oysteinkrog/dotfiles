@@ -1,0 +1,28 @@
+# Caddy in front of Shepherdr's web app: a real HTTPS name on the tailnet address only,
+# for a tailnet whose control server can't issue certificates (Headscale).
+# Shepherdr's side: oysteinkrog/shepherdr docs/web-front.md.
+# Values come from ~/.config/tailnet-https/shepherdr.env (machine-specific, not in this repo):
+#   DOMAIN      the private HTTPS name, a DNS-only A record to the tailnet IP
+#   HTTPS_PORT  port on the tailnet address
+#   UPSTREAM    Shepherdr's service on 127.0.0.1
+# BIND (the tailnet IPv4) and SHEPHERDR_FRONT_SECRET (the service's
+# ~/.local/state/shepherdr/service/front-secret) are set by shepherdr-caddy.service at start.
+# The certificate is fetched and renewed by tailnet-cert@shepherdr.timer.
+{
+	admin off
+	auto_https disable_redirects
+	persist_config off
+}
+
+https://{$DOMAIN}:{$HTTPS_PORT} {
+	bind {$BIND}
+	tls {$HOME}/.local/share/tailnet-tls/shepherdr/certificates/{$DOMAIN}.crt {$HOME}/.local/share/tailnet-tls/shepherdr/certificates/{$DOMAIN}.key
+	redir / /shepherdr/ 302
+	reverse_proxy {$UPSTREAM} {
+		header_up -Tailscale-User-Login
+		header_up -Tailscale-User-Name
+		header_up -Tailscale-User-Profile-Pic
+		header_up X-Shepherdr-Front {$SHEPHERDR_FRONT_SECRET}
+		header_up X-Forwarded-For {remote_host}
+	}
+}
