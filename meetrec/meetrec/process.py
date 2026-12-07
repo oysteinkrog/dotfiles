@@ -1061,6 +1061,42 @@ def notify_done(out: Path) -> None:
     )
 
 
+# When another program holds the GPU, wait and try again instead of failing the
+# recording: every 10 minutes, for up to a day.
+GPU_RETRY_S = 600
+GPU_RETRY_MAX = 144
+
+
+def gpu_out_of_memory(e: BaseException) -> bool:
+    text = f"{type(e).__name__} {e}".lower()
+    return "out of memory" in text and ("cuda" in text or "cublas" in text)
+
+
+def retry_later(d: Path) -> bool:
+    """Count one GPU retry for d and start the queue again later. False when used up."""
+    tries_file = d / "gpu_retries"
+    tries = int(tries_file.read_text()) + 1 if tries_file.exists() else 1
+    if tries > GPU_RETRY_MAX:
+        return False
+    tries_file.write_text(str(tries))
+    subprocess.run(
+        [
+            "systemd-run",
+            "--user",
+            "--collect",
+            "--quiet",
+            f"--on-active={GPU_RETRY_S}",
+            "systemctl",
+            "--user",
+            "start",
+            "--no-block",
+            "meetrec-process.service",
+        ],
+        check=False,
+    )
+    return True
+
+
 def process_queue() -> None:
     root = config.root()
     queue = root / ".queue"
@@ -1073,7 +1109,14 @@ def process_queue() -> None:
         try:
             out = process(d)
             notify_done(out)
-        except Exception:
+        except Exception as e:
+            if gpu_out_of_memory(e) and retry_later(d):
+                log.warning(
+                    "%s: the GPU is full (another program is using it); trying again in %d min",
+                    d.name,
+                    GPU_RETRY_S // 60,
+                )
+                return
             log.exception("processing %s failed", d)
             failed.mkdir(exist_ok=True)
             d.rename(failed / d.name)
