@@ -406,9 +406,13 @@ class Watcher:
         with self.lock:
             recording = [s.status() for s in self.sessions.values()]
         queue = self.root / ".queue"
+        from . import inbox
+
         return {
             "recording": recording,
             "queue": sorted(p.name for p in queue.iterdir()) if queue.exists() else [],
+            # Room recordings the phone is still uploading.
+            "arriving": inbox.Store().pending(),
         }
 
     # Main loop ------------------------------------------------------------------

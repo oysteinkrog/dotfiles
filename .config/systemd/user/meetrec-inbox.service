@@ -1,0 +1,17 @@
+[Unit]
+Description=meetrec: receive room recordings from the phone app over the tailnet
+After=default.target
+
+[Service]
+# uv exits 143 when systemd stops it with SIGTERM; that is a clean stop.
+SuccessExitStatus=143
+ExecStart=%h/bin/meetrec inbox
+Restart=always
+RestartSec=10
+Environment=PATH=%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin
+NoNewPrivileges=yes
+# Small and always on, so keep it out of app.slice.
+Slice=background.slice
+
+[Install]
+WantedBy=default.target
