@@ -1,0 +1,10 @@
+[Unit]
+Description=Each minute, wake frozen herdr spaces whose own wakeup has come
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

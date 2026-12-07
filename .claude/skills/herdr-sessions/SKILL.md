@@ -103,10 +103,17 @@ bash $F list                 # JSON: frozen spaces on this desktop
   `ctrl-alt-k` kills it (asks first). The space menu shows each item's key; `ctrl-shift-/`
   lists every key.
 
-What a freeze loses: anything that lives only in the Claude process. That is a running `/loop`
-and its pending wakeup, a `/goal`, background shells and Monitors, and an unanswered question.
-Thaw resumes the conversation, not those. So a session that has any of them must not be frozen
-by anyone but Oystein.
+What a freeze loses: anything that lives only in the Claude process. That is a `/goal`,
+background shells and Monitors, and an unanswered question. Thaw resumes the conversation, not
+those. So a session that has any of them must not be frozen by anyone but Oystein.
+
+A `/loop` wakeup and session-only cron jobs are kept (since 2026-12-07). Freeze saves when the
+session next has something to do as `wake_at` in the state file (`bash $F list` shows it, in
+epoch seconds). `space-wake-due.timer` runs `space-wake --due` every minute on each desktop: a
+frozen space whose `wake_at` has come is thawed, its resume prompt runs the tick or cron job,
+and it is frozen again when the next wakeup is over an hour away. A thaw or kill removes the
+state file, so it cancels the wakeup too. Thaw at any other time re-arms the loop for its
+original time.
 
 ## Wake a frozen session for one job
 
@@ -119,8 +126,8 @@ space-wake SPACE "Check your hub inbox and answer what is there."
 `space-wake` thaws the space, labels its terminals `herdr.autothawed=1`, types the job into
 its Claude once it is ready, waits until the job is done, and then freezes the space again.
 It runs in its own user unit and returns at once. It freezes again only if nobody typed in
-the session after the job, the session has no `/loop`, `/goal`, open question, jobd job or
-background shell, and the label is still there. Otherwise it leaves the space running and
+the session after the job, the session has no `/goal`, open question, jobd job or background
+shell, no `/loop` wakeup or cron job in the next hour, and the label is still there. Otherwise it leaves the space running and
 says why. The log ends with one `result:` line: `~/.local/state/space-wake/<SPACE>.log`.
 
 - Find SPACE with `bash $F list` (the frozen spaces, by name). For a home space, run it there:
@@ -129,6 +136,9 @@ says why. The log ends with one `result:` line: `~/.local/state/space-wake/<SPAC
 - `--terminal tXX` picks the Claude in a space with more than one; `--max-hours N`
   (default 4) is how long it waits for the job.
 - Oystein can take a woken space over at any time: anything he types stops the refreeze.
+- `space-wake SPACE --scheduled` wakes a space for its own `wake_at` without job text: the
+  resume prompt runs what is due. `--due` starts it for every space whose time has come, once
+  per `wake_at` (`~/.local/state/space-wake/<SPACE>.due`).
 
 ## Kill and Revive
 
@@ -178,10 +188,13 @@ A space may be frozen when **all** of these hold:
    is skipped.
 2. Every Claude in it is `idle` or `done`, and has been for at least **4 hours** (2 hours while
    memory is tight: MemAvailable under 20% of RAM or swap use rising). Measure with the
-   transcript's last write time (`.transcript` in the claude-persist entry).
+   transcript's last write time (`.transcript` in the claude-persist entry). A Claude on a
+   `/loop` or session cron whose next wakeup is more than 1 hour away needs only 10 minutes
+   since its last tick ended: its ticks rewrite the cold cache anyway, and the wakeup thaws it.
 3. Nothing would be lost: for each Claude, `python3 ~/.claude/hooks/claude-persist-resume.py
-   <transcript> idle` prints nothing. Any output means a pending `/loop` wakeup, a `/goal`, an
-   open question or a cut-off turn, so skip the space.
+   <transcript> freezable` prints nothing. Any output means a `/goal`, or a `/loop` wakeup or
+   session cron job less than 1 hour away, so skip the space. An open question shows as
+   status `blocked`, and a cut-off turn as `working`.
 4. No jobd job from that session is queued or running, and the session has no background
    shell or Monitor still running (child processes of `claude_pid` other than MCP servers).
 5. The space is not shown in either herdr-app window right now (`herdr-app ls` on office, and

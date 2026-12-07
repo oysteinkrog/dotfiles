@@ -2,6 +2,8 @@
 """Print the prompt to start a resumed Claude session with, or nothing.
 
 Usage: claude-persist-resume.py TRANSCRIPT STATUS
+       claude-persist-resume.py TRANSCRIPT wake          JSON {wake_at, goal}
+       claude-persist-resume.py TRANSCRIPT freezable [MIN_SECONDS]
 
 claude-persist.sh resumes sessions after the terminal's mux server restarts,
 and claude-version-restart resumes idle sessions on a new Claude version.
@@ -49,6 +51,12 @@ RESTARTED = (
     " you left off. If you were waiting for my answer to a question, ask it again with"
     " AskUserQuestion. Background agents and commands from before the restart were"
     " killed, so check what finished before relying on it."
+)
+
+# For an idle session that has a due /loop wakeup or cron job to run now.
+RESTARTED_DUE = (
+    "This session was stopped (a freeze, a reboot or a Claude Code update) while it"
+    " was idle, and resumed with --resume. Do only what is due below."
 )
 
 RESTARTED_IDLE = (
@@ -222,9 +230,11 @@ def scan(path):
     return found["goal"], found["loop"]
 
 
-def live_crons(jobs, now):
+def live_crons(jobs, now, since=None):
     """The session-only cron jobs that a restart would lose: not durable, not
-    expired, and for a one-shot job, not fired yet."""
+    expired, and for a one-shot job, not fired yet. With `since` (the time the
+    session stopped), a one-shot job that came due after it is kept too: it
+    never fired."""
     out = []
     for job in jobs:
         if job["durable"] or not job["cron"]:
@@ -233,7 +243,7 @@ def live_crons(jobs, now):
             continue
         if not job["recurring"]:
             fire = job["next_fire"] or cron_next(job["cron"], job["created"])
-            if fire is None or fire <= now:
+            if fire is None or (fire <= now and (since is None or fire <= since - 90)):
                 continue
         out.append(job)
     return out
@@ -274,6 +284,23 @@ def run_wakeup_text(prompt):
     )
 
 
+def cron_fire(job, after):
+    """A job's first fire time after `after`: a one-shot job's own time."""
+    if not job["recurring"]:
+        return job["next_fire"] or cron_next(job["cron"], job["created"])
+    return cron_next(job["cron"], after)
+
+
+def due_cron_text(jobs):
+    lines = [
+        f"{json.dumps(job['prompt'])} (cron {json.dumps(job['cron'])})" for job in jobs
+    ]
+    return (
+        "These session-only cron jobs came due while the session was stopped. Run each"
+        " prompt once now: " + "; ".join(lines) + "."
+    )
+
+
 def cron_text(jobs, now):
     lines = []
     for job in jobs:
@@ -302,7 +329,16 @@ def analyze(path, status, now=None):
         last_write = os.path.getmtime(path)
         found = scan_all(path)
         goal, loop, jobs = found["goal"], found["loop"], found["crons"]
-    crons = live_crons(jobs, now)
+    crons = live_crons(jobs, now, last_write or None)
+    # A job whose fire time fell after the transcript's last write never fired.
+    due = [
+        j
+        for j in crons
+        if last_write
+        and (f := cron_fire(j, last_write)) is not None
+        and f <= now + RUN_NOW_WITHIN
+    ]
+    keep = [j for j in crons if j["recurring"] or j not in due]
     # The wakeup was due after the transcript's last write, so it had not
     # fired yet: the loop was still waiting for it.
     loop_pending = bool(loop and loop[0] > last_write - 90)
@@ -319,22 +355,64 @@ def analyze(path, status, now=None):
                 prompt = loop_text(loop[1])
             else:
                 parts.append(run_wakeup_text(loop[1]))
-        if crons:
-            parts.append(cron_text(crons, now))
+        if due:
+            parts.append(due_cron_text(due))
+        if keep:
+            parts.append(cron_text(keep, now))
         if not prompt and (parts or status in CUT_OFF):
-            head = RESTARTED if status in CUT_OFF else RESTARTED_IDLE
+            runs = bool(due) or (loop_pending and loop[0] - now <= RUN_NOW_WITHIN)
+            head = (
+                RESTARTED
+                if status in CUT_OFF
+                else RESTARTED_DUE
+                if runs
+                else RESTARTED_IDLE
+            )
             prompt = " ".join([head] + parts)
+    # When the session next has something to do on its own: the earliest of
+    # its pending /loop wakeup and its session-only cron jobs (now, for one
+    # that came due while it was stopped). None when it waits for nothing.
+    times = [now for _ in due[:1]]
+    if loop_pending:
+        times.append(loop[0])
+    for j in crons:
+        if j not in due:
+            f = cron_fire(j, now)
+            if f is not None:
+                times.append(f)
     return {
         "goal": goal,
         "loop": loop,
         "loop_pending": loop_pending,
         "crons": crons,
+        "due_crons": due,
+        "wake_at": min(times) if times else None,
         "prompt": prompt,
     }
 
 
 def main():
     path, status = sys.argv[1], sys.argv[2]
+    if status == "wake":
+        # For freeze: when this session must be woken, as JSON.
+        info = analyze(path, "idle")
+        print(json.dumps({"wake_at": info["wake_at"], "goal": bool(info["goal"])}))
+        return
+    if status == "freezable":
+        # For auto-freeze and space-wake: nothing when the session may be frozen
+        # (no /goal, and nothing to do in the next MIN seconds, default 3600),
+        # else why not. freeze.sh saves the wakeup and a timer wakes the space.
+        least = float(sys.argv[3]) if len(sys.argv) > 3 else 3600
+        now = time.time()
+        info = analyze(path, "idle", now)
+        if info["goal"]:
+            print("a /goal is active: " + info["goal"][:80])
+        elif info["wake_at"] is not None and info["wake_at"] - now < least:
+            print(
+                f"its next wakeup is at {clock(info['wake_at'])},"
+                f" less than {int(least // 60)} min away"
+            )
+        return
     prompt = analyze(path, status)["prompt"]
     if prompt:
         print(prompt)
