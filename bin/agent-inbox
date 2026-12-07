@@ -25,6 +25,14 @@ while [ $# -gt 0 ]; do
     *) TEXT=$1; shift;;
   esac
 done
+# ~/.config/agents/auto-urgent, one agent name per line: every item to that agent starts a run
+# (or is typed into the run that is going), as if sent with --urgent. For review gates that other
+# sessions wait on, such as manager-security (Oystein, 2026-12-07: sessions were waiting up to
+# 3 hours for its timer). Read on the machine that delivers, so senders need not remember --urgent.
+if [ "$SHOW" = 0 ] && [ -f "$HOME/.config/agents/auto-urgent" ] &&
+   awk -v n="$NAME" '{sub(/#.*/, "")} $1 == n {f=1} END {exit !f}' "$HOME/.config/agents/auto-urgent"; then
+  [ "$TAG" = 1 ] || URG=1; TAG=1
+fi
 # ~/.config/agents/remote "NAME SSH-TARGET": the agent runs on another machine. Hand the
 # message to agent-inbox there, which also starts the urgent run. NAME "*" matches any agent
 # not listed above it. Two special targets: "local" (handle here, as if not listed) and
