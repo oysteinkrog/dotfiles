@@ -574,7 +574,10 @@ def write_transcript(d: Path) -> None:
     how = "; ".join(
         f"{c['name'] or c.get('label')}: {c['how']}" for c in clusters.values()
     )
-    lines.append(f"- Name source: {how or 'only my microphone track'}")
+    if room:
+        lines.append(f"- Name source: {how or 'no speech found'}")
+    else:
+        lines.append(f"- Name source: {how or 'only my microphone track'}")
     if room:
         lines.append(
             "- Method: one phone on the table recorded the room; senko diarization on that "
@@ -706,7 +709,8 @@ def process_room(d: Path) -> Path:
     }
     (out / "session.json").write_text(json.dumps(session, indent=1, ensure_ascii=False))
     write_transcript(out)
-    summarize(out)
+    if any(t.get("text") for t in turns):
+        summarize(out)
     archive_raw(d, out)
     shutil.rmtree(d)
     log.info("done: %s", out)
