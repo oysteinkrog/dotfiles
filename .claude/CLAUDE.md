@@ -163,6 +163,20 @@ Rules, all hard:
 
 ## Multi-agent work
 
+**When your work is done, mark the session done.** Oystein, 2026-12-08: finished sessions piled
+up and used the memory. `session-reaper` (hourly timer on both desktops) kills the space of a
+session that says it is done, through `space-kill`, so it can be revived and the transcript stays.
+
+- When the task is finished, first hand over every open item in writing to its owner (the
+  manager that gave you the work, with `agent-inbox` or SendMessage, with links). Then run
+  `session-done --note "<what was done>" --handover "<who got what, or none>"`. Add
+  `--oystein "<decision>"` only for a decision Oystein must make; these go in one daily note.
+- When session-reaper asks whether you are done and you are not, run
+  `session-done --not-done --why "<what you wait for>" --days N`.
+- Do not mark done while you still have a `/goal`, `/loop`, jobd job, background shell, open
+  PR or a question to Oystein. Anything typed in the session after `session-done` cancels it.
+- Manager sessions and spaces with `herdr.nofreeze=1` are never reaped.
+
 **Do not wake large, cold contexts you can avoid waking.** Oystein, 2026-12-05: the prompt
 cache lasts 1 hour, and the first call after that writes the whole context again at 2x the
 input price (a 300k context costs about 600k before any work). So:

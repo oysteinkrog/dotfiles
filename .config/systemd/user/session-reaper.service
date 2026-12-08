@@ -1,0 +1,9 @@
+[Unit]
+Description=Find finished Claude sessions, ask them, and kill their spaces through space-kill (session-reaper tick)
+
+[Service]
+Type=oneshot
+Slice=background.slice
+Nice=10
+TimeoutStartSec=45min
+ExecStart=%h/bin/session-reaper tick
