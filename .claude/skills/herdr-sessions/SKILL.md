@@ -231,6 +231,51 @@ refuses a younger freeze, and a worktree with uncommitted changes or unpushed co
 tell the session's owner, or Oystein, to commit or push. Report every kill in the tick report:
 space name, sessions, how long it was frozen, the worktrees queued for removal.
 
+## Finished sessions: session-done and session-reaper
+
+Oystein, 2026-12-08: freeze frees memory, but finished spaces still piled up. `session-reaper`
+finds sessions whose work is done, makes sure they handed over, and kills their space through
+`space-kill` (revivable, transcript kept). Code: `~/.dotfiles/bin/session-reaper`, with
+`session-done` as a link to it. It runs from `session-reaper.timer` every hour at :17 on each
+desktop, on that desktop's spaces only.
+
+A session marks itself:
+
+```sh
+session-done --note "what was done" --handover "who got what, or none" [--oystein "decision"]
+session-done --not-done --why "what it waits for" --days 3
+session-done --clear
+```
+
+The reaper:
+
+```sh
+session-reaper scan [--space NAME] [--json]   # verdict per space, changes nothing
+session-reaper tick                           # what the timer runs
+session-reaper approve NAME                   # Oystein's yes for a big session the judge called done
+session-reaper judge SID                      # Sonnet reads the transcript tail
+session-reaper log 20                         # asks, kills, refusals (log.jsonl, append only)
+```
+
+Verdicts: `skip` (protected, scheduled agent, remote, shown in the window, no Claude),
+`active` (activity in the last 24 hours), `held` (a `/goal`, `/loop` or cron, working or
+blocked, a jobd job, a background shell or monitor, an open PR on its branch, or "not done"
+until its date), `done` (every Claude in the space ran `session-done` and nobody typed after
+it), `candidate` (idle 24+ hours, nothing held: ask it), `asked` (asked in the last 3 days, no
+answer), `big` (a candidate whose context is over 200k tokens).
+
+What a tick does in live mode: kill up to 3 `done` spaces with
+`space-kill kill SPACE --by session-reaper --done` (no 14-day wait, but dirty or unpushed
+worktrees are still refused); ask up to 3 candidates (frozen: `space-wake`, live: `hc send`),
+and the session answers with `session-done`; judge up to 5 `big` sessions with a fresh Sonnet
+on the transcript tail, never waking them. Once a day after 08:00 it writes
+`~/.local/state/session-reaper/digest-DATE.md` and puts a one-line pointer in
+manager-agentic's inbox: kills, would-kills, the big sessions with the judge's verdict (Oystein
+answers with `session-reaper approve NAME`), and the `--oystein` decisions in one list.
+
+Mode is in `~/.config/session-reaper.conf` (`mode=dry-run` or `mode=live`). Dry run logs
+`would-ask` and `would-kill` and judges, but asks and kills nothing.
+
 ## Keep a session from being frozen
 
 `hc label <address> herdr.nofreeze=1` on any terminal in the space. Remove with

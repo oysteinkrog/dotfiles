@@ -1,7 +1,7 @@
 #!/bin/bash
 # Kill and Revive for herdr spaces: the deeper sleep below Freeze and Thaw (2026-11-25).
 #
-#   space-kill kill SPACE [--by WHO] [--snapshot-dirty] [--dry-run]
+#   space-kill kill SPACE [--by WHO] [--snapshot-dirty] [--dry-run] [--done]
 #   space-kill revive SPACE [--dry-run]
 #   space-kill list                 JSON: the killed spaces on this desktop
 #   space-kill drain [--now]        remove queued worktrees, one at a time (22:00 to 07:00)
@@ -26,6 +26,8 @@
 #     unpushed commits stay on the kept branch. Removal then needs grove's --force.
 #   --by <a manager> (manager-office, manager-home): only a space frozen for 14 days or
 #     more, and never one with uncommitted changes or unpushed commits.
+#   --by session-reaper --done: a space whose Claude sessions all ran session-done and
+#     nobody typed in after (Oystein, 2026-12-08). No 14-day wait; the rest as for a manager.
 # Refused for everyone: a protected space (manager-*, agentic-oystein, herdr mods,
 # herdr.nofreeze=1), an agent that is working or blocked, a /loop, /goal or open question,
 # a jobd job of the session, or a worktree another space or process is using.
@@ -121,9 +123,9 @@ protected() {
 }
 
 cmd_kill() {
-  local space= by=oystein snap=0 dry=0
+  local space= by=oystein snap=0 dry=0 done=0
   while [ $# -gt 0 ]; do
-    case $1 in --by) by=$2; shift 2;; --snapshot-dirty) snap=1; shift;; --dry-run) dry=1; shift;; *) space=$1; shift;; esac
+    case $1 in --by) by=$2; shift 2;; --snapshot-dirty) snap=1; shift;; --dry-run) dry=1; shift;; --done) done=1; shift;; *) space=$1; shift;; esac
   done
   [ -n "$space" ] || die "usage: space-kill kill SPACE [--by WHO] [--snapshot-dirty] [--dry-run]"
   [ "$by" = oystein ] && snap=1   # Oystein's own kill always keeps uncommitted work as a snapshot
@@ -133,7 +135,18 @@ cmd_kill() {
 
   local frozen=0 fj=
   [ -f "$FS/$space.json" ] && { frozen=1; fj=$(cat "$FS/$space.json"); }
-  if [ "$by" != oystein ]; then
+  # --done (session-reaper, Oystein 2026-12-08): the space's sessions said they are finished
+  # (session-done) and nobody typed in them since. That replaces the 14-day frozen rule; every
+  # other check below still applies, and dirty or unpushed worktrees are still refused.
+  if [ "$by" != oystein ] && [ $done = 1 ]; then
+    local dplan dsid dn=0
+    if [ $frozen = 1 ]; then dplan=$fj; else dplan=$(bash "$F" plan "$space") || die "freeze.sh plan failed"; fi
+    for dsid in $(jq -r '.terminals[] | select(.kind == "claude") | .session // empty' <<<"$dplan"); do
+      session-reaper check-done "$dsid" >/dev/null || die "session ${dsid:0:8} is not marked done (session-reaper check-done)"
+      dn=$((dn + 1))
+    done
+    [ $dn -gt 0 ] || die "--done: no Claude session in the space"
+  elif [ "$by" != oystein ]; then
     [ $frozen = 1 ] || die "a manager kills only a frozen space"
     local age=$(( ( $(date +%s) - $(date -d "$(jq -r .frozen_at <<<"$fj")" +%s) ) / 86400 ))
     [ $age -ge $MANAGER_MIN_DAYS ] || die "frozen $age days; a manager kills only after $MANAGER_MIN_DAYS"

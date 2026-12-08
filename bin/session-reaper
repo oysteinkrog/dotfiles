@@ -1,0 +1,815 @@
+#!/usr/bin/env python3
+"""session-reaper: find herdr spaces whose Claude sessions are finished, and kill them.
+
+Oystein, 2026-12-08: sessions and spaces piled up (51 Claude terminals, 26 GB RSS). Freeze
+frees memory but keeps the space forever. This closes the loop: a session that is done
+says so, hands over its open items, and its space is killed through space-kill (revivable).
+
+  session-reaper scan [--json] [--idle-hours H]   what each space is, nothing changes
+  session-reaper tick                             scan, ask, kill, digest (the timer runs this)
+  session-reaper check-done SID                   exit 0 if SID has a valid done record
+  session-reaper log [N]                          the last N kill/ask/decision log lines
+  session-reaper approve SPACE [--note T]         Oystein's yes for a space too big to wake
+  session-reaper judge SID                        Sonnet reads the transcript tail, says done or not
+
+  session-done --note TEXT [--handover TEXT] [--oystein TEXT]   run by a session on itself
+  session-done --not-done --why TEXT [--days N]                 "not done, ask again later"
+  session-done --clear                                          drop this session's record
+
+Mode: ~/.config/session-reaper.conf, a line `mode=live` or `mode=dry-run` (default dry-run).
+In dry-run, tick only reports what it would ask and kill.
+
+How a space is judged (each Claude session in it; all must agree):
+  skip     protected (manager-*, agentic-oystein, herdr mods, herdr.nofreeze=1), a scheduled
+           agent's space, a remote space, a space shown in the window, or shells only
+  active   a transcript written in the last H hours (default 24), or working/blocked
+  held     a /goal, /loop or session cron, an open question or cut-off turn, a jobd job,
+           a background shell, an open PR on its branch, a program other than Claude or
+           a shell, or the session said "not done" (until its date)
+  done     every Claude session ran session-done and nobody typed in it after that
+  candidate  idle H+ hours, nothing held, no answer yet: ask the session (once per 3 days)
+  big      a candidate whose context is over 200k tokens: not woken. A fresh Sonnet reads the
+           transcript tail (judge) and the daily note lists its verdict; Oystein says yes
+           with `session-reaper approve`, which writes the done records.
+
+The ask: a frozen space gets space-wake (thaw, one prompt, freeze again), a live idle one
+gets hc send. The session answers by running session-done, which the next tick reads.
+Kills go through `space-kill kill SPACE --by session-reaper --done`. Every ask, kill and
+refusal is a line in ~/.local/state/session-reaper/log.jsonl (append only).
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "session-reaper")
+DONE = STATE + "/done"
+NOTDONE = STATE + "/notdone"
+ASKED = STATE + "/asked"
+JUDGED = STATE + "/judged"
+LOG = STATE + "/log.jsonl"
+CONF = HOME + "/.config/session-reaper.conf"
+FS = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "space-freeze")
+FREEZE = HOME + "/.config/herdr-app/mods/space-freeze/freeze.sh"
+RESUMECHK = HOME + "/.claude/hooks/claude-persist-resume.py"
+PERSIST = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "claude-persist/sessions")
+
+IDLE_HOURS = 24
+ASK_AGAIN_DAYS = 3
+BIG_CONTEXT = 200_000
+MAX_ASKS = 3
+MAX_KILLS = 3
+MAX_JUDGES = 5
+JUDGE_CHARS = 120_000
+
+JUDGE_PROMPT = """You review the end of a Claude Code session transcript for an automatic clean-up of
+finished sessions. Decide if the session's work is finished. It is NOT finished when it still
+waits for something (Oystein's answer or token, a PR review or merge, CI, a timer, another
+session), has open steps it planned, or was cut off mid-task. The session has had no activity
+for the time given below, and its process no longer runs any /loop, monitor or background
+command. If it was in the middle of work but has been idle for many days, so its open items
+were most likely finished elsewhere or dropped, the verdict is "abandoned".
+Answer with only one JSON object:
+{"verdict": "done" | "not-done" | "abandoned" | "unclear",
+ "summary": "<one line: what the session did>",
+ "open_items": ["<item still open, with its owner if known>", ...],
+ "handover_to": "<manager or session that should get the open items, or none>",
+ "oystein": "<a decision only Oystein can make, or empty>"}
+Plain language, no em dashes. The transcript follows."""
+REPORT_TO = "manager-agentic"
+
+ASK_TEXT = (
+    "session-reaper check (automatic clean-up of finished sessions, Oystein 2026-12-08). "
+    "Is the work in this session finished? Do not start new work and do not ask Oystein anything now. "
+    "If it is finished: first hand over anything still open to its owner (the manager that gave you the "
+    "work, with agent-inbox or SendMessage, with links), then run: "
+    "session-done --note \"<one line: what was done>\" --handover \"<who got what, or none>\" "
+    "and add --oystein \"<decision>\" only if Oystein must decide something. "
+    "Your space is then killed through space-kill (revivable, transcript kept). "
+    "If it is not finished: run session-done --not-done --why \"<what it waits for>\" --days <when to ask again>. "
+    "Then end your turn."
+)
+
+
+# ------------------------------------------------------------------ helpers
+
+def sh(args, timeout=60, check=False):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        return 1, "", str(e)
+    return r.returncode, r.stdout, r.stderr
+
+
+def jcmd(args, timeout=60):
+    rc, out, _ = sh(args, timeout)
+    if rc != 0 or not out.strip():
+        return None
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError:
+        return None
+
+
+def now():
+    return time.time()
+
+
+def iso(ts=None):
+    return datetime.fromtimestamp(ts if ts is not None else now()).astimezone().isoformat(timespec="seconds")
+
+
+def parse_ts(s):
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def log(event, **kw):
+    os.makedirs(STATE, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(json.dumps({"at": iso(), "event": event, "host": os.uname().nodename, **kw}) + "\n")
+
+
+def mode():
+    try:
+        for line in open(CONF):
+            m = re.match(r"\s*mode\s*=\s*(\S+)", line)
+            if m:
+                return m.group(1)
+    except OSError:
+        pass
+    return "dry-run"
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def transcript_of(sid):
+    hits = glob.glob(f"{HOME}/.claude/projects/*/{sid}.jsonl")
+    return hits[0] if hits else None
+
+
+def tail_lines(path, nbytes=4 << 20):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - nbytes))
+            data = f.read()
+    except OSError:
+        return []
+    lines = data.split(b"\n")
+    if size > nbytes:
+        lines = lines[1:]
+    out = []
+    for ln in lines:
+        if not ln.strip():
+            continue
+        try:
+            out.append(json.loads(ln))
+        except json.JSONDecodeError:
+            pass
+    return out
+
+
+def is_typed_user(e):
+    """A user message a person (or a peer) typed, not a tool result or meta line."""
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
+        return False
+    c = (e.get("message") or {}).get("content")
+    if isinstance(c, str):
+        return not c.startswith("<local-command") and not c.startswith("<command-name>")
+    if isinstance(c, list):
+        return any(isinstance(b, dict) and b.get("type") == "text" for b in c)
+    return False
+
+
+def last_typed_after(entries, ts):
+    for e in entries:
+        t = parse_ts(e.get("timestamp", ""))
+        if t and t > ts + 5 and is_typed_user(e):
+            return t
+    return None
+
+
+def last_entry_ts(path):
+    """Time of the last entry in the transcript (file mtime moves on backup copies)."""
+    for e in reversed(tail_lines(path, 1 << 20)):
+        t = parse_ts(e.get("timestamp", ""))
+        if t:
+            return t
+    return None
+
+
+def context_tokens(entries):
+    for e in reversed(entries):
+        if e.get("type") == "assistant" and not e.get("isSidechain"):
+            u = (e.get("message") or {}).get("usage") or {}
+            n = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+            if n:
+                return n
+    return 0
+
+
+def persist_by_terminal():
+    out = {}
+    for f in glob.glob(PERSIST + "/*.json"):
+        j = read_json(f)
+        if not j:
+            continue
+        hcinfo = j.get("hc") or {}
+        t = hcinfo.get("terminal") if isinstance(hcinfo, dict) else None
+        if t:
+            pid = j.get("pid")
+            alive = bool(pid) and os.path.exists(f"/proc/{pid}")
+            prev = out.get(t)
+            if prev is None or (alive and not prev[1]):
+                out[t] = (j, alive)
+    return {t: j for t, (j, _) in out.items()}
+
+
+def term_info(t):
+    return jcmd(["hc", "get", t, "--json"], 15) or {}
+
+
+# ------------------------------------------------------------------ done records
+
+def done_record(sid):
+    return read_json(f"{DONE}/{sid}.json")
+
+
+def done_valid(sid):
+    """(ok, why). A done record counts while nobody typed in the session after it."""
+    rec = done_record(sid)
+    if not rec:
+        return False, "no done record"
+    at = parse_ts(rec.get("at", "")) or 0
+    tr = transcript_of(sid)
+    if tr:
+        later = last_typed_after(tail_lines(tr), at)
+        if later:
+            return False, f"someone typed in it after session-done ({iso(later)})"
+    return True, rec.get("note", "")
+
+
+def notdone_active(sid):
+    rec = read_json(f"{NOTDONE}/{sid}.json")
+    if not rec:
+        return None
+    until = parse_ts(rec.get("until", "")) or 0
+    return rec if until > now() else None
+
+
+def asked_recently(sid):
+    rec = read_json(f"{ASKED}/{sid}.json")
+    if not rec:
+        return None
+    at = parse_ts(rec.get("at", "")) or 0
+    return rec if now() - at < ASK_AGAIN_DAYS * 86400 else None
+
+
+# ------------------------------------------------------------------ signals
+
+_pr_cache = {}
+
+
+def open_prs(cwd):
+    """Open PRs for the branch checked out in cwd (a linked worktree on a non-default branch)."""
+    if not cwd or not os.path.isdir(cwd):
+        return []
+    rc, root, _ = sh(["git", "-C", cwd, "rev-parse", "--show-toplevel"], 10)
+    if rc:
+        return []
+    root = root.strip()
+    rc, br, _ = sh(["git", "-C", root, "symbolic-ref", "-q", "--short", "HEAD"], 10)
+    br = br.strip()
+    if rc or not br or br in ("main", "master", "develop"):
+        return []
+    key = (root, br)
+    if key in _pr_cache:
+        return _pr_cache[key]
+    j = None
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--head", br, "--state", "open", "--json", "number,url", "-L", "5"],
+                           capture_output=True, text=True, timeout=30, cwd=root)
+        if r.returncode == 0:
+            j = json.loads(r.stdout or "[]")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
+        j = None
+    _pr_cache[key] = [p["url"] for p in (j or [])]
+    return _pr_cache[key]
+
+
+def jobd_sessions():
+    j = jcmd(["job", "queue"], 20) or {}
+    return {x.get("session") for x in j.get("jobs", []) if x.get("session")}
+
+
+def resume_blocker(tr, status):
+    rc, out, _ = sh(["python3", RESUMECHK, tr, status], 30)
+    return out.strip()
+
+
+def protected_space(sp, labels_by_term):
+    n = sp.get("name") or ""
+    if n.startswith("manager-") or n in ("manager-agentic", "herdr mods"):
+        return "protected name"
+    for t, info in labels_by_term.items():
+        lab = info.get("labels") or {}
+        if lab.get("herdr.nofreeze") == "1":
+            return f"herdr.nofreeze on {t}"
+        if re.sub(r"-[0-9a-f]{4}$", "", info.get("name") or "") == "agentic-oystein":
+            return "agentic-oystein"
+    return None
+
+
+def scheduled_spaces():
+    out = set()
+    rc, o, _ = sh(["agent-schedule", "list", "--json"], 20)
+    for ln in o.splitlines():
+        try:
+            s = json.loads(ln).get("space")
+            if s:
+                out.add(s)
+        except json.JSONDecodeError:
+            pass
+    return out
+
+
+# ------------------------------------------------------------------ scan
+
+def judge(sp, frozen_state, persist, jobs, sched, idle_hours):
+    """One space -> dict with verdict, reasons, sessions."""
+    r = {"space": sp["id"], "name": sp.get("name"), "frozen": bool(frozen_state), "sessions": [],
+         "verdict": None, "why": []}
+    if sp.get("machine"):
+        r.update(verdict="skip", why=["remote space"]); return r
+    if sp["id"] in sched:
+        r.update(verdict="skip", why=["scheduled agent"]); return r
+    if sp.get("active"):
+        r.update(verdict="skip", why=["shown in the window"]); return r
+
+    # Terminals and their Claude sessions.
+    terms = []
+    if frozen_state:
+        for t in frozen_state.get("terminals", []):
+            terms.append({"address": t.get("address"), "kind": t.get("kind"), "session": t.get("session"),
+                          "cwd": t.get("cwd"), "status": "idle", "msg": ""})
+        r["frozen_at"] = frozen_state.get("frozen_at")
+    else:
+        for tab in sp.get("tabs", []):
+            for tt in tab.get("terminals", []):
+                a = tt.get("terminal")
+                info = term_info(a)
+                st = info.get("status") or {}
+                p = persist.get(a) or {}
+                is_claude = st.get("app") == "claude-code" or bool(p and p.get("pid") and os.path.exists(f"/proc/{p.get('pid')}"))
+                terms.append({"address": a, "kind": "claude" if is_claude else "?", "session": p.get("session_id") if is_claude else None,
+                              "cwd": info.get("cwd") or p.get("cwd"), "status": st.get("state") or "idle",
+                              "msg": st.get("msg") or "", "labels": info.get("labels") or {}, "name": info.get("name"),
+                              "persist_status": p.get("status")})
+    labels = {t["address"]: {"labels": t.get("labels") or {}, "name": t.get("name")} for t in terms if t.get("address")}
+    if frozen_state:
+        for a in list(labels):
+            labels[a] = term_info(a)
+    pr = protected_space(sp, labels)
+    if pr:
+        r.update(verdict="skip", why=[pr]); return r
+
+    claudes = [t for t in terms if t["kind"] == "claude" and t.get("session")]
+    if not claudes:
+        r.update(verdict="skip", why=["no Claude session"]); return r
+
+    why, held = [], []
+    newest = 0
+    for t in claudes:
+        sid = t["session"]
+        tr = transcript_of(sid)
+        s = {"session": sid, "terminal": t["address"], "cwd": t.get("cwd")}
+        r["sessions"].append(s)
+        if not tr:
+            held.append(f"{sid[:8]}: transcript not found"); continue
+        mt = last_entry_ts(tr) or os.path.getmtime(tr)
+        newest = max(newest, mt)
+        s["idle_h"] = round((now() - mt) / 3600, 1)
+        if t["status"] in ("working", "blocked"):
+            held.append(f"{sid[:8]}: {t['status']}" + (f" ({t['msg']})" if t["msg"] else ""))
+        if "shell" in t.get("msg", "") and "running" in t.get("msg", ""):
+            held.append(f"{sid[:8]}: {t['msg']}")
+        if sid in jobs:
+            held.append(f"{sid[:8]}: jobd job")
+        b = resume_blocker(tr, "idle")
+        if b:
+            held.append(f"{sid[:8]}: /goal, /loop or cron ({b[:70]})")
+        ok, note = done_valid(sid)
+        s["done"] = ok
+        if ok:
+            s["note"] = note
+        elif done_record(sid):
+            why.append(f"{sid[:8]}: {note}")
+        nd = notdone_active(sid)
+        if nd and not ok:
+            held.append(f"{sid[:8]}: said not done until {nd.get('until','')[:10]}: {nd.get('why','')[:80]}")
+        s["context"] = context_tokens(tail_lines(tr, 2 << 20))
+    others = [t for t in terms if t["kind"] not in ("claude", "shell") and not (t["kind"] == "?" and not t.get("session"))]
+    # Live terminals whose kind we could not tell: a program other than a shell blocks.
+    for t in terms:
+        if t["kind"] == "?" and t["status"] in ("working", "blocked"):
+            held.append(f"{t['address']}: a program is running")
+    if frozen_state:
+        for t in others:
+            held.append(f"{t['address']}: {t['kind']} program")
+
+    r["idle_h"] = round((now() - newest) / 3600, 1) if newest else None
+    all_done = all(s.get("done") for s in r["sessions"])
+
+    if held:
+        r.update(verdict="held", why=held + why); return r
+    if all_done:
+        r.update(verdict="done", why=[s.get("note", "") for s in r["sessions"]]); return r
+    if r["idle_h"] is not None and r["idle_h"] < idle_hours:
+        r.update(verdict="active", why=[f"last write {r['idle_h']} h ago"] + why); return r
+    # Idle long enough. Open PRs mean it still waits on review or merge.
+    prs = []
+    for s in r["sessions"]:
+        prs += open_prs(s.get("cwd"))
+    if prs:
+        r.update(verdict="held", why=["open PR: " + ", ".join(sorted(set(prs))[:3])]); return r
+    asked = [asked_recently(s["session"]) for s in r["sessions"] if not s.get("done")]
+    if asked and all(asked):
+        r.update(verdict="asked", why=[f"asked {a.get('at','')[:16]}, no answer yet" for a in asked]); return r
+    big = max(s.get("context", 0) for s in r["sessions"])
+    if big > BIG_CONTEXT:
+        js = [read_json(f"{JUDGED}/{x['session']}.json") for x in r["sessions"] if not x.get("done")]
+        r["judged"] = js
+        jw = "; ".join(f"judge: {j.get('verdict')}: {j.get('summary','')[:120]}" for j in js if j)
+        r.update(verdict="big", why=[f"idle {r['idle_h']} h, context {big // 1000}k tokens: too big to wake"] + ([jw] if jw else [])); return r
+    r.update(verdict="candidate", why=[f"idle {r['idle_h']} h"] + why)
+    return r
+
+
+def scan(idle_hours=IDLE_HOURS, only=None):
+    ls = jcmd(["herdr-app", "ls"], 30) or {}
+    spaces = ls.get("spaces", [])
+    persist = persist_by_terminal()
+    jobs = jobd_sessions()
+    sched = scheduled_spaces()
+    out = []
+    for sp in spaces:
+        if only and sp["id"] != only and sp.get("name") != only:
+            continue
+        fz = read_json(f"{FS}/{sp['id']}.json")
+        try:
+            out.append(judge(sp, fz, persist, jobs, sched, idle_hours))
+        except Exception as e:  # one broken space must not stop the scan
+            out.append({"space": sp["id"], "name": sp.get("name"), "verdict": "error", "why": [repr(e)[:200]]})
+    return out
+
+
+# ------------------------------------------------------------------ judge (big contexts)
+
+def transcript_text(tr):
+    """The first user message (the brief) and the last ~JUDGE_CHARS of text turns."""
+    first = ""
+    try:
+        with open(tr) as f:
+            for ln in f:
+                try:
+                    e = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if is_typed_user(e):
+                    c = e["message"]["content"]
+                    first = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict))
+                    break
+    except OSError:
+        return ""
+    parts = []
+    for e in tail_lines(tr, 8 << 20):
+        if e.get("isSidechain"):
+            continue
+        c = (e.get("message") or {}).get("content")
+        if e.get("type") == "user" and is_typed_user(e):
+            txt = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+            parts.append(f"[{e.get('timestamp','')[:16]}] USER: {txt}")
+        elif e.get("type") == "assistant" and isinstance(c, list):
+            txt = " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+            if txt.strip():
+                parts.append(f"[{e.get('timestamp','')[:16]}] ASSISTANT: {txt}")
+    body = "\n\n".join(parts)[-JUDGE_CHARS:]
+    return f"FIRST USER MESSAGE (the brief):\n{first[:6000]}\n\n...\n\nLAST TURNS:\n{body}"
+
+
+def judge_session(sid):
+    tr = transcript_of(sid)
+    if not tr:
+        return None
+    last = last_entry_ts(tr) or os.path.getmtime(tr)
+    text = (f"Last activity: {iso(last)[:16]} ({(now() - last) / 86400:.1f} days ago). Today: {iso()[:10]}.\n\n"
+            + transcript_text(tr))
+    try:
+        r = subprocess.run(["claude", "-p", "--model", "sonnet", "--tools", "", "--no-session-persistence",
+                            "--settings", "{\"disableAllHooks\": true}",
+                            "--output-format", "text"], input=JUDGE_PROMPT + "\n\n" + text,
+                           capture_output=True, text=True, timeout=300, cwd="/var/tmp")
+        out = r.stdout
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        out = ""
+    m = re.search(r"\{.*\}", out, re.S)
+    try:
+        j = json.loads(m.group(0)) if m else None
+    except json.JSONDecodeError:
+        j = None
+    if not j:
+        log("judge-failed", session=sid, out=out[:300])
+        return None
+    j.update(session=sid, at=iso(), transcript_last=iso(last_entry_ts(tr) or 0))
+    os.makedirs(JUDGED, exist_ok=True)
+    with open(f"{JUDGED}/{sid}.json", "w") as f:
+        json.dump(j, f, indent=1)
+    log("judged", session=sid, verdict=j.get("verdict"), summary=j.get("summary"))
+    return j
+
+
+def approve(space_or_name, note=None):
+    """Oystein's yes for a space the judge called done: write done records for its sessions."""
+    res = scan(only=space_or_name)
+    if not res:
+        sys.exit(f"no space {space_or_name}")
+    r = res[0]
+    os.makedirs(DONE, exist_ok=True)
+    for x in r.get("sessions", []):
+        j = read_json(f"{JUDGED}/{x['session']}.json") or {}
+        rec = {"session": x["session"], "at": iso(), "by": "oystein-approve",
+               "note": note or j.get("summary") or "approved by Oystein",
+               "handover": ", ".join(j.get("open_items") or []) or "none"}
+        with open(f"{DONE}/{x['session']}.json", "w") as f:
+            json.dump(rec, f, indent=1)
+    log("approved", space=r["space"], name=r["name"], sessions=[x["session"] for x in r.get("sessions", [])])
+    print(f"approved {r['name']} ({r['space']}): killed on the next live tick if nothing holds it")
+
+
+# ------------------------------------------------------------------ actions
+
+def ask(r):
+    os.makedirs(ASKED, exist_ok=True)
+    s = next(x for x in r["sessions"] if not x.get("done"))
+    if r["frozen"]:
+        args = ["space-wake", r["space"], ASK_TEXT, "--terminal", s["terminal"]] if len([x for x in r["sessions"]]) > 1 else ["space-wake", r["space"], ASK_TEXT]
+        rc, out, err = sh(args, 60)
+        how = "space-wake"
+    else:
+        rc, out, err = sh(["hc", "send", s["terminal"], ASK_TEXT], 30)
+        how = "hc send"
+    for x in r["sessions"]:
+        if not x.get("done"):
+            with open(f"{ASKED}/{x['session']}.json", "w") as f:
+                json.dump({"at": iso(), "space": r["space"], "how": how, "rc": rc}, f)
+    log("ask", space=r["space"], name=r["name"], sessions=[x["session"] for x in r["sessions"]], how=how, rc=rc,
+        err=(err or "")[:200])
+    return rc == 0
+
+
+def kill(r):
+    rc, out, err = sh(["space-kill", "kill", r["space"], "--by", "session-reaper", "--done"], 600)
+    recs = {x["session"]: done_record(x["session"]) or {} for x in r["sessions"]}
+    entry = dict(space=r["space"], name=r["name"], rc=rc,
+                 sessions=[{"session": k, "note": v.get("note"), "handover": v.get("handover"), "oystein": v.get("oystein")}
+                           for k, v in recs.items()],
+                 result=(out or err).strip()[:400])
+    log("kill" if rc == 0 else "kill-refused", **entry)
+    return rc == 0
+
+
+def digest_due():
+    stamp = STATE + "/digest.last"
+    today = datetime.now().strftime("%Y-%m-%d")
+    try:
+        if open(stamp).read().strip() == today:
+            return False
+    except OSError:
+        pass
+    return datetime.now().hour >= 8
+
+
+def write_digest(results, m):
+    os.makedirs(STATE, exist_ok=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+    host = os.uname().nodename
+    since = now() - 86400
+    events = []
+    try:
+        for ln in open(LOG):
+            e = json.loads(ln)
+            if (parse_ts(e.get("at", "")) or 0) > since:
+                events.append(e)
+    except (OSError, json.JSONDecodeError):
+        pass
+    by = {}
+    for r in results:
+        by.setdefault(r["verdict"], []).append(r)
+    L = [f"# Session reaper report, {host}, {today}", "", f"Mode: {m}.", ""]
+    kills = [e for e in events if e["event"] == "kill"]
+    L.append(f"## Killed in the last 24 hours ({len(kills)})")
+    for e in kills:
+        for s in e.get("sessions", []):
+            L.append(f"- {e['name']} ({e['space']}): {s.get('note') or ''}. Handover: {s.get('handover') or 'none'}.")
+    L += ["", f"## Done, {'killed next tick' if m == 'live' else 'would kill'} ({len(by.get('done', []))})"]
+    L += [f"- {r['name']} ({r['space']}): {'; '.join(r['why'])}" for r in by.get("done", [])]
+    L += ["", f"## Idle {IDLE_HOURS}+ hours, {'asked' if m == 'live' else 'would ask'} if done ({len(by.get('candidate', []))})"]
+    L += [f"- {r['name']} ({r['space']}): {'; '.join(r['why'])}{', frozen' if r['frozen'] else ''}" for r in by.get("candidate", [])]
+    L += ["", f"## Asked, no answer yet ({len(by.get('asked', []))})"]
+    L += [f"- {r['name']}: {'; '.join(r['why'])}" for r in by.get("asked", [])]
+    L += ["", f"## Too big to wake, Oystein decides ({len(by.get('big', []))})",
+          "A fresh Sonnet read the end of each transcript. To kill one it calls done, "
+          "run `session-reaper approve NAME` on this desktop."]
+    for r in by.get("big", []):
+        js = [j for j in (r.get("judged") or []) if j]
+        if js:
+            j = js[0]
+            items = "; ".join(j.get("open_items") or []) or "none"
+            L.append(f"- {r['name']}: judge says {j.get('verdict')}. {j.get('summary','')} Open: {items}."
+                     + (f" Oystein: {j['oystein']}" if j.get("oystein") else ""))
+        else:
+            L.append(f"- {r['name']}: not judged yet. {'; '.join(r['why'])}")
+    dec = []
+    for r in by.get("done", []):
+        for s in r["sessions"]:
+            o = (done_record(s["session"]) or {}).get("oystein")
+            if o:
+                dec.append(f"- {r['name']}: {o}")
+    L += ["", f"## Decisions for Oystein ({len(dec)})"] + dec
+    L += ["", f"## Held ({len(by.get('held', []))}), active ({len(by.get('active', []))}), skipped ({len(by.get('skip', []))})"]
+    L += [f"- held: {r['name']}: {'; '.join(r['why'])[:160]}" for r in by.get("held", [])]
+    path = f"{STATE}/digest-{today}.md"
+    with open(path, "w") as f:
+        f.write("\n".join(L) + "\n")
+    with open(STATE + "/digest.last", "w") as f:
+        f.write(today)
+    return path, by
+
+
+def tick(args):
+    m = mode()
+    results = scan(args.idle_hours)
+    os.makedirs(STATE, exist_ok=True)
+    with open(STATE + "/last-scan.json", "w") as f:
+        json.dump({"at": iso(), "mode": m, "spaces": results}, f, indent=1)
+    asks = kills = judges = 0
+    for r in results:
+        if r["verdict"] == "big" and judges < MAX_JUDGES:
+            for x in r["sessions"]:
+                if not read_json(f"{JUDGED}/{x['session']}.json") and judges < MAX_JUDGES:
+                    judges += 1
+                    judge_session(x["session"])
+            r["judged"] = [read_json(f"{JUDGED}/{x['session']}.json") for x in r["sessions"] if not x.get("done")]
+    for r in results:
+        if r["verdict"] == "done":
+            if m == "live" and kills < MAX_KILLS:
+                kills += kill(r)
+            elif m != "live":
+                log("would-kill", space=r["space"], name=r["name"], why=r["why"])
+        elif r["verdict"] == "candidate":
+            if m == "live" and asks < MAX_ASKS:
+                asks += ask(r)
+            elif m != "live":
+                log("would-ask", space=r["space"], name=r["name"], why=r["why"])
+    if digest_due() or args.digest:
+        path, by = write_digest(results, m)
+        n = {k: len(v) for k, v in by.items()}
+        msg = (f"session-reaper daily report ({os.uname().nodename}, {m}): {n.get('done', 0)} done, "
+               f"{n.get('candidate', 0)} idle to ask, {n.get('big', 0)} too big to wake, {n.get('held', 0)} held. "
+               f"Full list: {path}")
+        if not args.no_send:
+            sh(["agent-inbox", REPORT_TO, msg, "--from", "session-reaper"], 30)
+        print(msg)
+    print(json.dumps({"mode": m, "spaces": len(results), "asks": asks, "kills": kills, "judged": judges,
+                      "verdicts": {v: sum(1 for r in results if r["verdict"] == v) for v in sorted({r["verdict"] for r in results})}}))
+
+
+def print_scan(results, as_json):
+    if as_json:
+        print(json.dumps(results, indent=1)); return
+    order = ["done", "candidate", "big", "asked", "held", "active", "error", "skip"]
+    for v in order:
+        rs = [r for r in results if r["verdict"] == v]
+        if not rs:
+            continue
+        print(f"== {v} ({len(rs)})")
+        for r in rs:
+            fz = " [frozen]" if r.get("frozen") else ""
+            print(f"  {r.get('name')}{fz}  {r['space']}  {'; '.join(r.get('why', []))[:180]}")
+
+
+# ------------------------------------------------------------------ session-done
+
+def session_done(argv):
+    ap = argparse.ArgumentParser(prog="session-done", description="Mark this Claude session done (or not done) for session-reaper.")
+    ap.add_argument("--note", help="one line: what this session did")
+    ap.add_argument("--handover", default="none", help="who got which open item, or none")
+    ap.add_argument("--oystein", help="a decision Oystein must make (goes in the daily batched note)")
+    ap.add_argument("--not-done", action="store_true")
+    ap.add_argument("--why", help="with --not-done: what it still waits for")
+    ap.add_argument("--days", type=float, default=ASK_AGAIN_DAYS, help="with --not-done: ask again after this many days")
+    ap.add_argument("--clear", action="store_true")
+    ap.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    a = ap.parse_args(argv)
+    sid = a.session
+    if not sid:
+        sys.exit("session-done: run it from inside the Claude session (CLAUDE_CODE_SESSION_ID is not set)")
+    term = os.environ.get("HC_TERMINAL_ID")
+    for d in (DONE, NOTDONE, ASKED):
+        os.makedirs(d, exist_ok=True)
+    if a.clear:
+        for d in (DONE, NOTDONE):
+            try:
+                os.remove(f"{d}/{sid}.json")
+            except FileNotFoundError:
+                pass
+        if term:
+            sh(["hc", "label", term, "herdr.done="])
+        print("session-done: cleared"); return
+    if a.not_done:
+        if not a.why:
+            sys.exit("session-done --not-done needs --why")
+        rec = {"session": sid, "at": iso(), "why": a.why, "until": iso(now() + a.days * 86400), "terminal": term}
+        with open(f"{NOTDONE}/{sid}.json", "w") as f:
+            json.dump(rec, f, indent=1)
+        try:
+            os.remove(f"{DONE}/{sid}.json")
+        except FileNotFoundError:
+            pass
+        log("not-done", session=sid, why=a.why, until=rec["until"])
+        print(f"session-done: recorded not done until {rec['until'][:16]}"); return
+    if not a.note:
+        sys.exit("session-done needs --note (or --not-done --why)")
+    rec = {"session": sid, "at": iso(), "note": a.note, "handover": a.handover, "oystein": a.oystein,
+           "terminal": term, "cwd": os.getcwd()}
+    with open(f"{DONE}/{sid}.json", "w") as f:
+        json.dump(rec, f, indent=1)
+    try:
+        os.remove(f"{NOTDONE}/{sid}.json")
+    except FileNotFoundError:
+        pass
+    if term:
+        sh(["hc", "label", term, "herdr.done=1"])
+    log("done", session=sid, note=a.note, handover=a.handover, oystein=a.oystein)
+    print("session-done: recorded. session-reaper kills this space on a later tick if nothing holds it "
+          "(no /goal, /loop, jobd job, background shell or open PR) and nobody types here first. "
+          "End your turn now; anything typed here after this cancels it.")
+
+
+# ------------------------------------------------------------------ main
+
+def main():
+    if os.path.basename(sys.argv[0]) == "session-done":
+        return session_done(sys.argv[1:])
+    ap = argparse.ArgumentParser(prog="session-reaper")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("scan"); p.add_argument("--json", action="store_true"); p.add_argument("--idle-hours", type=float, default=IDLE_HOURS)
+    p.add_argument("--space")
+    p = sub.add_parser("tick"); p.add_argument("--idle-hours", type=float, default=IDLE_HOURS)
+    p.add_argument("--digest", action="store_true", help="write and send the report now"); p.add_argument("--no-send", action="store_true")
+    p = sub.add_parser("check-done"); p.add_argument("session")
+    p = sub.add_parser("log"); p.add_argument("n", nargs="?", type=int, default=20)
+    p = sub.add_parser("approve", help="Oystein's yes: mark a space's sessions done"); p.add_argument("space"); p.add_argument("--note")
+    p = sub.add_parser("judge", help="have Sonnet read a session's transcript tail"); p.add_argument("session")
+    p = sub.add_parser("done", help="same as session-done"); p.add_argument("rest", nargs=argparse.REMAINDER)
+    a = ap.parse_args()
+    if a.cmd == "scan":
+        print_scan(scan(a.idle_hours, a.space), a.json)
+    elif a.cmd == "tick":
+        tick(a)
+    elif a.cmd == "check-done":
+        ok, why = done_valid(a.session)
+        print(why)
+        sys.exit(0 if ok else 1)
+    elif a.cmd == "log":
+        try:
+            lines = open(LOG).read().splitlines()[-a.n:]
+        except OSError:
+            lines = []
+        print("\n".join(lines))
+    elif a.cmd == "approve":
+        approve(a.space, a.note)
+    elif a.cmd == "judge":
+        print(json.dumps(judge_session(a.session), indent=1))
+    elif a.cmd == "done":
+        session_done(a.rest)
+
+
+if __name__ == "__main__":
+    main()
