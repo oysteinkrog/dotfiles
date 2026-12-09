@@ -18,8 +18,8 @@ The rules that cause the most trouble when missed:
 - Lake batches go in `/data/research/<project>/<batch-id>/` with a `MANIFEST.yaml`. The
   servers hold batches for a limited time and are never the only copy. Results go back to
   the lake within 7 days.
-- Slurm will be the only GPU scheduler. Until Jonatan opens the `batch` partition, follow
-  the guide's "Which job system to use".
+- Slurm is the only GPU scheduler (`batch` opened 2026-12-09). Run GPU work only through
+  `sbatch` or `srun`, never through Ray or by hand over ssh.
 - Ray runs every job as the `ray` user in a container that cannot see `/data/research`.
   Never put athlete data in `/data/ray-scratch`.
 - IPN study data may be processed on rigel or vega, only through Slurm as yourself, never
