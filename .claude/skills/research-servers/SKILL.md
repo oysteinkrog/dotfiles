@@ -1,0 +1,29 @@
+---
+name: research-servers
+description: How to work on the research servers rigel and vega (Initial Force): where data, venvs and caches go, which job system to use (Slurm, Ray), GPU sharing, lake batches and cleanup. Use before you ssh to rigel or vega, submit a Ray job or an sbatch job there, copy data or install anything there, or write a script or brief that will run there.
+---
+
+# Research servers rigel and vega
+
+The full guide is in the monorepo: `docs/infra/research-servers-usage.md`
+(https://github.com/InitialForce/monorepo/blob/master/docs/infra/research-servers-usage.md).
+Read it before you start work on these servers. Its setup facts (hardware, encryption, Ray
+cluster, access) are in `docs/infra/gpu-compute-servers.md` next to it. Jonatan Riise
+maintains both servers, and every change to the servers themselves goes through him.
+
+The rules that cause the most trouble when missed:
+
+- Data, venvs and caches go under `/data/research/<user>/`, never in your home folder or
+  elsewhere on `/`. Set the cache variables from the guide before the first install.
+- Lake batches go in `/data/research/<project>/<batch-id>/` with a `MANIFEST.yaml`. The
+  servers hold batches for a limited time and are never the only copy. Results go back to
+  the lake within 7 days.
+- Slurm will be the only GPU scheduler. Until Jonatan opens the `batch` partition, follow
+  the guide's "Which job system to use".
+- Ray runs every job as the `ray` user in a container that cannot see `/data/research`.
+  Never put athlete data in `/data/ray-scratch`.
+- IPN study data stays on rigel and runs only through Slurm as yourself, never through Ray.
+- Check `nvidia-smi` before GPU work. Never kill a process you did not start.
+- Agents never run `sudo` or change server settings there. Requests go to Oystein, who
+  takes them to Jonatan.
+- When a project ends, follow the guide's cleanup steps.
