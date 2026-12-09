@@ -352,6 +352,7 @@ bin/logs/
 !.claude/skills/refactor-clean/
 !.claude/skills/renderer/
 !.claude/skills/review/
+!.claude/skills/research-servers/
 !.claude/skills/ru/
 !.claude/skills/rust-fast-iteration/
 !.claude/skills/screenshot-critique/
