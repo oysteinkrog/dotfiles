@@ -22,7 +22,8 @@ The rules that cause the most trouble when missed:
   the guide's "Which job system to use".
 - Ray runs every job as the `ray` user in a container that cannot see `/data/research`.
   Never put athlete data in `/data/ray-scratch`.
-- IPN study data stays on rigel and runs only through Slurm as yourself, never through Ray.
+- IPN study data may be processed on rigel or vega, only through Slurm as yourself, never
+  through Ray.
 - Check `nvidia-smi` before GPU work. Never kill a process you did not start.
 - Agents never run `sudo` or change server settings there. Requests go to Oystein, who
   takes them to Jonatan.
