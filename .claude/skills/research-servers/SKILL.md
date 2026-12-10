@@ -1,6 +1,6 @@
 ---
 name: research-servers
-description: How to work on the research servers rigel and vega (Initial Force): where data, venvs and caches go, which job system to use (Slurm, Ray), GPU sharing, lake batches and cleanup. Use before you ssh to rigel or vega, submit a Ray job or an sbatch job there, copy data or install anything there, or write a script or brief that will run there.
+description: "How to work on the research servers rigel and vega (Initial Force): where data, venvs and caches go, which job system to use (Slurm, Ray), GPU sharing, lake batches and cleanup. Use before you ssh to rigel or vega, submit a Ray job or an sbatch job there, copy data or install anything there, or write a script or brief that will run there."
 ---
 
 # Research servers rigel and vega
