@@ -60,6 +60,9 @@ if ! grep -qi microsoft /proc/version 2>/dev/null; then
     ".gitconfig.local:.gitconfig.linux"
     # The folder also holds the machine's own wherdr.env, so link the file, not the folder.
     ".config/wherdr/Caddyfile:.config/wherdr/Caddyfile"
+    # The folder, not the file: opencode does not load a plugin file that is a symlink.
+    # herdr's freeze.sh reads what herdr-state.js writes (opencode session and status).
+    ".config/opencode/plugin:.config/opencode/plugin"
   )
 fi
 
