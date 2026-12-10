@@ -58,9 +58,12 @@ export const HerdrState = async ({ directory, client }) => {
           break;
         case "permission.updated":
         case "permission.asked":
+        case "question.asked":
           if (p.id) pending.add(p.id);
           break;
         case "permission.replied":
+        case "question.replied":
+        case "question.rejected":
           pending.delete(p.permissionID || p.requestID || p.id);
           break;
         default:
