@@ -17,7 +17,12 @@ says so, hands over its open items, and its space is killed through space-kill (
   session-done --clear                                          drop this session's record
 
 Mode: ~/.config/session-reaper.conf, a line `mode=live` or `mode=dry-run` (default dry-run).
-In dry-run, tick only reports what it would ask and kill.
+In dry-run, tick only reports what it would ask and kill, except done spaces (below).
+
+Done now (Oystein, 2026-12-10): session-done starts `session-reaper kill-now` as a transient
+user unit. It waits until the session's turn has ended, judges that one space (a space shown
+in the window is not skipped, since the session asked), and kills it if the verdict is done.
+`done_now=off` in the conf turns this off; then done spaces wait for a live tick again.
 
 How a space is judged (each Claude session in it; all must agree):
   skip     protected (manager-*, agentic-oystein, herdr mods, herdr.nofreeze=1), a scheduled
@@ -351,15 +356,16 @@ def scheduled_spaces():
 
 # ------------------------------------------------------------------ scan
 
-def judge(sp, frozen_state, persist, jobs, sched, idle_hours):
-    """One space -> dict with verdict, reasons, sessions."""
+def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False):
+    """One space -> dict with verdict, reasons, sessions. allow_shown: kill-now, where the
+    session itself asked, so a space shown in the window is not skipped."""
     r = {"space": sp["id"], "name": sp.get("name"), "frozen": bool(frozen_state), "sessions": [],
          "verdict": None, "why": []}
     if sp.get("machine"):
         r.update(verdict="skip", why=["remote space"]); return r
     if sp["id"] in sched:
         r.update(verdict="skip", why=["scheduled agent"]); return r
-    if sp.get("active"):
+    if sp.get("active") and not allow_shown:
         r.update(verdict="skip", why=["shown in the window"]); return r
 
     # Terminals and their Claude sessions.
@@ -439,6 +445,11 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours):
     if held:
         r.update(verdict="held", why=held + why); return r
     if all_done:
+        prs = []
+        for s in r["sessions"]:
+            prs += open_prs(s.get("cwd"))
+        if prs:
+            r.update(verdict="held", why=["said done, but open PR: " + ", ".join(sorted(set(prs))[:3])]); return r
         r.update(verdict="done", why=[s.get("note", "") for s in r["sessions"]]); return r
     if r["idle_h"] is not None and r["idle_h"] < idle_hours:
         r.update(verdict="active", why=[f"last write {r['idle_h']} h ago"] + why); return r
@@ -461,7 +472,7 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours):
     return r
 
 
-def scan(idle_hours=IDLE_HOURS, only=None):
+def scan(idle_hours=IDLE_HOURS, only=None, allow_shown=False):
     ls = jcmd(["herdr-app", "ls"], 30) or {}
     spaces = ls.get("spaces", [])
     persist = persist_by_terminal()
@@ -473,7 +484,7 @@ def scan(idle_hours=IDLE_HOURS, only=None):
             continue
         fz = read_json(f"{FS}/{sp['id']}.json")
         try:
-            out.append(judge(sp, fz, persist, jobs, sched, idle_hours))
+            out.append(judge(sp, fz, persist, jobs, sched, idle_hours, allow_shown))
         except Exception as e:  # one broken space must not stop the scan
             out.append({"space": sp["id"], "name": sp.get("name"), "verdict": "error", "why": [repr(e)[:200]]})
     return out
@@ -594,6 +605,48 @@ def kill(r):
     return rc == 0
 
 
+def done_now_on():
+    """Oystein, 2026-12-10: a recorded done kills the space at once, not on the hourly tick.
+    On unless the conf has done_now=off. Kills of done spaces then also run in dry-run mode."""
+    try:
+        for line in open(CONF):
+            m = re.match(r"\s*done_now\s*=\s*(\S+)", line)
+            if m:
+                return m.group(1).lower() not in ("off", "0", "no", "false")
+    except OSError:
+        pass
+    return True
+
+
+def kill_now(sid, space, max_wait=900):
+    """Run detached right after session-done: wait for the session's turn to end (terminal
+    idle and transcript quiet), then judge the one space and kill it if the verdict is done."""
+    tr = transcript_of(sid)
+    t0 = now()
+    quiet_since = None
+    while now() - t0 < max_wait:
+        time.sleep(5)
+        rec = done_record(sid)
+        if not rec:
+            log("kill-now-cancelled", session=sid, space=space, why="done record gone"); return 1
+        term = rec.get("terminal")
+        st = (term_info(term).get("status") or {}) if term else {}
+        mt = (last_entry_ts(tr) or os.path.getmtime(tr)) if tr else 0
+        if st.get("state") in ("working", "blocked") or now() - mt < 20:
+            quiet_since = None; continue
+        quiet_since = quiet_since or now()
+        if now() - quiet_since >= 10:
+            break
+    else:
+        log("kill-now-held", session=sid, space=space, why=["turn did not end within %d s" % max_wait]); return 1
+    res = scan(only=space, allow_shown=True)
+    r = res[0] if res else {"verdict": "missing", "why": ["space not found"], "space": space, "name": None}
+    if r["verdict"] != "done":
+        log("kill-now-held", session=sid, space=space, name=r.get("name"), verdict=r["verdict"], why=r["why"])
+        return 1
+    return 0 if kill(r) else 1
+
+
 def digest_due():
     stamp = STATE + "/digest.last"
     today = datetime.now().strftime("%Y-%m-%d")
@@ -678,9 +731,9 @@ def tick(args):
             r["judged"] = [read_json(f"{JUDGED}/{x['session']}.json") for x in r["sessions"] if not x.get("done")]
     for r in results:
         if r["verdict"] == "done":
-            if m == "live" and kills < MAX_KILLS:
+            if (m == "live" or done_now_on()) and kills < MAX_KILLS:
                 kills += kill(r)
-            elif m != "live":
+            else:
                 log("would-kill", space=r["space"], name=r["name"], why=r["why"])
         elif r["verdict"] == "candidate":
             if m == "live" and asks < MAX_ASKS:
@@ -767,9 +820,22 @@ def session_done(argv):
     if term:
         sh(["hc", "label", term, "herdr.done=1"])
     log("done", session=sid, note=a.note, handover=a.handover, oystein=a.oystein)
-    print("session-done: recorded. session-reaper kills this space on a later tick if nothing holds it "
-          "(no /goal, /loop, jobd job, background shell or open PR) and nobody types here first. "
-          "End your turn now; anything typed here after this cancels it.")
+    space = (term_info(term).get("labels") or {}).get("herdr.space") if term else None
+    started = False
+    if space and done_now_on() and not os.environ.get("SESSION_DONE_NO_KILL"):
+        rc, _, err = sh(["systemd-run", "--user", "--collect", "--quiet", f"--unit=session-reaper-now-{sid[:8]}",
+                         sys.executable, os.path.realpath(__file__), "kill-now", sid, space], 30)
+        started = rc == 0
+        if not started:
+            log("kill-now-start-failed", session=sid, space=space, err=(err or "")[:200])
+    if started:
+        print("session-done: recorded. This space is killed (revivable, transcript kept) as soon as this turn "
+              "ends, if nothing holds it (no /goal, /loop, jobd job, background shell or open PR). "
+              "End your turn now; anything typed here after this cancels it.")
+    else:
+        print("session-done: recorded. session-reaper kills this space on a later tick if nothing holds it "
+              "(no /goal, /loop, jobd job, background shell or open PR) and nobody types here first. "
+              "End your turn now; anything typed here after this cancels it.")
 
 
 # ------------------------------------------------------------------ main
@@ -784,6 +850,7 @@ def main():
     p = sub.add_parser("tick"); p.add_argument("--idle-hours", type=float, default=IDLE_HOURS)
     p.add_argument("--digest", action="store_true", help="write and send the report now"); p.add_argument("--no-send", action="store_true")
     p = sub.add_parser("check-done"); p.add_argument("session")
+    p = sub.add_parser("kill-now", help="wait for the turn to end, then kill a done space"); p.add_argument("session"); p.add_argument("space")
     p = sub.add_parser("log"); p.add_argument("n", nargs="?", type=int, default=20)
     p = sub.add_parser("approve", help="Oystein's yes: mark a space's sessions done"); p.add_argument("space"); p.add_argument("--note")
     p = sub.add_parser("judge", help="have Sonnet read a session's transcript tail"); p.add_argument("session")
@@ -793,6 +860,8 @@ def main():
         print_scan(scan(a.idle_hours, a.space), a.json)
     elif a.cmd == "tick":
         tick(a)
+    elif a.cmd == "kill-now":
+        sys.exit(kill_now(a.session, a.space))
     elif a.cmd == "check-done":
         ok, why = done_valid(a.session)
         print(why)
