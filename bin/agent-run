@@ -90,9 +90,11 @@ if [ "${1:-}" = --inner ]; then
       else
         launch='claude --dangerously-skip-permissions --session-id "$AGENT_RUN_SID" -- "$AGENT_RUN_PROMPT"'
       fi
-      extra=
+      # Scratch stays private (manager-security, 2026-12-10: castor agents shared /tmp at umask
+      # 0022, so one agent read another's scratch note). Files are 0600, TMPDIR is ~/tmp (0700).
+      extra='umask 077'$'\n''mkdir -p -m 700 "$HOME/tmp" && export TMPDIR="$HOME/tmp"'$'\n'
       # Through sudo the shell may lack this user's tools on PATH; a test may point at its own definitions.
-      [ -z "${SUDO_USER:-}" ] || extra='export PATH="$HOME/bin:$HOME/.local/bin:$PATH"'$'\n'
+      [ -z "${SUDO_USER:-}" ] || extra+='export PATH="$HOME/bin:$HOME/.local/bin:$PATH"'$'\n'
       [ -z "${AGENT_DEFS_DIR:-}" ] || extra+="export AGENT_DEFS_DIR=$(printf %q "$AGENT_DEFS_DIR")"$'\n'
       L=$DIR/launch.sh
       printf '#!/bin/bash\ncd %q || exit 1\n%sexport AGENT_RUN=%q AGENT_RUN_START=%q AGENT_RUN_SID=%q AGENT_RUN_PROMPT=%q\n%s\n' \
