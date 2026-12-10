@@ -29,8 +29,10 @@ How a space is judged (each Claude session in it; all must agree):
            agent's space, a remote space, a space shown in the window, or shells only
   active   a transcript written in the last H hours (default 24), or working/blocked
   held     a /goal, /loop or session cron, an open question or cut-off turn, a jobd job,
-           a background shell, an open PR on its branch, a program other than Claude or
-           a shell, or the session said "not done" (until its date)
+           a background shell, an open PR on its branch, a program other than Claude,
+           opencode or a shell, an opencode that works or waits for an answer, a job
+           started in the space that still runs (freeze.sh plan `jobs`), or the session
+           said "not done" (until its date)
   done     every Claude session ran session-done and nobody typed in it after that
   candidate  idle H+ hours, nothing held, no answer yet: ask the session (once per 3 days)
   big      a candidate whose context is over 200k tokens: not woken. A fresh Sonnet reads the
@@ -62,7 +64,7 @@ JUDGED = STATE + "/judged"
 LOG = STATE + "/log.jsonl"
 CONF = HOME + "/.config/session-reaper.conf"
 FS = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "space-freeze")
-FREEZE = HOME + "/.config/herdr-app/mods/space-freeze/freeze.sh"
+FREEZE = os.environ.get("SPACE_KILL_FREEZE") or HOME + "/.config/herdr-app/mods/space-freeze/freeze.sh"  # override: tests
 RESUMECHK = HOME + "/.claude/hooks/claude-persist-resume.py"
 PERSIST = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "claude-persist/sessions")
 
@@ -430,18 +432,32 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False)
         if nd and not ok:
             held.append(f"{sid[:8]}: said not done until {nd.get('until','')[:10]}: {nd.get('why','')[:80]}")
         s["context"] = context_tokens(tail_lines(tr, 2 << 20))
-    others = [t for t in terms if t["kind"] not in ("claude", "shell") and not (t["kind"] == "?" and not t.get("session"))]
+    # opencode is not one of them: freeze.sh knows its session and status, and revive resumes it.
+    others = [t for t in terms if t["kind"] not in ("claude", "shell", "opencode") and not (t["kind"] == "?" and not t.get("session"))]
     # Live terminals whose kind we could not tell: a program other than a shell blocks.
     for t in terms:
         if t["kind"] == "?" and t["status"] in ("working", "blocked"):
             held.append(f"{t['address']}: a program is running")
-    # Any live program other than Claude or a shell (opencode, a server, a training run) holds the
-    # space: revive cannot bring it back yet (manager-home, 2026-12-10: moss-lora lost 2 opencode tabs).
-    if not frozen_state:
-        plan = jcmd(["bash", FREEZE, "plan", sp["id"]], 60) or {}
-        for t in plan.get("terminals", []):
-            if t.get("kind") not in ("claude", "shell"):
-                held.append(f"{t.get('name') or t.get('address')}: {t.get('kind')} program ({(t.get('resume') or '')[:60]})")
+    # The other programs, from freeze.sh plan (manager-home, 2026-12-10: moss-lora lost 2 opencode
+    # tabs and left a 12 GB training run behind). An opencode holds the space only while it works
+    # or waits for an answer: revive resumes it with its session. Any other program (codex, a
+    # server, a script) still holds it. So does a job started in the space that still runs.
+    # Asked of a frozen space too: its jobs, and any program its live shells started since.
+    plan = jcmd(["bash", FREEZE, "plan", sp["id"]], 60)
+    if plan is None:
+        held.append("freeze.sh plan failed")
+        plan = {}
+    for t in plan.get("terminals", []):
+        who = t.get("name") or t.get("address")
+        k = t.get("kind")
+        if k == "opencode":
+            # unknown: no plugin file and no readable database, or the session is not sure.
+            if t.get("status") in ("working", "blocked", "unknown"):
+                held.append(f"{who}: opencode {t.get('status')}")
+        elif k not in ("claude", "shell"):
+            held.append(f"{who}: {k} program ({(t.get('resume') or '')[:60]})")
+    for j in plan.get("jobs") or []:
+        held.append(f"job still runs: {j}"[:120])
     if frozen_state:
         for t in others:
             held.append(f"{t['address']}: {t['kind']} program")

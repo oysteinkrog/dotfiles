@@ -18,7 +18,9 @@
 #
 # Revive puts it back: the worktree again at the same path on the same branch (so
 # `claude --resume` finds the transcript), the saved uncommitted changes, a new space with
-# the same name and sidebar folder, and each Claude resumed in its own tab.
+# the same name and sidebar folder, and each agent resumed in its own tab: Claude with
+# --resume, opencode with -s and its session, codex with resume --last. Any other program gets
+# a tab with a shell in its folder that shows its command; it is not started again.
 #
 # Who may kill (Oystein, 2026-11-25):
 #   --by oystein (the default; the right-click menu and agents he asks): a dirty worktree
@@ -30,14 +32,15 @@
 #     nobody typed in after (Oystein, 2026-12-08). No 14-day wait; the rest as for a manager.
 # Refused for everyone: a protected space (manager-*, agentic-oystein, herdr mods,
 # herdr.nofreeze=1), an agent that is working or blocked, a /loop, /goal or open question,
-# a jobd job of the session, or a worktree another space or process is using.
+# a jobd job of the session, a job started in the space that still runs (freeze.sh plan
+# `jobs`), or a worktree another space or process is using.
 #
 # State: ~/.local/state/space-kill/<SPACE>.json per killed space; queue/<SPACE>.<n>.json per
 # worktree waiting for removal; history.jsonl (append only, never cleared).
 set -uo pipefail
 K=${XDG_STATE_HOME:-$HOME/.local/state}/space-kill
 FS=${XDG_STATE_HOME:-$HOME/.local/state}/space-freeze
-F=$HOME/.config/herdr-app/mods/space-freeze/freeze.sh
+F=${SPACE_KILL_FREEZE:-$HOME/.config/herdr-app/mods/space-freeze/freeze.sh}  # SPACE_KILL_FREEZE: tests
 RESUMECHK=$HOME/.claude/hooks/claude-persist-resume.py
 FOLDERS=$HOME/.config/herdr-space-folders.json
 LOCK=/var/tmp/claude/grove-delete.lock
@@ -158,6 +161,8 @@ cmd_kill() {
   if [ $frozen = 0 ]; then
     local busy; busy=$(jq -r '[.terminals[] | select(.kind != "shell" and (.status == "working" or .status == "blocked")) | (.name // .address)] | join(", ")' <<<"$plan")
     [ -z "$busy" ] || die "still busy: $busy"
+    # A job started in the space that still runs (freeze.sh plan `jobs`): a kill would leave it
+    # running with no tab to show it (moss-lora, 2026-12-10: a 12 GB training run).
     local sid tr r
     for sid in $(jq -r '.terminals[] | select(.kind == "claude") | .session // empty' <<<"$plan"); do
       tr=$(ls "$HOME"/.claude/projects/*/"$sid".jsonl 2>/dev/null | head -1)
@@ -169,6 +174,13 @@ cmd_kill() {
       fi
     done
   fi
+  # A job started in the space that still runs (freeze.sh plan `jobs`): a kill would leave it
+  # running with no tab to show it (moss-lora, 2026-12-10: a 12 GB training run). Asked of the
+  # live space also when it is frozen: its shells may have started one since.
+  local jplan jobs
+  jplan=$(bash "$F" plan "$space") || die "freeze.sh plan failed: $jplan"
+  jobs=$(jq -r '(.jobs // []) | join("; ")' <<<"$jplan")
+  [ -z "$jobs" ] || die "a job started in this space still runs: $jobs"
   cwds=$(jq -r '[.terminals[].cwd // empty] | unique | .[]' <<<"$plan")
 
   # Each worktree: may it go, and what must be saved first?
@@ -315,7 +327,7 @@ cmd_revive() {
   while [ $# -gt 0 ]; do case $1 in --dry-run) dry=1; shift;; *) space=$1; shift;; esac; done
   [ -n "$space" ] || die "usage: space-kill revive SPACE"
   local rec=$K/$space.json; [ -f "$rec" ] || die "space $space is not in the killed list"
-  [ $dry = 1 ] && { jq '{revive:.space, name, folder, sessions:[.terminals[] | select(.kind == "claude") | {session, cwd}], worktrees:[.worktrees[] | {root, branch, exists:false, snapshot_ref}]}' "$rec"; return 0; }
+  [ $dry = 1 ] && { jq '{revive:.space, name, folder, sessions:[.terminals[] | select(.kind == "claude") | {session, cwd}], programs:[.terminals[] | select(.kind != "shell") | {kind, session, resume}], worktrees:[.worktrees[] | {root, branch, exists:false, snapshot_ref}]}' "$rec"; return 0; }
 
   # Worktrees first: drop each from the queue, recreate the removed ones.
   local w q
@@ -327,19 +339,30 @@ cmd_revive() {
     restore_worktree "$w" || die "could not restore $(jq -r .root <<<"$w"); the space stays killed"
   done < <(jq -c '.worktrees[]' "$rec")
 
-  # Each Claude gets its transcript back if it is missing (freeze's copy), then a tab.
+  # Every program gets a tab with its saved resume command (Claude, codex, opencode with its
+  # exact session, any other program), in the order of the record. A Claude first gets its
+  # transcript back if it is missing (freeze's copy).
   local name folder first=1 new= t
   name=$(jq -r .name "$rec"); folder=$(jq -r '.folder // ""' "$rec")
   while IFS= read -r t; do
-    local sid resume cwd tab
-    sid=$(jq -r .session <<<"$t"); cwd=$(jq -r .cwd <<<"$t"); resume=$(jq -r .resume <<<"$t")
+    local sid resume cwd tab kind
+    kind=$(jq -r '.kind // "program"' <<<"$t")
+    sid=$(jq -r '.session // empty' <<<"$t"); cwd=$(jq -r '.cwd // empty' <<<"$t"); resume=$(jq -r '.resume // empty' <<<"$t")
+    [ -n "$resume" ] || { note "no resume command for $(jq -r '.name // .address' <<<"$t"); skipped"; continue; }
+    [ -n "$cwd" ] && [ -d "$cwd" ] || cwd=$HOME
     tab=$(jq -r --arg a "$(jq -r .address <<<"$t")" '[.tabs[] | select(.terminals | index($a)) | .name][0] // empty' "$rec")
-    if ! ls "$HOME"/.claude/projects/*/"$sid".jsonl >/dev/null 2>&1; then
+    if [ "$kind" = claude ] && [ -n "$sid" ] && ! ls "$HOME"/.claude/projects/*/"$sid".jsonl >/dev/null 2>&1; then
       local b; b=$(ls "$FS/transcripts/$sid/"*.jsonl 2>/dev/null | head -1)
       local slug; slug=$(printf '%s' "$cwd" | sed 's/[^A-Za-z0-9]/-/g')
       [ -n "$b" ] && mkdir -p "$HOME/.claude/projects/$slug" && cp --reflink=auto -n "$b" "$HOME/.claude/projects/$slug/$sid.jsonl"
     fi
-    local argv; argv=$(jq -cn --arg c "$resume" '["/bin/bash", "-c", $c]')
+    local argv
+    case $kind in
+      claude|codex|opencode) argv=$(jq -cn --arg c "$resume" '["/bin/bash", "-c", $c]') ;;
+      # Any other program is not started again on its own: it may have been a one-off (a
+      # submit, a migration). Its tab opens a shell in its folder that shows the command.
+      *) argv=$(jq -cn --arg c "$resume" '["/bin/bash", "-c", "printf \"space-kill: this tab ran the command below. It was not started again.\\n  %s\\n\" \"$1\"; exec \"${SHELL:-/bin/bash}\" -i", "space-kill", $c]') ;;
+    esac
     if [ $first = 1 ]; then
       local g=(--group none)
       [ -n "$folder" ] && jq -e --arg f "$folder" 'any(.list[]?; .id == $f)' "$FOLDERS" >/dev/null 2>&1 && g=(--group "$folder")
@@ -348,11 +371,11 @@ cmd_revive() {
       [ -n "$tab" ] && [ -n "$new" ] && herdr-app do tab.rename --id "$(herdr-app ls | jq -r --arg s "$new" '.spaces[] | select(.id == $s) | .tabs[0].id')" --name "$tab" >/dev/null
       first=0
     else
-      herdr-app do tab.new --space "$new" --folder "$cwd" --argv "$argv" ${tab:+--name "$tab"} --focus false >/dev/null || note "could not open a tab for ${sid:0:8}"
+      herdr-app do tab.new --space "$new" --folder "$cwd" --argv "$argv" ${tab:+--name "$tab"} --focus false >/dev/null || note "could not open a tab for $kind ${sid:0:8}"
     fi
-  done < <(jq -c '.terminals[] | select(.kind == "claude")' "$rec")
+  done < <(jq -c '.terminals[] | select(.kind != "shell")' "$rec")
   if [ $first = 1 ]; then
-    # No Claude in the record: a plain space with a shell, same name and sidebar folder,
+    # No program in the record: a plain space with a shell, same name and sidebar folder,
     # in the first recorded folder that still exists.
     local cwd=$HOME d
     while IFS= read -r d; do [ -n "$d" ] && [ -d "$d" ] && { cwd=$d; break; }; done < <(jq -r '.terminals[].cwd // empty' "$rec")
