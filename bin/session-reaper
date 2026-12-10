@@ -447,9 +447,11 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False)
     if all_done:
         prs = []
         for s in r["sessions"]:
-            prs += open_prs(s.get("cwd"))
+            ho = " ".join(str((done_record(s["session"]) or {}).get(k) or "") for k in ("handover", "note"))
+            # A PR the session handed over (its number is in the handover or note) does not hold it.
+            prs += [u for u in open_prs(s.get("cwd")) if not re.search(r"(?<!\d)" + u.rstrip("/").rsplit("/", 1)[-1] + r"(?!\d)", ho)]
         if prs:
-            r.update(verdict="held", why=["said done, but open PR: " + ", ".join(sorted(set(prs))[:3])]); return r
+            r.update(verdict="held", why=["said done, but open PR not named in its handover: " + ", ".join(sorted(set(prs))[:3])]); return r
         r.update(verdict="done", why=[s.get("note", "") for s in r["sessions"]]); return r
     if r["idle_h"] is not None and r["idle_h"] < idle_hours:
         r.update(verdict="active", why=[f"last write {r['idle_h']} h ago"] + why); return r
