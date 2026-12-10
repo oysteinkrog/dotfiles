@@ -101,6 +101,13 @@ same gate on anything about to reach a person and hands back findings on failure
   direction, spending beyond a task's normal cost, anything irreversible or outward-facing that the rules above do not
   already allow), or when he asked to decide it himself. While a question to him is open,
   keep every other line of work moving; never stop all progress to wait for his answer.
+- **Nothing waits on Oystein in silence.** Oystein, 2026-12-10: he never merges a PR in
+  GitHub by hand; every merge goes through an agent (the merge queue, or the PR's owning
+  agent). A merge by the `oysteinkrog` account was done by an agent, never by him. A session
+  or PR that needs his decision, review, test or OK must ask him with `AskUserQuestion` (or
+  have its manager interview him), with the question, the options and a recommendation. A
+  "waiting for Oystein" line in a state file, PR body, report or status page does not count
+  as asking. Do not leave a PR open, or a session idle, on the hope that he will notice.
 - **A slow loop is a problem to fix, not to wait out.** Oystein, 2026-11-16: when a session
   keeps waiting on a scarce resource, or most of its experiments end in "no gain", load
   `loop-speed-intervention` and restructure the loop without being asked: count the work in a
