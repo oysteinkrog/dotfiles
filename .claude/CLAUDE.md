@@ -108,6 +108,14 @@ same gate on anything about to reach a person and hands back findings on failure
   have its manager interview him), with the question, the options and a recommendation. A
   "waiting for Oystein" line in a state file, PR body, report or status page does not count
   as asking. Do not leave a PR open, or a session idle, on the hope that he will notice.
+- **A human dev reads changes to how the devs work.** Oystein and Marcus, 2026-12-10: a
+  PR that changes how the developers deploy, merge or get their work checked (deploy
+  gates and approvals, required checks, merge-queue or Mergify rules, CODEOWNERS, branch
+  protection) needs one named developer from the team it affects to read it and say OK
+  before it merges. Ask them in Slack with a short summary and the PR link, through
+  Oystein's OK for the message. An agent review alone is not enough for these. Why:
+  #19138 added a second deploy approver that agents designed, reviewed and merged with no
+  human review, and it cost the devs hours before anyone on their side had read it.
 - **A slow loop is a problem to fix, not to wait out.** Oystein, 2026-11-16: when a session
   keeps waiting on a scarce resource, or most of its experiments end in "no gain", load
   `loop-speed-intervention` and restructure the loop without being asked: count the work in a
