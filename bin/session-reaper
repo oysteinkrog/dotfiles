@@ -435,6 +435,13 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False)
     for t in terms:
         if t["kind"] == "?" and t["status"] in ("working", "blocked"):
             held.append(f"{t['address']}: a program is running")
+    # Any live program other than Claude or a shell (opencode, a server, a training run) holds the
+    # space: revive cannot bring it back yet (manager-home, 2026-12-10: moss-lora lost 2 opencode tabs).
+    if not frozen_state:
+        plan = jcmd(["bash", FREEZE, "plan", sp["id"]], 60) or {}
+        for t in plan.get("terminals", []):
+            if t.get("kind") not in ("claude", "shell"):
+                held.append(f"{t.get('name') or t.get('address')}: {t.get('kind')} program ({(t.get('resume') or '')[:60]})")
     if frozen_state:
         for t in others:
             held.append(f"{t['address']}: {t['kind']} program")
