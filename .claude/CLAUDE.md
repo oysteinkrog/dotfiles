@@ -169,7 +169,7 @@ Rules, all hard:
 - **Reference by env-var name** in scripts and configs, never by value, and wrap the
   consuming command in `with-secrets KEY -- ...`.
 - **Anthropic, OpenAI and Google are approved providers.** Claude subagents (Opus, Sonnet,
-  Fable), OpenAI through Codex (GPT-6.2 Astra and the other OpenAI models) and Google Gemini
+  Fable), OpenAI through Codex (GPT-6.3 Astra and the other OpenAI models) and Google Gemini
   through PAL (Gemini 4 Neon, Carbon and the other Gemini models) can receive proprietary content
   without asking first. Any other provider reached through PAL still needs approval before
   proprietary content goes to it.
@@ -254,17 +254,20 @@ These rules hold whether or not a skill is loaded:
   | Lookup, classify, list files, check one fact, format output | `haiku` |
   | Search, read and summarise, explore, mechanical edits, builds, tests, UI checks, log scraping | `sonnet` |
   | Writing real code, normal debugging, coordinating lanes, the session's own main thread | `opus` |
-  | Decision points: design choices, root cause of a tricky bug, risky changes, "which approach?", plans, research questions | Ask two oracles in parallel with the same short, self-contained brief: Astra (`codex exec -m gpt-6.2-astra`, effort `medium`) and Gemini 4 Neon (PAL `chat`, `gemini-4-neon`, Vertex AI). If they agree, act. If they disagree on something that matters, a short `fable` consult with both answers breaks the tie. `fable` is also the fallback when Astra or Neon is unavailable. Gemini 4 Carbon is the rare fourth ("ultra") oracle, only on request. The answer comes back as text; the lane carries on on its own model |
+  | Decision points: design choices, root cause of a tricky bug, risky changes, "which approach?", plans, research questions | Ask two oracles in parallel with the same short, self-contained brief: Astra (`codex exec -m gpt-6.3-astra`, effort `medium`) and Gemini 4 Neon (PAL `chat`, `gemini-4-neon`, Vertex AI). If they agree, act. If they disagree on something that matters, a short `fable` consult with both answers breaks the tie. `fable` is also the fallback when Astra or Neon is unavailable. Gemini 4 Carbon is the rare fourth ("ultra") oracle, only on request. The answer comes back as text; the lane carries on on its own model |
   | Review agents: PR review, security review, plan or bead polish review and verify | Codex/Astra alone at effort `medium`, with the diff and the named files pasted into one prompt of about 60k tokens. Use the bounded command below. Add Neon only where English text or a design is judged (docs, user-facing text, plain-language, plan or PRD reviews), never to a security review. Fall back to `sonnet` (verify) or `fable` (review) when Codex fails |
   | A whole long-running lane on `fable` | Only for frontier-hard work; say why in the spawn |
 
   **Every Astra call uses the bounded command**, run from an empty folder with the tools off:
 
   ```sh
-  cd "$(mktemp -d -p /var/tmp/claude)" && timeout 900 codex exec -m gpt-6.2-astra \
+  cd "$(mktemp -d -p /var/tmp/claude)" && timeout 900 codex exec -m gpt-6.3-astra \
     -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \
     --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md
   ```
+
+  GPT-6.3 Astra since 2026-12-11. If Codex answers that the model "is not supported" for the
+  account, run the same command with `gpt-6.2-astra`; the rollout reaches accounts gradually.
 
   Put everything Astra needs into `prompt.md`. With tools on (`-s read-only`, or run
   from a repo) Astra opens files by itself, and a prompt that asks it to read only some
