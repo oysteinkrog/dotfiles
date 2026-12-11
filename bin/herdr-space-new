@@ -59,6 +59,17 @@ else
 fi
 gname=$(jq -r --arg g "$gid" '[.list[]? | select(.id == $g) | .name][0] // "none"' <<<"$folders_json")
 
+# Claude asks "trust this folder?" the first time it starts in a folder, and the new space
+# then waits for Oystein unseen (2026-12-11, ~/projects/pal-mcp-server). Agents must never
+# accept that prompt for him, so only warn: the caller tells him at once with AskUserQuestion,
+# or starts the space in a folder he has already trusted. Read only.
+if [ -n "$cwd" ] && grep -q '"claude' <<<"$argv"; then
+  real=$(realpath -m "$cwd")
+  if [ "$(jq -r --arg p "$real" '.projects[$p].hasTrustDialogAccepted // false' ~/.claude.json 2>/dev/null)" != true ]; then
+    echo "herdr-space-new: WARNING: Claude has not been trusted in $real yet, so the new session will stop at the trust prompt until Oystein accepts it. Tell him now with AskUserQuestion, or use a --cwd he has already trusted." >&2
+  fi
+fi
+
 before=$(herdr-app ls | jq -r '.spaces[].id' | sort)
 args=(--name "$name" --focus "$focus")
 [ -n "$cwd" ] && args+=(--folder "$cwd")
