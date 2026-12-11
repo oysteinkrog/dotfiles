@@ -291,8 +291,19 @@ F=$HOME/.config/herdr-app/mods/space-freeze/freeze.sh
 # changes folder), and on castor the agents user cannot enter the agent user's folders.
 new_terminal() {
   local d=$WORK; [ -d "$d" ] && [ -x "$d" ] || d=$HOME
-  T=$(hc run --json --bg --keep --no-parent --name "$NAME" --cwd "$d" --label "herdr.space=$SPACE" 2>/dev/null | jq -r '.address // empty')
-  [ -n "$T" ] || result "no terminal in space $SPACE, and hc run could not start one" 1
+  # Up to 3 tries: at :00 several agents start at once on a loaded host, and one hc run
+  # failed there on 2026-12-11 15:01 with its error thrown away. Keep the error for the log.
+  local try err out
+  for try in 1 2 3; do
+    err=$(mktemp)
+    out=$(hc run --json --bg --keep --no-parent --name "$NAME" --cwd "$d" --label "herdr.space=$SPACE" 2>"$err")
+    T=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
+    [ -n "$T" ] && { rm -f "$err"; break; }
+    log "hc run try $try failed: $(head -c 300 "$err" | tr '\n' ' ')${out:+ out: $(printf '%s' "$out" | head -c 200 | tr '\n' ' ')}"
+    rm -f "$err"
+    [ $try -lt 3 ] && sleep $((try * 10))
+  done
+  [ -n "$T" ] || result "no terminal in space $SPACE, and hc run could not start one after 3 tries (errors above)" 1
   log "started terminal $T in space $SPACE"
   sleep 2  # the shell's first prompt, before hc send types into it
 }
