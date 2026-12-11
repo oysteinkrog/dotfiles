@@ -20,7 +20,7 @@ argument-hint: "<target: design|plan|beads|architecture> [--rounds N]"
 
 # Oracle Review Skill
 
-> **Oracle and review policy (2026-10-28):** GPT-6.2 Astra runs every oracle session
+> **Oracle and review policy (2026-10-28):** GPT-6.3 Astra runs every oracle session
 > and every review lane. Each is one bounded Astra run at effort `medium`: one prompt
 > of about 60k tokens with the diff and needed excerpts pasted in, run from an empty
 > directory with the shell tools off (see `/consult-oracles`, Bounded Astra run). At
@@ -60,7 +60,7 @@ then (2) iterative hardening loop until findings converge to near-zero.
 ### Setup
 
 Run 2 concurrent oracle sessions:
-- **Default tier:** two bounded Astra runs (`codex exec -m gpt-6.2-astra`, effort `medium`, `-o <scratchpad>/oracle-{for,against}.md`), one FOR stance, one AGAINST stance, made in a single message. See `/swarm-oracle` Step 2 for the exact command and prompts
+- **Default tier:** two bounded Astra runs (`codex exec -m gpt-6.3-astra`, effort `medium`, `-o <scratchpad>/oracle-{for,against}.md`), one FOR stance, one AGAINST stance, made in a single message. See `/swarm-oracle` Step 2 for the exact command and prompts
 - **Neon (design and plan targets):** one neutral `mcp__pal__chat` call with `model: "gemini-4-neon"` in the same message, with the same prompt and excerpts. Skip it for beads and security targets. See `/swarm-oracle` Step 2
 - **Fable tiebreaker:** one fresh Fable subagent (`Agent`, `model: "fable"`) with all the oracle answers, when Astra and Neon disagree on something that matters
 - **Codex fallback:** two fresh Fable subagents, one FOR, one AGAINST, spawned in a single message, as the whole debate when Codex fails. Opus subagents only when Fable also fails

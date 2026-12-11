@@ -1,6 +1,6 @@
 ---
 name: consult-oracles
-description: Consult oracles for expert second opinions. Decision consults (design choices, tricky root causes, "which approach?", plans, research questions) ask two oracles in parallel by default, GPT-6.2 Astra (Codex CLI, effort medium, one bounded prompt) and Gemini 4 Neon (PAL on Vertex AI, capped at $250 a month), and Fable breaks ties when they disagree. Reviews (PR, security, bead or plan verify) stay Astra alone. Fable is the fallback when Astra or Neon is unavailable, then Opus. Gemini 4 Carbon is the rare fourth (ultra) oracle, only on request. Use for complex decisions, architecture choices, debugging hard problems, or when user says "consult oracles", "ask the experts", or wants a second opinion.
+description: Consult oracles for expert second opinions. Decision consults (design choices, tricky root causes, "which approach?", plans, research questions) ask two oracles in parallel by default, GPT-6.3 Astra (Codex CLI, effort medium, one bounded prompt) and Gemini 4 Neon (PAL on Vertex AI, capped at $250 a month), and Fable breaks ties when they disagree. Reviews (PR, security, bead or plan verify) stay Astra alone. Fable is the fallback when Astra or Neon is unavailable, then Opus. Gemini 4 Carbon is the rare fourth (ultra) oracle, only on request. Use for complex decisions, architecture choices, debugging hard problems, or when user says "consult oracles", "ask the experts", or wants a second opinion.
 argument-hint: "[--effort low|medium|high|xhigh|max|ultra] <question>"
 context: fork
 ---
@@ -9,8 +9,8 @@ context: fork
 
 Get expert analysis by consulting AI models. There are two default shapes:
 
-- **Decision consults ask two oracles in parallel:** GPT-6.2 Astra
-  (`gpt-6.2-astra`, Codex CLI at effort `medium`) and Gemini 4 Neon
+- **Decision consults ask two oracles in parallel:** GPT-6.3 Astra
+  (`gpt-6.3-astra`, Codex CLI at effort `medium`) and Gemini 4 Neon
   (`gemini-4-neon`, PAL on Vertex AI). Both get the same short, self-contained
   brief. A decision consult is a design choice, the root cause of a tricky bug, a
   "which approach?" question, a plan, a research question, or anything where a new
@@ -67,7 +67,7 @@ for one high-stakes question, and say why.
 
 | Oracle | How to reach | When to Use |
 |--------|--------------|-------------|
-| **GPT-6.2 Astra** (`gpt-6.2-astra`) | Codex CLI, always the bounded command under "Bounded Astra run" (empty folder, `--disable shell_tool --disable unified_exec --disable code_mode_host`, prompt on stdin). A PreToolUse hook (`astra-guard.py`) blocks Astra with the shell tool on | **Default for every consult and every review.** In a decision consult it runs beside Neon; in a review it runs alone. Effort `medium`, one bounded prompt (see Bounded Astra run). Not reachable via PAL. Pass the explicit tier ID; do not rely on the bare `gpt-6` alias |
+| **GPT-6.3 Astra** (`gpt-6.3-astra`) | Codex CLI, always the bounded command under "Bounded Astra run" (empty folder, `--disable shell_tool --disable unified_exec --disable code_mode_host`, prompt on stdin). A PreToolUse hook (`astra-guard.py`) blocks Astra with the shell tool on | **Default for every consult and every review.** In a decision consult it runs beside Neon; in a review it runs alone. Effort `medium`, one bounded prompt (see Bounded Astra run). Not reachable via PAL. Pass the explicit tier ID; do not rely on the bare `gpt-6` alias |
 | **Fable 5.2** (`claude-fable-5-2`) | Fresh subagent via `Agent` tool with `model: "fable"` (the alias resolves to 5.2; checked 2026-11-09) | Tiebreaker when Astra and Neon disagree on something that matters. Fallback when Astra or Neon is unavailable |
 | Opus (fallback) | Fresh subagent via `Agent` tool with `model: "opus"` | Only when Fable also fails. Substitute oracle, flagged in the synthesis |
 | `gpt-5.5-pro` | `mcp__pal__chat` | When PAL's structured flow (consensus, continuations) is wanted and a GPT view is needed |
@@ -114,7 +114,7 @@ for one high-stakes question, and say why.
 
 ## How to Consult
 
-### Primary Consultation (GPT-6.2 Astra): the bounded run
+### Primary Consultation (GPT-6.3 Astra): the bounded run
 
 Build one prompt file of about 60k tokens at most: the brief (see Question
 Formulation), the diff, and the file excerpts Astra needs, pasted in with their paths
@@ -123,7 +123,7 @@ Astra answers from the prompt and cannot browse the tree:
 
 ```bash
 mkdir -p /var/tmp/claude/<task>/astra-empty && cd /var/tmp/claude/<task>/astra-empty
-codex exec -m gpt-6.2-astra -c model_reasoning_effort=<effort> \
+codex exec -m gpt-6.3-astra -c model_reasoning_effort=<effort> \
   --disable shell_tool --disable unified_exec --disable code_mode_host \
   --skip-git-repo-check \
   -o <scratchpad>/oracle-astra.md - < <scratchpad>/astra-prompt.md 2>/dev/null
@@ -153,7 +153,7 @@ rerun; do not turn file reading back on. Follow the `/codex` skill for prompting
 discipline and exec liveness pitfalls.
 
 Effort guide (`gpt-6.2-astra` accepted `low`, `medium`, `xhigh` and `max` on 2026-11-18 and
-rejected `none` and `minimal`):
+rejected `none` and `minimal`; OpenAI lists `low` to `max` for `gpt-6.3-astra`):
 
 - `low`: a cheap sanity read only.
 - `medium`: the default for every Astra run.
@@ -193,7 +193,7 @@ Run them in parallel: a single message with two tool calls and the same brief.
 ```
 Bash with:                             mcp__pal__chat with:
 cd /var/tmp/claude/<task>/astra-empty  - prompt: "<same brief, same excerpts>"
-codex exec -m gpt-6.2-astra \            - model: "gemini-4-neon"
+codex exec -m gpt-6.3-astra \            - model: "gemini-4-neon"
   -c model_reasoning_effort=medium \   - working_directory_absolute_path:
   --disable shell_tool \                   "<repository root>"
   --disable unified_exec \             - thinking_mode: "max"
@@ -305,7 +305,7 @@ When they disagree on something that matters, do NOT silently pick one:
 ```
 ## Oracle Consultation Results
 
-### GPT-6.2 Astra Analysis (name the effort, e.g. at medium)
+### GPT-6.3 Astra Analysis (name the effort, e.g. at medium)
 <summary of Astra response>
 
 ### Gemini 4 Neon Analysis

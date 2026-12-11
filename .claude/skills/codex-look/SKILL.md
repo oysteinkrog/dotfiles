@@ -72,8 +72,8 @@ cat /tmp/codex-look-out.txt
 ### Pin a specific model
 
 Add `-m <model>` if the user asked for a specific Codex model. Use full model
-IDs from `codex debug models`, never a bare version alias. On 2026-11-18 the
-current ones are `gpt-6.2-astra`, `gpt-6.2-sol` and `gpt-6.1-terra` (Terra is
+IDs from `codex debug models`, never a bare version alias. On 2026-12-11 the
+current ones are `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6.1-terra` (Terra is
 the one OpenAI tunes for visual understanding):
 
 ```bash

@@ -47,16 +47,17 @@ raising `--effort`.
   back"), "think harder" in place of a contract, mixing jobs in one run, and
   demanding certainty the evidence can't support.
 
-## Models (GPT-6.2 era, verified 2026-11-18)
+## Models (verified 2026-11-18, Astra 6.3 added 2026-12-11)
 
 The default model lives in `~/.codex/config.toml` (currently `gpt-6.2-astra`,
 `model_reasoning_effort = "medium"`). Run `codex debug models` to see the live
-catalog. Codex is the only local route to GPT-6.x; PAL MCP still tops out at
-`gpt-5.5-pro`.
+catalog. PAL MCP also serves `gpt-6.3-astra` and `gpt-6.2-astra` since 2026-12-11 (commit
+af34935), but oracle calls go through Codex.
 
 | Model | `-m` value | Use for |
 |-------|-----------|---------|
-| GPT-6.2 Astra | `gpt-6.2-astra` | Most capable. Oracle questions, reviews, complex code changes, research. Always through the bounded command in `/consult-oracles`. |
+| GPT-6.3 Astra | `gpt-6.3-astra` | Most capable, since 2026-12-11. Oracle questions, reviews, complex code changes, research. Always through the bounded command in `/consult-oracles`. |
+| GPT-6.2 Astra | `gpt-6.2-astra` | The previous Astra. Fallback when Codex refuses 6.3 on an account the rollout has not reached. |
 | GPT-6.2 Sol | `gpt-6.2-sol` | Fast everyday coding model. Default when the task does not need Astra. |
 | GPT-6.1 Terra | `gpt-6.1-terra` | Efficient; strongest at visual understanding and computer use. Good fit for image reads. |
 | GPT-6 Luna | `gpt-6-luna` | Fast and cheap: extraction, classification, mechanical edits. |
