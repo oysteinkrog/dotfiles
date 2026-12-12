@@ -285,6 +285,13 @@ done
 F=$HOME/.config/herdr-app/mods/space-freeze/freeze.sh
 [ -f "$F" ] && bash "$F" list | jq -e --arg s "$SPACE" 'any(.[]; .space == $s)' >/dev/null &&
   result "space $SPACE is frozen; a scheduled agent's space must not be (thaw it or clear the freeze)" 1
+# A live local terminal with this agent's name and space label, if one exists.
+named_live_terminal() {
+  local t
+  for t in $(hc ls --json 2>/dev/null | jq -r --arg n "$NAME" '.. | objects | select(has("address") and .name? == $n) | .address | select(contains("/") | not)' 2>/dev/null); do
+    hc get "$t" --json 2>/dev/null | jq -e --arg s "$SPACE" '.state == "live" and .labels["herdr.space"] == $s' >/dev/null 2>&1 && { echo "$t"; return; }
+  done
+}
 # Between runs a scheduled space has no terminal: the herdr window shows a Scheduled tab there
 # and closes the agent's idle shell once a run has ended (helm and space-folders). So start a
 # shell in the space; herdr-app gives it a tab of its own. The cwd does not matter (launch.sh
@@ -301,6 +308,11 @@ new_terminal() {
     [ -n "$T" ] && { rm -f "$err"; break; }
     log "hc run try $try failed: $(head -c 300 "$err" | tr '\n' ' ')${out:+ out: $(printf '%s' "$out" | head -c 200 | tr '\n' ' ')}"
     rm -f "$err"
+    # A timed-out try may still have made the terminal ("registry persistence timed out",
+    # 2026-12-12 09:01 on castor); the next try then fails with name_taken. Take that terminal.
+    sleep 3
+    T=$(named_live_terminal)
+    [ -n "$T" ] && { log "hc run made $T after all; using it"; break; }
     [ $try -lt 3 ] && sleep $((try * 10))
   done
   [ -n "$T" ] || result "no terminal in space $SPACE, and hc run could not start one after 3 tries (errors above)" 1
