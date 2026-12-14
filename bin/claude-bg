@@ -1,0 +1,741 @@
+#!/usr/bin/env python3
+"""claude-bg: list the background work of a Claude Code process, as waiters or real work.
+
+Oystein, 2026-12-14: finished sessions kept blocking the kill of their space because of
+background shells and subagents that only waited (wait loops on a jobd .exit file, finished
+`git log -S` searches). This sorts them, so a waiter no longer holds a done space.
+
+  claude-bg [--pid CLAUDE_PID] [--session SID] [--self] [--json]
+  claude-bg stop PID:START ...      stop each process tree whose start time still matches
+
+--self finds the Claude process above the caller (the parent chain) and leaves out the
+caller's own shell. --session alone finds the Claude process in ~/.claude/sessions.
+
+Waiters (nothing is lost when they stop; a jobd job runs on under jobd):
+  - a tool shell whose script only waits or reads: sleep, until/while loops on a file,
+    `job status|wait|show|log|queue`, tail, cat, grep, rg, find, git log/show/grep/diff,
+    gh pr view|checks, gh run view|watch, and the like
+  - the job-wake hook (it waits for a jobd job to end)
+  - a shell with no child process whose script could not be read
+  - a subagent that ended its turn, or whose last tool calls only wait or read
+Real work: anything else, such as builds, tests, python, ssh, an unknown command, a hook other
+than job-wake, a subagent that edits or runs other commands, a running workflow. When in
+doubt, real work.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import shlex
+import signal
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+SESSIONS = HOME + "/.claude/sessions"
+PROJECTS = HOME + "/.claude/projects"
+SHELLS = {"bash", "zsh", "sh", "fish", "dash"}
+RECENT = 600  # a subagent or workflow counts only while its files changed in the last 10 minutes
+
+# Commands that only wait or read. A command not listed here is real work.
+READ_ONLY = {
+    "sleep",
+    "tail",
+    "cat",
+    "head",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ugrep",
+    "ug",
+    "ls",
+    "stat",
+    "wc",
+    "cut",
+    "sort",
+    "uniq",
+    "tr",
+    "jq",
+    "date",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+    "pgrep",
+    "ps",
+    "inotifywait",
+    "test",
+    "[",
+    "[[",
+    "true",
+    "false",
+    ":",
+    "echo",
+    "printf",
+    "break",
+    "continue",
+    "exit",
+    "return",
+    "read",
+    "local",
+    "export",
+    "cd",
+    "wait",
+    "set",
+    "unset",
+    "shift",
+    "column",
+    "less",
+    "file",
+    "du",
+    "df",
+    "free",
+    "uptime",
+    "nproc",
+    "id",
+    "whoami",
+    "hostname",
+    "env",
+    "printenv",
+    "command",
+    "type",
+    "which",
+    "seq",
+    "md5sum",
+    "sha256sum",
+    "diff",
+    "cmp",
+    "comm",
+    "nl",
+    "fold",
+    "rev",
+    "tac",
+    "zcat",
+    "xxd",
+    "od",
+}
+SED_AWK = {"sed", "awk", "gawk", "mawk"}  # read-only unless they write in place
+FIND = {"find", "fd"}  # read-only unless they delete or run commands
+GIT_READ = {
+    "log",
+    "show",
+    "grep",
+    "diff",
+    "status",
+    "rev-parse",
+    "rev-list",
+    "ls-files",
+    "ls-tree",
+    "cat-file",
+    "blame",
+    "describe",
+    "shortlog",
+    "reflog",
+    "for-each-ref",
+    "show-ref",
+    "merge-base",
+    "name-rev",
+    "branch",
+    "tag",
+    "remote",
+    "config",
+}
+GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree"}
+JOB_READ = {
+    "status",
+    "wait",
+    "show",
+    "log",
+    "logs",
+    "queue",
+    "ls",
+    "list",
+    "tail",
+    "ping",
+    "info",
+}
+GH_READ = {
+    ("pr", "view"),
+    ("pr", "checks"),
+    ("pr", "list"),
+    ("pr", "status"),
+    ("pr", "diff"),
+    ("run", "view"),
+    ("run", "watch"),
+    ("run", "list"),
+    ("issue", "view"),
+    ("issue", "list"),
+}
+KEYWORDS = {
+    "until",
+    "while",
+    "do",
+    "done",
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "!",
+    "{",
+    "}",
+    "time",
+    "function",
+}
+WRAPPERS = {"timeout", "nice", "ionice", "stdbuf", "nohup"}
+INTERPRETERS = {"python3", "python", "bash", "sh", "zsh", "node", "perl"}
+
+
+# ------------------------------------------------------------------ commands and scripts
+
+
+def command_ok(words):
+    """(ok, why) for one simple command given as its words."""
+    words = [w for w in words if w != "$"]
+    if not words:
+        return True, ""
+    w0 = os.path.basename(words[0])
+    if "$" in words[0] or "`" in words[0]:
+        return False, f"command from a variable ({words[0]})"
+    if w0 in WRAPPERS:
+        rest = words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = (
+                rest[2:]
+                if rest[0] in ("-s", "-k", "-n", "-c", "--signal", "--kill-after")
+                else rest[1:]
+            )
+        if w0 == "timeout" and rest:
+            rest = rest[1:]  # the duration
+        return command_ok(rest)
+    if w0 in READ_ONLY:
+        return True, ""
+    if w0 in SHELLS:
+        for k, a in enumerate(words[1:-1], 1):
+            if a in ("-c", "-lc", "-ic") or re.match(r"^-[a-z]*c$", a):
+                return script_ok(words[k + 1])
+        return False, f"runs {w0}" + (f" {words[1]}" if len(words) > 1 else "")
+    if w0 in SED_AWK:
+        if any(
+            a == "-i" or a.startswith("-i") or a.startswith("--in-place")
+            for a in words[1:]
+        ) or (w0 != "sed" and any("system(" in a or "print >" in a for a in words[1:])):
+            return False, f"{w0} writes"
+        return True, ""
+    if w0 in FIND:
+        if any(
+            a
+            in (
+                "-delete",
+                "-exec",
+                "-execdir",
+                "-ok",
+                "-okdir",
+                "-x",
+                "-X",
+                "--exec",
+                "--exec-batch",
+            )
+            for a in words[1:]
+        ):
+            return False, f"{w0} deletes or runs commands"
+        return True, ""
+    if w0 == "git":
+        rest = words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in GIT_OPTS_WITH_ARG else rest[1:]
+        if rest and rest[0] in GIT_READ:
+            if (
+                rest[0] in ("branch", "tag", "remote", "config")
+                and len(rest) > 1
+                and not rest[1].startswith("-")
+            ):
+                return False, f"git {rest[0]} with arguments"
+            if rest[0] in ("branch", "tag") and any(
+                a in ("-d", "-D", "-m", "-M", "-f", "--delete") for a in rest[1:]
+            ):
+                return False, f"git {rest[0]} changes refs"
+            return True, ""
+        return False, f"git {rest[0] if rest else ''}".strip()
+    if w0 == "job":
+        rest = [a for a in words[1:] if not a.startswith("-")]
+        if rest and rest[0] in JOB_READ:
+            return True, ""
+        return False, f"job {rest[0] if rest else ''}".strip()
+    if w0 == "gh":
+        rest = [a for a in words[1:] if not a.startswith("-")]
+        if tuple(rest[:2]) in GH_READ:
+            return True, ""
+        return False, "gh " + " ".join(rest[:2])
+    if w0 == "watch":
+        rest = words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in ("-n", "--interval") else rest[1:]
+        if len(rest) == 1:
+            return script_ok(rest[0])
+        return command_ok(rest)
+    return False, f"runs {w0}"
+
+
+def substitutions(tok):
+    """The command texts inside $( ... ) and backticks in one token."""
+    out, i = [], 0
+    while True:
+        i = tok.find("$(", i)
+        if i < 0:
+            break
+        depth, j = 1, i + 2
+        while j < len(tok) and depth:
+            depth += {"(": 1, ")": -1}.get(tok[j], 0)
+            j += 1
+        out.append(tok[i + 2 : j - 1])
+        i = j
+    out += re.findall(r"`([^`]*)`", tok)
+    return out
+
+
+def script_ok(text, depth=0):
+    """(ok, why) for a shell script: ok when every command in it only waits or reads."""
+    if depth > 5:
+        return False, "nested too deep"
+    if "<<" in text:
+        return False, "here-document"
+    if re.search(r"\bcase\b", text):
+        return False, "case statement"
+    try:
+        lx = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lx.whitespace_split = False
+        toks = list(lx)
+    except ValueError as e:
+        return False, f"could not read the script ({e})"
+    # stack: for each open paren, the command words outside it, to go on with after `)` of a
+    # $( ... ) (the substitution is a word of that command), or None for a ( subshell ).
+    cmd, at_start, skip_next, in_for, stack, pending = [], True, False, False, [], None
+
+    def flush():
+        nonlocal cmd
+        ok, why = command_ok(cmd)
+        cmd = []
+        return ok, why
+
+    for i, t in enumerate(toks):
+        if skip_next:
+            skip_next = False
+            continue
+        if t and all(c in "();<>|&" for c in t):
+            if ("<" in t or ">" in t) and "(" not in t:
+                skip_next = True  # a redirection: the next word is a file
+                continue
+            for c in t:
+                if c in "<>":
+                    continue
+                if c == "(" and pending is not None:
+                    stack.append(
+                        pending
+                    )  # $( ... ): the command it is a word of goes on after
+                    pending = None
+                else:
+                    ok, why = flush()
+                    if not ok:
+                        return ok, why
+                    if c == "(":
+                        stack.append(None)
+                    elif c == ")" and stack and stack[-1] is not None:
+                        cmd, at_start = stack.pop()
+                        continue
+                    elif c == ")" and stack:
+                        stack.pop()
+                at_start, in_for = True, False
+            continue
+        if t == "$" and i + 1 < len(toks) and toks[i + 1].startswith("("):
+            pending = (cmd, at_start)
+            cmd = []
+            continue
+        for sub in substitutions(t):
+            ok, why = script_ok(sub, depth + 1)
+            if not ok:
+                return ok, why
+        if in_for:
+            continue
+        if at_start:
+            if t in ("for", "select"):
+                in_for = True
+                continue
+            if t in KEYWORDS or t == "$" or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+                continue
+            at_start = False
+            cmd = [t]
+        else:
+            cmd.append(t)
+    return flush()
+
+
+def tool_script(argv):
+    """The command a Claude Code tool shell runs: the text after its last `eval`."""
+    full = argv[-1] if argv else ""
+    i = full.rfind("&& eval ")
+    if i < 0:
+        return None
+    try:
+        words = shlex.split(full[i + 3 :])
+    except ValueError:
+        return None
+    return words[1] if len(words) > 1 and words[0] == "eval" else None
+
+
+# ------------------------------------------------------------------ processes
+
+
+def read_procs():
+    procs = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            st = open(f"/proc/{d}/stat").read()
+            rest = st[st.rindex(")") + 2 :].split()
+            if rest[0] in ("Z", "X"):
+                continue
+            argv = [
+                a.decode(errors="replace")
+                for a in open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+                if a
+            ]
+            comm = open(f"/proc/{d}/comm").read().strip()
+        except (OSError, ValueError, IndexError):
+            continue
+        procs[int(d)] = {
+            "ppid": int(rest[1]),
+            "start": rest[19],
+            "argv": argv,
+            "comm": comm,
+        }
+    return procs
+
+
+def children(procs):
+    kids = {}
+    for p, x in procs.items():
+        kids.setdefault(x["ppid"], []).append(p)
+    return kids
+
+
+def tree(kids, root):
+    out, todo = [], list(kids.get(root, []))
+    while todo:
+        x = todo.pop()
+        out.append(x)
+        todo += kids.get(x, [])
+    return out
+
+
+def proc_ok(x, shell_argv):
+    """(ok, why) for one live process under a background shell."""
+    argv = x["argv"]
+    if not argv:
+        return True, ""
+    if argv == shell_argv:
+        return True, ""  # a subshell of the script
+    b = os.path.basename(argv[0])
+    if b in SHELLS:
+        if "-c" in argv[1:-1] or any(
+            re.match(r"^-[a-z]*c[a-z]*$", a) for a in argv[1:-1]
+        ):
+            return script_ok(argv[-1])
+        return (True, "") if len(argv) == 1 else (False, "runs a shell script")
+    if b in INTERPRETERS and len(argv) > 1 and not argv[1].startswith("-"):
+        # A script run by an interpreter: judged by the script's name (job is a Python script).
+        return command_ok([argv[1]] + argv[2:])
+    return command_ok(argv)
+
+
+def cmdline(x, n=200):
+    s = " ".join(x["argv"])
+    return s if len(s) <= n else s[: n - 3] + "..."
+
+
+def classify_child(procs, kids, pid, exclude):
+    x = procs[pid]
+    joined = " ".join(x["argv"])
+    desc = [d for d in tree(kids, pid) if d not in exclude]
+    item = {"pid": pid, "start": x["start"], "comm": x["comm"]}
+    if "shell-snapshots/snapshot-" in joined:
+        script = tool_script(x["argv"])
+        item.update(kind="shell", cmd=(script or cmdline(x))[:300])
+        if script is None:
+            ok, why = (
+                (True, "idle shell with no child process")
+                if not desc
+                else (False, "could not read the script")
+            )
+        else:
+            ok, why = script_ok(script)
+            why = why or "only waits or reads"
+    elif "/.claude/hooks/" in joined:
+        item.update(kind="hook", cmd=cmdline(x))
+        if "/.claude/hooks/job-wake." in joined:
+            item["why"] = "job-wake hook, waits for a jobd job"
+            return True, item  # its python3 child is part of the hook
+        ok, why = False, "a hook still runs"
+    elif x["comm"] in SHELLS | {"timeout", "sleep", "tail", "inotifywait", "watch"}:
+        item.update(kind="shell", cmd=cmdline(x))
+        ok, why = proc_ok(x, None)
+        why = why or "only waits or reads"
+    else:
+        return None  # an MCP server or the like: not background work
+    if ok:
+        for d in desc:
+            dok, dwhy = proc_ok(procs[d], x["argv"])
+            if not dok:
+                ok, why = False, f"{dwhy} (pid {d}: {cmdline(procs[d], 120)})"
+                break
+    item["why"] = why
+    return ok, item
+
+
+# ------------------------------------------------------------------ subagents and workflows
+
+
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def transcript_of(sid):
+    hits = glob.glob(f"{PROJECTS}/*/{sid}.jsonl")
+    return hits[0] if hits else None
+
+
+def last_assistant_tools(path):
+    """The tool calls of the last assistant message in a transcript: [(name, input)], or None
+    when the file could not be read."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - (512 << 10)))
+            data = f.read()
+    except OSError:
+        return None
+    entries = []
+    for ln in data.split(b"\n"):
+        try:
+            entries.append(json.loads(ln))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            pass
+    last = [e for e in entries if e.get("type") == "assistant"]
+    if not last:
+        return []
+    mid = (last[-1].get("message") or {}).get("id")
+    tools = []
+    for e in last:
+        m = e.get("message") or {}
+        if mid and m.get("id") != mid:
+            continue
+        for b in m.get("content") or []:
+            if isinstance(b, dict) and b.get("type") == "tool_use":
+                tools.append((b.get("name"), b.get("input") or {}))
+    return tools
+
+
+def subagent_items(sid):
+    tr = transcript_of(sid) if sid else None
+    if not tr:
+        return []
+    out = []
+    d = tr[: -len(".jsonl")]
+    for meta in glob.glob(d + "/subagents/*.meta.json"):
+        m = load_json(meta)
+        if not isinstance(m, dict):
+            continue
+        if m.get("finished"):
+            continue
+        jl = meta[: -len(".meta.json")] + ".jsonl"
+        try:
+            if time.time() - os.path.getmtime(jl) > RECENT:
+                continue
+        except OSError:
+            continue
+        item = {
+            "kind": "subagent",
+            "pid": None,
+            "cmd": m.get("description") or os.path.basename(jl),
+            "agent": os.path.basename(jl)[: -len(".jsonl")],
+        }
+        tools = last_assistant_tools(jl)
+        if tools is None:
+            ok, why = False, "could not read its transcript"
+        elif not tools:
+            ok, why = True, "ended its turn, only its background shells remain"
+        else:
+            ok, why = True, "its last tool calls only wait or read"
+            for name, inp in tools:
+                if name in ("Bash", "Monitor"):
+                    c = inp.get("command") or ""
+                    tok, twhy = script_ok(c)
+                    if not tok:
+                        ok, why = False, f"{name}: {twhy}"
+                        break
+                elif name not in (
+                    "TaskOutput",
+                    "BashOutput",
+                    "TaskStop",
+                    "KillShell",
+                    "Read",
+                    "Glob",
+                    "Grep",
+                    "ToolSearch",
+                ):
+                    ok, why = False, f"last tool call {name}"
+                    break
+        item["why"] = why
+        out.append((ok, item))
+    wf = glob.glob(d + "/workflows/wf_*.json")
+    recent = any(
+        time.time() - os.path.getmtime(f) < RECENT
+        for f in glob.glob(d + "/workflows/*")
+    )
+    for f in wf:
+        st = (load_json(f) or {}).get("status", "running")
+        if (
+            st
+            not in (
+                "completed",
+                "failed",
+                "cancelled",
+                "canceled",
+                "killed",
+                "stopped",
+                "error",
+            )
+            and recent
+        ):
+            out.append(
+                (
+                    False,
+                    {
+                        "kind": "workflow",
+                        "pid": None,
+                        "cmd": os.path.basename(f),
+                        "why": "a workflow still runs",
+                    },
+                )
+            )
+    return out
+
+
+# ------------------------------------------------------------------ entry points
+
+
+def claude_pid_of(sid):
+    for f in glob.glob(SESSIONS + "/*.json"):
+        j = load_json(f) or {}
+        p = os.path.basename(f)[:-5]
+        if j.get("sessionId") == sid and p.isdigit() and os.path.exists(f"/proc/{p}"):
+            return int(p)
+    return None
+
+
+def self_claude(procs):
+    """(claude pid, session id, own ancestor pids) from the caller's parent chain."""
+    chain, p = [], os.getpid()
+    while p in procs or p == os.getpid():
+        chain.append(p)
+        f = f"{SESSIONS}/{p}.json"
+        if os.path.exists(f):
+            return p, (load_json(f) or {}).get("sessionId"), set(chain)
+        x = procs.get(p)
+        if not x or x["ppid"] <= 1:
+            break
+        p = x["ppid"]
+    return None, None, set(chain)
+
+
+def report(cpid=None, sid=None, self_=False):
+    procs = read_procs()
+    exclude = set()
+    if self_:
+        cpid, s2, exclude = self_claude(procs)
+        sid = sid or s2 or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    elif cpid is None and sid:
+        cpid = claude_pid_of(sid)
+    if cpid and not sid:
+        sid = (load_json(f"{SESSIONS}/{cpid}.json") or {}).get("sessionId")
+    kids = children(procs)
+    res = {"claude_pid": cpid, "session": sid, "waiters": [], "real": []}
+    if cpid and cpid in procs:
+        for k in kids.get(cpid, []):
+            if k in exclude:
+                continue
+            r = classify_child(procs, kids, k, exclude)
+            if r:
+                res["waiters" if r[0] else "real"].append(r[1])
+    for ok, item in subagent_items(sid):
+        res["waiters" if ok else "real"].append(item)
+    return res
+
+
+def stop(specs):
+    """Stop each PID:START process tree (TERM, then KILL after 3 s). A process whose start time
+    differs is a new process with a reused PID and is left alone."""
+    procs = read_procs()
+    kids = children(procs)
+    targets = []
+    for s in specs:
+        pid, _, start = s.partition(":")
+        if (
+            not pid.isdigit()
+            or int(pid) not in procs
+            or procs[int(pid)]["start"] != start
+        ):
+            continue
+        targets += [int(pid)] + tree(kids, int(pid))
+    starts = {p: procs[p]["start"] for p in targets}
+    for p in reversed(targets):
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(3)
+    left = []
+    for p in targets:
+        try:
+            if open(f"/proc/{p}/stat").read().split(") ")[1].split()[19] == starts[p]:
+                os.kill(p, signal.SIGKILL)
+                left.append(p)
+        except (OSError, IndexError):
+            pass
+    print(json.dumps({"stopped": len(targets), "killed_after_term": left}))
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "stop":
+        return stop(sys.argv[2:])
+    ap = argparse.ArgumentParser(prog="claude-bg", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--pid", type=int)
+    ap.add_argument("--session")
+    ap.add_argument("--self", action="store_true", dest="self_")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    if not (a.pid or a.session or a.self_):
+        ap.error("give --pid, --session or --self")
+    r = report(a.pid, a.session, a.self_)
+    if a.json:
+        print(json.dumps(r))
+        return
+    print(f"Claude pid {r['claude_pid']}, session {(r['session'] or '?')[:8]}")
+    for cls in ("waiters", "real"):
+        print(f"{cls} ({len(r[cls])}):")
+        for i in r[cls]:
+            print(
+                f"  {i['kind']} {i.get('pid') or i.get('agent', '')}: {i['cmd'][:150]}  [{i['why']}]"
+            )
+
+
+if __name__ == "__main__":
+    main()
