@@ -36,8 +36,16 @@ How a space is judged (each Claude session in it; all must agree):
   done     every Claude session ran session-done and nobody typed in it after that
   candidate  idle H+ hours, nothing held, no answer yet: ask the session (once per 3 days)
   big      a candidate whose context is over 200k tokens: not woken. A fresh Sonnet reads the
-           transcript tail (judge) and the daily note lists its verdict; Oystein says yes
-           with `session-reaper approve`, which writes the done records.
+           transcript tail (judge). Verdict done or abandoned, and the space idle 48+ hours:
+           tick writes the done records itself (by session-reaper-judge, at most 5 per tick,
+           live mode only), and the next tick kills it through the normal path with every hold
+           check above. Verdict not-done or unclear, or idle under 48 hours: the daily note
+           lists it and Oystein says yes with `session-reaper approve`.
+
+Killed by judge (Oystein, 2026-12-14): a kill is reversible, `space-revive SPACE` brings back
+the space, worktree and Claude session, and transcripts are never deleted. So a big session the
+judge calls done or abandoned no longer waits for Oystein. `scan` shows for each big space
+whether the judge rule would approve it, and why not.
 
 The ask: a frozen space gets space-wake (thaw, one prompt, freeze again), a live idle one
 gets hc send. The session answers by running session-done, which the next tick reads.
@@ -598,6 +606,51 @@ def approve(space_or_name, note=None):
     print(f"approved {r['name']} ({r['space']}): killed on the next live tick if nothing holds it")
 
 
+def judge_kill_check(r):
+    """Would the judge rule approve this big space? (ok, verdict or reason, judged records).
+    Oystein, 2026-12-14: done or abandoned, idle 48+ hours, and the judge read the transcript
+    as it is now. The space got verdict big, so no hold check stopped it in scan."""
+    if r.get("verdict") != "big":
+        return False, "not a big space", []
+    pend = [x for x in r.get("sessions", []) if not x.get("done")]
+    if not pend:
+        return False, "no session to judge", []
+    js = []
+    for x in pend:
+        j = read_json(f"{JUDGED}/{x['session']}.json")
+        if not j:
+            return False, f"{x['session'][:8]} not judged yet", []
+        if j.get("verdict") not in JUDGE_KILL_VERDICTS:
+            return False, f"judge says {j.get('verdict')}", []
+        tr = transcript_of(x["session"])
+        last = last_entry_ts(tr) if tr else None
+        if last and last > (parse_ts(j.get("transcript_last", "")) or 0) + 5:
+            return False, "transcript changed after the judge read it", []
+        js.append(j)
+    idle = r.get("idle_h")
+    if idle is None or idle < JUDGE_KILL_IDLE_HOURS:
+        return False, f"idle {idle} h, under {JUDGE_KILL_IDLE_HOURS} h", []
+    verdict = "abandoned" if any(j.get("verdict") == "abandoned" for j in js) else "done"
+    return True, verdict, js
+
+
+def judge_approve(r, verdict, js):
+    """The judge rule's yes: the same done records approve() writes, by session-reaper-judge."""
+    os.makedirs(DONE, exist_ok=True)
+    sessions = []
+    for j in js:
+        sid = j["session"]
+        rec = {"session": sid, "at": iso(), "by": "session-reaper-judge",
+               "note": j.get("summary") or f"judge says {j.get('verdict')}",
+               "handover": ", ".join(j.get("open_items") or []) or "none"}
+        with open(f"{DONE}/{sid}.json", "w") as f:
+            json.dump(rec, f, indent=1)
+        sessions.append(sid)
+    summary = " ".join(j.get("summary") or "" for j in js).strip()
+    log("judge-approved", space=r["space"], name=r["name"], verdict=verdict, idle_h=r.get("idle_h"),
+        summary=summary, sessions=sessions)
+
+
 # ------------------------------------------------------------------ actions
 
 def ask(r):
@@ -711,15 +764,25 @@ def write_digest(results, m):
     L += [f"- {r['name']} ({r['space']}): {'; '.join(r['why'])}{', frozen' if r['frozen'] else ''}" for r in by.get("candidate", [])]
     L += ["", f"## Asked, no answer yet ({len(by.get('asked', []))})"]
     L += [f"- {r['name']}: {'; '.join(r['why'])}" for r in by.get("asked", [])]
-    L += ["", f"## Too big to wake, Oystein decides ({len(by.get('big', []))})",
-          "A fresh Sonnet read the end of each transcript. To kill one it calls done, "
+    jk = [e for e in events if e["event"] == "judge-approved"]
+    L += ["", f"## Killed by judge (done or abandoned) ({len(jk)})",
+          f"Big sessions idle {JUDGE_KILL_IDLE_HOURS}+ hours that the judge called done or abandoned. "
+          "The tick after the approval kills each one, unless a hold check stops it.",
+          "Undo: space-revive SPACE"]
+    for e in jk:
+        L.append(f"- {e.get('name')} ({e.get('space')}): {e.get('verdict')}, idle {e.get('idle_h')} h. {e.get('summary') or ''}")
+    big = [r for r in by.get("big", []) if not r.get("judge_approved")]
+    L += ["", f"## Too big to wake, Oystein decides ({len(big)})",
+          "A fresh Sonnet read the end of each transcript. To kill one, "
           "run `session-reaper approve NAME` on this desktop."]
-    for r in by.get("big", []):
+    for r in big:
         js = [j for j in (r.get("judged") or []) if j]
         if js:
             j = js[0]
             items = "; ".join(j.get("open_items") or []) or "none"
-            L.append(f"- {r['name']}: judge says {j.get('verdict')}. {j.get('summary','')} Open: {items}."
+            wait = (f" Killed by judge once idle {JUDGE_KILL_IDLE_HOURS} h ({r.get('judge_kill_why')})."
+                    if j.get("verdict") in JUDGE_KILL_VERDICTS else "")
+            L.append(f"- {r['name']}: judge says {j.get('verdict')}.{wait} {j.get('summary','')} Open: {items}."
                      + (f" Oystein: {j['oystein']}" if j.get("oystein") else ""))
         else:
             L.append(f"- {r['name']}: not judged yet. {'; '.join(r['why'])}")
@@ -754,6 +817,25 @@ def tick(args):
                     judges += 1
                     judge_session(x["session"])
             r["judged"] = [read_json(f"{JUDGED}/{x['session']}.json") for x in r["sessions"] if not x.get("done")]
+    # Oystein, 2026-12-14: big sessions the judge calls done or abandoned, idle 48+ hours, get
+    # done records here. The next tick kills them through the normal path and its hold checks.
+    japproves = 0
+    for r in results:
+        if r["verdict"] != "big":
+            continue
+        ok, verdict, js = judge_kill_check(r)
+        if not ok:
+            r["judge_kill_why"] = verdict
+            continue
+        if japproves >= MAX_JUDGE_APPROVES:
+            r["judge_kill_why"] = f"limit of {MAX_JUDGE_APPROVES} per tick reached"
+            continue
+        if m == "live":
+            judge_approve(r, verdict, js)
+            r["judge_approved"] = True
+            japproves += 1
+        else:
+            log("would-judge-approve", space=r["space"], name=r["name"], verdict=verdict, idle_h=r.get("idle_h"))
     for r in results:
         if r["verdict"] == "done":
             if (m == "live" or done_now_on()) and kills < MAX_KILLS:
@@ -775,6 +857,7 @@ def tick(args):
             sh(["agent-inbox", REPORT_TO, msg, "--from", "session-reaper"], 30)
         print(msg)
     print(json.dumps({"mode": m, "spaces": len(results), "asks": asks, "kills": kills, "judged": judges,
+                      "judge_approved": japproves,
                       "verdicts": {v: sum(1 for r in results if r["verdict"] == v) for v in sorted({r["verdict"] for r in results})}}))
 
 
@@ -790,6 +873,10 @@ def print_scan(results, as_json):
         for r in rs:
             fz = " [frozen]" if r.get("frozen") else ""
             print(f"  {r.get('name')}{fz}  {r['space']}  {'; '.join(r.get('why', []))[:180]}")
+            if v == "big":
+                ok, verdict, _ = judge_kill_check(r)
+                print(f"    judge rule: {'would approve (' + verdict + ')' if ok else 'no: ' + verdict}"
+                      f", idle {r.get('idle_h')} h")
 
 
 # ------------------------------------------------------------------ session-done
