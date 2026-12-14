@@ -108,6 +108,19 @@ same gate on anything about to reach a person and hands back findings on failure
   have its manager interview him), with the question, the options and a recommendation. A
   "waiting for Oystein" line in a state file, PR body, report or status page does not count
   as asking. Do not leave a PR open, or a session idle, on the hope that he will notice.
+- **Real work, honest status.** Oystein, 2026-12-14, after an audit of the pr-backlog
+  session: the work is merged, working capability, and process exists only to serve it.
+  - A status claim names its source and is checked live at the time of writing (GitHub,
+    the job's exit file), never taken from a board, note or memory.
+  - A count gives its denominator and whose work it is: "45 of mine merged", not "146
+    merged" placed next to your own progress.
+  - A "what is left" list includes the items you already own, the stuck ones first.
+  - A "waiting for X" line gets a date. If it has not moved in 24 hours, chase X.
+  - A ledger, board, report or dashboard needs a named reader and a decision it changes.
+    Otherwise do not create it.
+  - Never certify your own work as done. Say what was checked independently and what
+    was only your own second look.
+  - Load `just-say-no-to-process-porn-and-ceremony` for an audit.
 - **A human dev reads changes to how the devs work.** Oystein and Marcus, 2026-12-10: a
   PR that changes how the developers deploy, merge or get their work checked (deploy
   gates and approvals, required checks, merge-queue or Mergify rules, CODEOWNERS, branch
