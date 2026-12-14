@@ -1,0 +1,125 @@
+#!/bin/bash
+# Start a scheduled agent's run when its Agent Hub service mailbox has unread mail.
+#
+# Usage: agent-hub-poll NAME [--check]
+#
+#   NAME     the scheduled agent, whose hub address is svc/NAME (an agent service, M66)
+#   --check  call the hub once, print the HTTP status and the unread count, start nothing
+#
+# A hub service is never woken, so replies to it need a poll. The timer
+# agent-hub-poll@NAME.timer runs this as the user that runs agent-run (castor: agents). It
+# calls agent_hub_inbox once over HTTP, without starting Claude, and runs
+# `agent-run NAME --why "hub mail"` only when there is unread mail and no run is going.
+#
+# Token: the raw ahs_ token in ~/.config/secrets/agent-hub-token of the agent's own user
+# (~/.config/agents/run-as, see agent-paths), mode 0600. It is read through sudo as that user
+# into AGENT_HUB_SERVICE_TOKEN, which is not exported, and reaches curl on stdin (--config -),
+# so it is never in the process list, the log or the environment of agent-run.
+#
+# Listing the inbox does not mark mail read: the unread count reads only receipts, and only a
+# body read (agent_hub_read, agent_hub_thread) writes one (agent-hub session, 2026-12-14). The
+# call asks for plain JSON only (no event stream) and has a time limit, so it cannot hang.
+#
+# A run starts once per new message: the newest unread message id is kept in hub-poll.last,
+# and the same mail starts a run again only after 2 hours (the run may have ended without
+# reading it). Log: ~/.local/share/agents/NAME/hub-poll.log, one line per poll, no bodies.
+set -uo pipefail
+HUB=${AGENT_HUB_URL:-https://agent-hub.initialforce.com/mcp}
+# AGENT_HUB_RESOLVE=IP sends the call to that address (curl --resolve host:443:IP), for a host
+# that reaches the hub only over the tailnet. Set it in ~/.config/agents/hub-poll.env
+# (KEY=VALUE lines) or in the unit's environment.
+CONF=$HOME/.config/agents/hub-poll.env
+if [ -f "$CONF" ]; then
+  while IFS='=' read -r k v; do
+    case $k in AGENT_HUB_URL|AGENT_HUB_RESOLVE) printf -v "$k" %s "$v" ;; esac
+  done < <(grep -E '^[A-Z_]+=' "$CONF")
+  HUB=${AGENT_HUB_URL:-$HUB}
+fi
+RESOLVE=()
+if [ -n "${AGENT_HUB_RESOLVE:-}" ]; then
+  [[ $AGENT_HUB_RESOLVE =~ ^[0-9a-fA-F.:]+$ ]] || { echo "agent-hub-poll: bad AGENT_HUB_RESOLVE" >&2; exit 2; }
+  h=${HUB#https://}; h=${h%%/*}
+  RESOLVE=(--resolve "$h:443:$AGENT_HUB_RESOLVE")
+fi
+PROTOCOL=2025-06-18
+REPEAT_AFTER=7200
+
+NAME= CHECK=0
+for a in "$@"; do
+  case $a in
+    --check) CHECK=1 ;;
+    -h|--help) sed -n 2,25p "$0"; exit 0 ;;
+    *) [ -z "$NAME" ] && NAME=$a || { echo "agent-hub-poll: extra argument $a" >&2; exit 2; } ;;
+  esac
+done
+[[ $NAME =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || { echo "usage: agent-hub-poll NAME [--check]" >&2; exit 2; }
+
+BIN=$(dirname "$(readlink -f "$0")")
+ODIR=$HOME/.local/share/agents/$NAME
+mkdir -p "$ODIR"
+LOG=$ODIR/hub-poll.log
+log() { [ "$CHECK" = 1 ] || echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+RUNAS= RUNAS_HOME=
+ra=$("$BIN/agent-paths" --run-as "$NAME") || exit 2
+eval "$ra"
+if [ -n "$RUNAS" ]; then
+  TOKFILE=$RUNAS_HOME/.config/secrets/agent-hub-token
+  AGENT_HUB_SERVICE_TOKEN=$(sudo -n -u "$RUNAS" -- cat "$TOKFILE" 2>/dev/null)
+else
+  TOKFILE=$HOME/.config/secrets/agent-hub-token
+  AGENT_HUB_SERVICE_TOKEN=$(cat "$TOKFILE" 2>/dev/null)
+fi
+AGENT_HUB_SERVICE_TOKEN=$(printf %s "$AGENT_HUB_SERVICE_TOKEN" | tr -d '[:space:]')
+case $AGENT_HUB_SERVICE_TOKEN in
+  ahs_?*) ;;
+  *) log "error: no ahs_ token in $TOKFILE"; echo "agent-hub-poll: no ahs_ token in $TOKFILE" >&2; exit 1 ;;
+esac
+
+out=$(mktemp) || exit 1
+trap 'rm -f -- "$out"' EXIT
+body=$(jq -cn '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"agent_hub_inbox",arguments:{unread_only:true,limit:1}}}')
+status=$(
+  printf 'header = "Authorization: Bearer %s"\n' "$AGENT_HUB_SERVICE_TOKEN" |
+    curl --silent --connect-timeout 10 --max-time 20 "${RESOLVE[@]}" --config - --output "$out" --write-out '%{http_code}' \
+      -H 'content-type: application/json' \
+      -H 'accept: application/json' \
+      -H "mcp-protocol-version: $PROTOCOL" \
+      --data-binary "$body" "$HUB" 2>/dev/null
+)
+[[ $status =~ ^[0-9]{3}$ ]] || status=000
+unset AGENT_HUB_SERVICE_TOKEN
+# The answer is plain JSON or the data: line of an event stream.
+answer=$(sed -n 's/^data:[[:space:]]*//p' "$out" | grep -m1 '^{' || cat "$out")
+text=$(jq -r '[.result.content[]?.text] | join("\n")' <<<"$answer" 2>/dev/null)
+err=$(jq -r '(.error.message // empty), (if .result.isError then "tool error" else empty end)' <<<"$answer" 2>/dev/null | head -1)
+
+unread=
+if grep -q 'inbox for [^ ]*: no unread messages' <<<"$text"; then unread=0
+else unread=$(grep -o 'inbox for [^ ]*\. [0-9]* unread\.' <<<"$text" | head -1 | grep -o '[0-9]* unread' | grep -o '[0-9]*'); fi
+# Newest unread message id: the one line on the page (lines read "m123 | ...").
+newest=$(grep -o '\bm[0-9]\+\b' <<<"$text" | tr -d m | sort -n | tail -1)
+
+if [ "$CHECK" = 1 ]; then
+  echo "status=$status unread=${unread:-unknown}${err:+ error=$err}"
+  [ "$status" = 200 ] && [ -n "$unread" ]; exit $?
+fi
+if [ "$status" != 200 ] || [ -z "$unread" ]; then
+  log "error: status=$status${err:+ error=$(printf %.120s "$err")} (no run)"
+  exit 1
+fi
+if [ "$unread" = 0 ]; then log "status=200 unread=0"; exit 0; fi
+
+# A run going holds run.lock (agent-run); flock -E 75 tells a held lock from no access.
+flock -n -E 75 "$ODIR/run.lock" true 2>/dev/null
+if [ $? = 75 ]; then log "status=200 unread=$unread newest=m${newest:-?}: run already going"; exit 0; fi
+
+now=$(date +%s)
+read -r last_id last_at < "$ODIR/hub-poll.last" 2>/dev/null || { last_id=; last_at=0; }
+if [ -n "$newest" ] && [ "$newest" = "$last_id" ] && [ $((now - ${last_at:-0})) -lt $REPEAT_AFTER ]; then
+  log "status=200 unread=$unread newest=m$newest: run already started for it"
+  exit 0
+fi
+echo "${newest:-0} $now" > "$ODIR/hub-poll.last"
+log "status=200 unread=$unread newest=m${newest:-?}: starting a run"
+exec "$BIN/agent-run" "$NAME" --why "hub mail"
