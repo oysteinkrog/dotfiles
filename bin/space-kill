@@ -1,7 +1,7 @@
 #!/bin/bash
 # Kill and Revive for herdr spaces: the deeper sleep below Freeze and Thaw (2026-11-25).
 #
-#   space-kill kill SPACE [--by WHO] [--snapshot-dirty] [--dry-run] [--done]
+#   space-kill kill SPACE [--by WHO] [--snapshot-dirty] [--dry-run] [--done] [--stop-background]
 #   space-kill revive SPACE [--dry-run]
 #   space-kill list                 JSON: the killed spaces on this desktop
 #   space-kill drain [--now]        remove queued worktrees, one at a time (22:00 to 07:00)
@@ -34,6 +34,13 @@
 # herdr.nofreeze=1), an agent that is working or blocked, a /loop, /goal or open question,
 # a jobd job of the session, a job started in the space that still runs (freeze.sh plan
 # `jobs`), or a worktree another space or process is using.
+#
+# Background work of a Claude (its background shells, Monitors and subagents), sorted by
+# claude-bg (Oystein, 2026-12-14). A waiter (a wait loop on a jobd job, `job wait`, tail -f,
+# a finished `git log -S` or rg) does not hold an Oystein kill or a --done kill: the kill
+# stops it with its Claude. Real work (a build, a test, python, ssh, anything unknown) holds
+# the space. `--stop-background` (Oystein's kill) stops both kinds and kills anyway. A
+# refusal lists each item with its command and prints the command to run with that flag.
 #
 # State: ~/.local/state/space-kill/<SPACE>.json per killed space; queue/<SPACE>.<n>.json per
 # worktree waiting for removal; history.jsonl (append only, never cleared).
@@ -126,11 +133,13 @@ protected() {
 }
 
 cmd_kill() {
-  local space= by=oystein snap=0 dry=0 done=0
+  local space= by=oystein snap=0 dry=0 done=0 stopbg=0
   while [ $# -gt 0 ]; do
-    case $1 in --by) by=$2; shift 2;; --snapshot-dirty) snap=1; shift;; --dry-run) dry=1; shift;; --done) done=1; shift;; *) space=$1; shift;; esac
+    case $1 in --by) by=$2; shift 2;; --snapshot-dirty) snap=1; shift;; --dry-run) dry=1; shift;; --done) done=1; shift;;
+      --stop-background) stopbg=1; shift;; *) space=$1; shift;; esac
   done
-  [ -n "$space" ] || die "usage: space-kill kill SPACE [--by WHO] [--snapshot-dirty] [--dry-run]"
+  [ -n "$space" ] || die "usage: space-kill kill SPACE [--by WHO] [--snapshot-dirty] [--dry-run] [--done] [--stop-background]"
+  [ $stopbg = 0 ] || [ "$by" = oystein ] || die "--stop-background is for Oystein's kill only (--by oystein)"
   [ "$by" = oystein ] && snap=1   # Oystein's own kill always keeps uncommitted work as a snapshot
   [ -f "$K/$space.json" ] && die "already killed"
   local sj; sj=$(space_json "$space"); [ -n "$sj" ] || die "no space $space on this desktop"
@@ -181,6 +190,25 @@ cmd_kill() {
   jplan=$(bash "$F" plan "$space") || die "freeze.sh plan failed: $jplan"
   jobs=$(jq -r '(.jobs // []) | join("; ")' <<<"$jplan")
   [ -z "$jobs" ] || die "a job started in this space still runs: $jobs"
+  # Background work of each Claude (claude-bg): waiters and real work.
+  local bgall='[]'
+  if [ $frozen = 0 ]; then
+    local bgt bgp bgs bgj
+    while IFS=$'\t' read -r bgt bgp bgs; do
+      [ -n "$bgp" ] || continue
+      bgj=$(claude-bg --pid "$bgp" ${bgs:+--session "$bgs"} --json 2>/dev/null) || die "claude-bg failed for $bgt"
+      bgall=$(jq -c --arg t "$bgt" --argjson b "$bgj" '. + [($b.waiters[] | . + {class:"waiter", terminal:$t}), ($b.real[] | . + {class:"real", terminal:$t})]' <<<"$bgall")
+    done < <(jq -r '.terminals[] | select(.kind == "claude") | [(.name // .address), (.claude_pid // ""), (.session // "")] | @tsv' <<<"$plan")
+  fi
+  local nreal nwait
+  nreal=$(jq '[.[] | select(.class == "real")] | length' <<<"$bgall"); nwait=$(jq '[.[] | select(.class == "waiter")] | length' <<<"$bgall")
+  if [ $stopbg = 0 ] && { [ "$nreal" -gt 0 ] || { [ "$nwait" -gt 0 ] && [ "$by" != oystein ] && [ $done = 0 ]; }; }; then
+    local list; list=$(jq -r '[.[] | "\(.class) \(.kind)\(if .pid then " " + (.pid|tostring) else "" end) in \(.terminal): \(.cmd[0:120]) (\(.why))"] | join("; ")' <<<"$bgall")
+    if [ "$nreal" -gt 0 ]; then
+      die "background work still runs: $list. To stop all of it and kill the space, run: space-kill kill $space --stop-background"
+    fi
+    die "background waiters still run and a manager kill does not stop them: $list. To stop them and kill the space, run: space-kill kill $space --stop-background"
+  fi
   cwds=$(jq -r '[.terminals[].cwd // empty] | unique | .[]' <<<"$plan")
 
   # Each worktree: may it go, and what must be saved first?
@@ -208,21 +236,33 @@ cmd_kill() {
 
   local folder; folder=$(jq -r --arg s "$space" '.of[$s] // ""' "$FOLDERS" 2>/dev/null)
   if [ $dry = 1 ]; then
-    printf '%s\n' "${lanes[@]}" | jq -s --argjson sj "$sj" --arg f "$folder" --argjson fr $frozen \
-      '{dry_run:true, space:$sj.id, name:$sj.name, folder:$f, frozen:($fr == 1), worktrees:.}'
+    printf '%s\n' "${lanes[@]}" | jq -s --argjson sj "$sj" --arg f "$folder" --argjson fr $frozen --argjson bg "$bgall" \
+      '{dry_run:true, space:$sj.id, name:$sj.name, folder:$f, frozen:($fr == 1), worktrees:.,
+        background_stopped:[$bg[] | {class, kind, pid, terminal, cmd, why}]}'
     return 0
   fi
 
   # Stop the programs the way Freeze does (clean Claude exit, transcript copy), then close.
   if [ $frozen = 0 ]; then
     if [ "$(jq '[.terminals[] | select(.kind != "shell")] | length' <<<"$plan")" -gt 0 ]; then
-      local out; out=$(bash "$F" freeze "$space" "killing") || die "freeze failed: $out"
+      # The background work was judged above (claude-bg): freeze.sh's own check of it would
+      # refuse every background shell, so it is skipped here. Its jobs check ran above too.
+      local fforce=0; [ "$(jq length <<<"$bgall")" -gt 0 ] && fforce=1
+      local out; out=$(FREEZE_FORCE=$fforce bash "$F" freeze "$space" "killing") || die "freeze failed: $out"
       jq -e '.failed | length == 0' <<<"$out" >/dev/null || die "freeze left programs running: $out"
       fj=$(cat "$FS/$space.json")
     else
       # Only shells: nothing to stop. The plan is the record of the terminals.
       fj=$(jq -c '{space, frozen_at:null, terminals:[.terminals[] | del(.pid, .claude_pid, .status)]}' <<<"$plan")
     fi
+  fi
+
+  # Background work that outlived its Claude (a shell Claude did not take down with it): stop
+  # it now. Only the processes listed above, and only while their start time still matches.
+  if [ "$(jq '[.[] | select(.pid != null)] | length' <<<"$bgall")" -gt 0 ]; then
+    local stopped; stopped=$(claude-bg stop $(jq -r '.[] | select(.pid != null) | "\(.pid):\(.start)"' <<<"$bgall") 2>&1)
+    note "background work stopped: $stopped"
+    history stop-background "$space" "$(jq -c '{items:[.[] | {class, kind, pid, cmd:.cmd[0:200], why}]}' <<<"$bgall")"
   fi
 
   # Snapshots after the programs stopped, so nothing changes under them.
@@ -470,6 +510,6 @@ case "${1:-}" in
   list) cmd_list;;
   drain) shift; cmd_drain "$@";;
   forget) shift; cmd_forget "$@";;
-  -h|--help|"") sed -n 2,33p "$0";;
+  -h|--help|"") sed -n 2,43p "$0";;
   *) die "unknown command $1 (see --help)";;
 esac
