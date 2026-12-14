@@ -2,8 +2,9 @@
 name: mac-remote
 description: >-
   Driving a Mac from WSL over ssh: the retry pattern the flaky link needs, how to
-  unlock the login keychain, and the wall you hit when a command needs the Mac's
-  own login session rather than an ssh one. Use before running anything on the
+  unlock the login keychain, and how to sign code over ssh (mac-signed-run:
+  unlock and build in one session, since an unlock does not outlive its ssh
+  session). Use before running anything on the
   Mac, and whenever a remote command fails with "User interaction is not allowed",
   errSecInternalComponent, or an ssh timeout that looks like a command failure.
   Pairs with ios-build-deploy, which uses these scripts.
@@ -82,29 +83,50 @@ Meanwhile `security find-identity -v -p codesigning` lists the identity without
 complaint, which is why this reads as a signing configuration problem when it is
 a session problem. The identity is fine. The session is not.
 
-The fix is to run the command inside the login session:
+**The fix for signing: unlock and sign in one ssh session.**
 
 ```sh
-scripts/mac-gui-run -t 1800 'cd /path/to/project && xcodebuild ...'
+scripts/mac-signed-run -t 1800 'cd /path/to/project && xcodebuild ... build > ~/build.log 2>&1'
+```
+
+A keychain unlock only holds for the ssh session that made it.
+`mac-unlock-keychain` reports "unlocked", and the next `mac-ssh` call still
+fails at CodeSign. `mac-signed-run` pipes the password on stdin, unlocks, unsets
+it, and runs your command in the same session. Nobody needs to be at the Mac.
+Write the build output to a log on the Mac and read the log afterwards.
+
+Found 2026-12-14: an iPad device build failed with `errSecInternalComponent`
+through `mac-gui-run` four times. It still failed after Oystein unlocked the
+screen and the login keychain by hand. The same build through `mac-signed-run`
+signed at once (rc 0, 1 minute). Do not ask a person to unlock the Mac for
+signing; use `mac-signed-run`.
+
+Run `mac-unlock-keychain` once on a new Mac anyway: its
+`set-key-partition-list` half is a standing change, and that one does last.
+
+### mac-gui-run, for other GUI needs
+
+```sh
+scripts/mac-gui-run -t 1800 'cd /path/to/project && some-command'
 ```
 
 It writes a script on the Mac, has Terminal.app run it, and waits for the exit
-code. Terminal is a GUI process, so the command gets the session it needs.
+code. Use it for a command that needs a GUI process for another reason. It is
+not the fix for signing (see above).
 
 **The first call needs a person at the Mac.** macOS asks whether ssh may control
 Terminal, and only someone sitting at the machine can allow it. Until they do,
 `mac-gui-run` reports that nothing started rather than hanging. After the one
-prompt it is unattended. Ask for that click early rather than after three
-diagnostic rounds.
+prompt it is unattended.
 
 ## Symptom to cause
 
 | What you see | Which problem | What to do |
 |---|---|---|
 | Empty output, non-zero exit, `timed out` or `banner exchange` in the text | The link | Retry, or use `mac-ssh` |
-| `User interaction is not allowed` | No login session | `mac-gui-run` |
-| `errSecInternalComponent` from codesign | No login session | `mac-gui-run` |
-| `The user name or passphrase you entered is not correct` | The keychain is locked | `mac-unlock-keychain` |
+| `User interaction is not allowed` | Keychain not unlocked in this ssh session | `mac-signed-run` |
+| `errSecInternalComponent` from codesign | Keychain not unlocked in this ssh session | `mac-signed-run` |
+| `The user name or passphrase you entered is not correct` | The keychain is locked | `mac-signed-run` (unlocks in the same session) |
 | A prompt appeared on the Mac and nothing moved | Waiting on a person | Ask them to allow it |
 
 ## Configuration

@@ -38,19 +38,21 @@ codesign ... : errSecInternalComponent
 Command CodeSign failed with a nonzero exit code
 ```
 
-This is not about certificates. An ssh session has no GUI security session, so
-the keychain will not hand over the private key however unlocked it is.
+This is not about certificates. A keychain unlock only holds for the ssh
+session that made it, so unlocking in one call and building in the next fails.
 `security find-identity -v -p codesigning` lists the identity perfectly, which
 is what makes this so misleading.
 
 ```sh
-mac-unlock-keychain      # both halves: unlock, and allow tools to use the key
-ios-build device         # goes through mac-gui-run, which has the session
+ios-build device         # unlocks and builds in one ssh session (mac-signed-run)
+mac-signed-run -t 1800 'cd ~/proj && xcodebuild ... build > ~/build.log 2>&1'   # any other signed build
 ```
 
-`ios-build device` already routes through the login session, so once the
-keychain is set up it works unattended. The first time, macOS asks a person at
-the Mac whether ssh may control Terminal. Ask for that click early.
+Found 2026-12-14: the old route (`mac-unlock-keychain`, then build through
+`mac-gui-run`) failed four times on an iPad build, even with the Mac's screen
+and keychain unlocked by hand. Unlock plus build in one session signed at once,
+unattended. Run `mac-unlock-keychain` once on a new Mac for its partition-list
+half, which does last.
 
 ## Install failures and the cable
 
@@ -77,7 +79,7 @@ before the cable is plugged in and let it finish on its own.
 
 | What you see | What it is | What to do |
 |---|---|---|
-| `errSecInternalComponent` at CodeSign | No GUI session | `mac-unlock-keychain`, then build via `mac-gui-run` |
+| `errSecInternalComponent` at CodeSign | Keychain not unlocked in the build's ssh session | Build through `mac-signed-run` (`ios-build device` does) |
 | `0xE8000003`, "Could not allocate a resource" | Device is on Wi-Fi | Plug in the cable |
 | `0xE8000004`, `12040`, `12010` | Developer disk image did not mount | Unlock the phone, replug, retry |
 | "Developer Mode disabled" | Developer Mode off | Settings, Privacy and Security, Developer Mode |
@@ -90,13 +92,9 @@ that calls devicectl.
 
 ## Fully unattended runs
 
-Everything except two one-time human actions:
-
-- allowing ssh to control Terminal, once, at the Mac
-- plugging the phone into USB, whenever it has been unplugged
-
-After those, the four commands at the top run start to finish with nobody
-watching. For a loop that reacts to the cable appearing, start `ios-install`
+Everything except one human action: plugging the phone into USB, whenever it
+has been unplugged. After that, the four commands at the top run start to
+finish with nobody watching. For a loop that reacts to the cable appearing, start `ios-install`
 in the background before asking for the cable; it polls the transport and
 installs the moment USB shows up.
 
