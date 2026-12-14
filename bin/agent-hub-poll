@@ -83,6 +83,12 @@ fetch() {
     ahs_?*) ;;
     *) echo "status=000 unread=- newest=- error=no ahs_ token in the file"; return 1 ;;
   esac
+  # The token goes into a curl config line in double quotes. Refuse anything outside the
+  # characters a bearer token may hold (no quote, backslash, space or control character),
+  # so a bad file cannot add a curl option. The error never shows the value.
+  if ! [[ $tok =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+    tok=; echo "status=000 unread=- newest=- error=token has characters a bearer token may not hold"; return 1
+  fi
   [ -z "$RESOLVE_IP" ] || resolve=(--resolve "$HUB_HOST:443:$RESOLVE_IP")
   local body
   body=$(jq -cn '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"agent_hub_inbox",arguments:{unread_only:true,from:"oystein",limit:1}}}')
