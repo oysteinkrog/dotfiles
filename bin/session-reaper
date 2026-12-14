@@ -83,6 +83,9 @@ MAX_ASKS = 3
 MAX_KILLS = 3
 MAX_JUDGES = 5
 JUDGE_CHARS = 120_000
+JUDGE_KILL_VERDICTS = ("done", "abandoned")
+JUDGE_KILL_IDLE_HOURS = 48
+MAX_JUDGE_APPROVES = 5
 
 JUDGE_PROMPT = """You review the end of a Claude Code session transcript for an automatic clean-up of
 finished sessions. Decide if the session's work is finished. It is NOT finished when it still
