@@ -204,10 +204,17 @@ cmd_kill() {
   nreal=$(jq '[.[] | select(.class == "real")] | length' <<<"$bgall"); nwait=$(jq '[.[] | select(.class == "waiter")] | length' <<<"$bgall")
   if [ $stopbg = 0 ] && { [ "$nreal" -gt 0 ] || { [ "$nwait" -gt 0 ] && [ "$by" != oystein ] && [ $done = 0 ]; }; }; then
     local list; list=$(jq -r '[.[] | "\(.class) \(.kind)\(if .pid then " " + (.pid|tostring) else "" end) in \(.terminal): \(.cmd[0:120]) (\(.why))"] | join("; ")' <<<"$bgall")
+    # The items go along as JSON too, for helm's Kill dialog: it lists them and offers
+    # "Stop all and kill", which runs the command in stop_background.
+    local msg
     if [ "$nreal" -gt 0 ]; then
-      die "background work still runs: $list. To stop all of it and kill the space, run: space-kill kill $space --stop-background"
+      msg="background work still runs: $list. To stop all of it and kill the space, run: space-kill kill $space --stop-background"
+    else
+      msg="background waiters still run and a manager kill does not stop them: $list. To stop them and kill the space, run: space-kill kill $space --stop-background"
     fi
-    die "background waiters still run and a manager kill does not stop them: $list. To stop them and kill the space, run: space-kill kill $space --stop-background"
+    jq -cn --arg e "$msg" --arg c "space-kill kill $space --stop-background" --argjson bg "$bgall" \
+      '{error:$e, background:[$bg[] | {class, kind, pid, terminal, cmd, why}], stop_background:$c}'
+    exit 1
   fi
   cwds=$(jq -r '[.terminals[].cwd // empty] | unique | .[]' <<<"$plan")
 
