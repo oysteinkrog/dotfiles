@@ -29,11 +29,14 @@ How a space is judged (each Claude session in it; all must agree):
            agent's space, a remote space, a space shown in the window, or shells only
   active   a transcript written in the last H hours (default 24), or working/blocked
   held     a /goal, /loop or session cron, an open question or cut-off turn, a jobd job,
-           a background shell, an open PR on its branch, a program other than Claude,
-           opencode or a shell, an opencode that works or waits for an answer, a job
-           started in the space that still runs (freeze.sh plan `jobs`), or the session
-           said "not done" (until its date)
-  done     every Claude session ran session-done and nobody typed in it after that
+           a background shell (for a session that ran session-done: only background real
+           work as claude-bg sorts it, such as a build, test, ssh or unknown command), an open
+           PR on its branch, a program other than Claude, opencode or a shell, an opencode
+           that works or waits for an answer, a job started in the space that still runs
+           (freeze.sh plan `jobs`), or the session said "not done" (until its date)
+  done     every Claude session ran session-done and nobody typed in it after that. Its
+           background waiters (wait loops on a jobd job, tail -f, finished searches) do not
+           hold it: the kill stops them (Oystein, 2026-12-14)
   candidate  idle H+ hours, nothing held, no answer yet: ask the session (once per 3 days)
   big      a candidate whose context is over 200k tokens: not woken. A fresh Sonnet reads the
            transcript tail (judge). Verdict done or abandoned, and the space idle 48+ hours:
@@ -336,6 +339,18 @@ def jobd_sessions():
     return {x.get("session") for x in j.get("jobs", []) if x.get("session")}
 
 
+def claude_bg(pid=None, sid=None, self_=False):
+    """claude-bg's report {waiters, real} for a Claude process, or None when it failed."""
+    args = ["claude-bg", "--json"] + (["--self"] if self_ else []) + (["--pid", str(pid)] if pid else []) \
+        + (["--session", sid] if sid else [])
+    return jcmd(args, 60)
+
+
+def bg_line(items, n=3):
+    return "; ".join(f"{i.get('kind')} {i.get('pid') or ''}: {(i.get('cmd') or '')[:70]} ({i.get('why')})"
+                     for i in items[:n]) + (f"; and {len(items) - n} more" if len(items) > n else "")
+
+
 def resume_blocker(tr, status):
     rc, out, _ = sh(["python3", RESUMECHK, tr, status], 30)
     return out.strip()
@@ -397,6 +412,7 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False)
                 p = persist.get(a) or {}
                 is_claude = st.get("app") == "claude-code" or bool(p and p.get("pid") and os.path.exists(f"/proc/{p.get('pid')}"))
                 terms.append({"address": a, "kind": "claude" if is_claude else "?", "session": p.get("session_id") if is_claude else None,
+                              "pid": p.get("pid") if is_claude else None,
                               "cwd": info.get("cwd") or p.get("cwd"), "status": st.get("state") or "idle",
                               "msg": st.get("msg") or "", "labels": info.get("labels") or {}, "name": info.get("name"),
                               "persist_status": p.get("status")})
@@ -426,8 +442,6 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False)
         s["idle_h"] = round((now() - mt) / 3600, 1)
         if t["status"] in ("working", "blocked"):
             held.append(f"{sid[:8]}: {t['status']}" + (f" ({t['msg']})" if t["msg"] else ""))
-        if "shell" in t.get("msg", "") and "running" in t.get("msg", ""):
-            held.append(f"{sid[:8]}: {t['msg']}")
         if sid in jobs:
             held.append(f"{sid[:8]}: jobd job")
         b = resume_blocker(tr, "idle")
@@ -435,6 +449,16 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False)
             held.append(f"{sid[:8]}: /goal, /loop or cron ({b[:70]})")
         ok, note = done_valid(sid)
         s["done"] = ok
+        # Background work. A session that ran session-done: claude-bg sorts it (Oystein,
+        # 2026-12-14), real work holds and waiters do not (the kill stops them). Any other
+        # session, or one with no process to ask: the status line ("2 shells still running").
+        bg = claude_bg(t["pid"], sid) if ok and t.get("pid") and os.path.exists(f"/proc/{t['pid']}") else None
+        if bg is None and "shell" in t.get("msg", "") and "running" in t.get("msg", ""):
+            held.append(f"{sid[:8]}: {t['msg']}")
+        if bg and bg.get("real"):
+            held.append(f"{sid[:8]}: background work runs: {bg_line(bg['real'])}")
+        if bg and bg.get("waiters"):
+            s["waiters"] = [{"kind": w.get("kind"), "pid": w.get("pid"), "cmd": (w.get("cmd") or "")[:120]} for w in bg["waiters"]]
         if ok:
             s["note"] = note
         elif done_record(sid):
@@ -924,6 +948,21 @@ def session_done(argv):
         print(f"session-done: recorded not done until {rec['until'][:16]}"); return
     if not a.note:
         sys.exit("session-done needs --note (or --not-done --why)")
+    # This session's background work (claude-bg, Oystein 2026-12-14). Real work refuses the
+    # record; waiters are listed so the session stops them before its turn ends.
+    bg = claude_bg(sid=sid, self_=True)
+    if bg and bg.get("real"):
+        print("session-done: NOT recorded. This session still runs background work:")
+        for i in bg["real"]:
+            print(f"  {i.get('kind')} {i.get('pid') or i.get('agent') or ''}: {(i.get('cmd') or '')[:160]}  [{i.get('why')}]")
+        if bg.get("waiters"):
+            print("and these waiters:")
+            for i in bg["waiters"]:
+                print(f"  {i.get('kind')} {i.get('pid') or i.get('agent') or ''}: {(i.get('cmd') or '')[:160]}")
+        print("Finish it, move it to jobd (job submit --detach) and hand over the job id, or stop it with TaskStop. "
+              "Then run session-done again.")
+        log("done-refused", session=sid, real=[i.get("cmd", "")[:200] for i in bg["real"]])
+        sys.exit(1)
     rec = {"session": sid, "at": iso(), "note": a.note, "handover": a.handover, "oystein": a.oystein,
            "terminal": term, "cwd": os.getcwd()}
     with open(f"{DONE}/{sid}.json", "w") as f:
@@ -943,13 +982,20 @@ def session_done(argv):
         started = rc == 0
         if not started:
             log("kill-now-start-failed", session=sid, space=space, err=(err or "")[:200])
+    if bg and bg.get("waiters"):
+        print(f"session-done: {len(bg['waiters'])} background waiter(s) of this session still run:")
+        for i in bg["waiters"]:
+            who = f"pid {i['pid']}" if i.get("pid") else f"subagent {i.get('agent', '')}"
+            print(f"  {who}: {(i.get('cmd') or '')[:160]}  [{i.get('why')}]")
+        print("Stop each with TaskStop (or `kill` on those PIDs, which this session started) before you end "
+              "your turn. A jobd job runs on under jobd without them. The kill stops any that are left.")
     if started:
         print("session-done: recorded. This space is killed (revivable, transcript kept) as soon as this turn "
-              "ends, if nothing holds it (no /goal, /loop, jobd job, background shell or open PR). "
+              "ends, if nothing holds it (no /goal, /loop, jobd job, background real work or open PR). "
               "End your turn now; anything typed here after this cancels it.")
     else:
         print("session-done: recorded. session-reaper kills this space on a later tick if nothing holds it "
-              "(no /goal, /loop, jobd job, background shell or open PR) and nobody types here first. "
+              "(no /goal, /loop, jobd job, background real work or open PR) and nobody types here first. "
               "End your turn now; anything typed here after this cancels it.")
 
 
