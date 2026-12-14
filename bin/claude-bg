@@ -269,6 +269,13 @@ def command_ok(words):
         rest = [a for a in words[1:] if not a.startswith("-")]
         if tuple(rest[:2]) in GH_READ:
             return True, ""
+        # gh api without a method, a field or an input is a GET.
+        if rest[:1] == ["api"] and not any(
+            a in ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+            or a.startswith(("-X", "--method="))
+            for a in words[1:]
+        ):
+            return True, ""
         return False, "gh " + " ".join(rest[:2])
     if w0 == "watch":
         rest = words[1:]
@@ -297,23 +304,51 @@ def substitutions(tok):
     return out
 
 
+def strip_heredocs(text):
+    """The script without here-document bodies (data, not commands)."""
+    lines, out, i = text.split("\n"), [], 0
+    while i < len(lines):
+        ln = lines[i]
+        out.append(ln)
+        i += 1
+        for m in re.finditer(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", ln):
+            end = m.group(2)
+            while i < len(lines) and lines[i].strip() != end:
+                i += 1
+            i += 1
+    return "\n".join(out)
+
+
+def strip_comments(text):
+    return "\n".join(re.sub(r"(^|\s)#.*$", "", ln) for ln in text.split("\n"))
+
+
+def tokens(text):
+    lx = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lx.whitespace_split = False
+    lx.commenters = ""
+    lx.wordchars += "$@%+:,^[]{}!#"
+    return list(lx)
+
+
 def script_ok(text, depth=0):
     """(ok, why) for a shell script: ok when every command in it only waits or reads."""
     if depth > 5:
         return False, "nested too deep"
-    if "<<" in text:
-        return False, "here-document"
-    if re.search(r"\bcase\b", text):
-        return False, "case statement"
+    text = strip_comments(strip_heredocs(text))
     try:
-        lx = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
-        lx.whitespace_split = False
-        toks = list(lx)
-    except ValueError as e:
-        return False, f"could not read the script ({e})"
+        toks = tokens(text)
+    except ValueError:
+        # Quotes inside $( ... ) inside double quotes confuse shlex: read it again with the
+        # single-quoted strings (arguments, not commands) left out.
+        try:
+            toks = tokens(re.sub(r"'[^']*'", "''", text))
+        except ValueError as e:
+            return False, f"could not read the script ({e})"
     # stack: for each open paren, the command words outside it, to go on with after `)` of a
     # $( ... ) (the substitution is a word of that command), or None for a ( subshell ).
     cmd, at_start, skip_next, in_for, stack, pending = [], True, False, False, [], None
+    mode = None  # "case-word" (before `in`), "case-pat" (a pattern before `)`), "array"
 
     def flush():
         nonlocal cmd
@@ -322,10 +357,30 @@ def script_ok(text, depth=0):
         return ok, why
 
     for i, t in enumerate(toks):
+        nxt = toks[i + 1] if i + 1 < len(toks) else ""
         if skip_next:
             skip_next = False
             continue
-        if t and all(c in "();<>|&" for c in t):
+        punct = bool(t) and all(c in "();<>|&" for c in t)
+        if mode == "array":
+            if punct and ")" in t:
+                mode = None
+            continue
+        if mode == "case-word":
+            if t == "in":
+                mode = "case-pat"
+            continue
+        if mode == "case-pat":
+            if t == "esac" or (punct and ")" in t):
+                mode, at_start = None, True
+            continue
+        if punct:
+            if ";;" in t or ";&" in t:
+                ok, why = flush()
+                if not ok:
+                    return ok, why
+                mode, at_start = "case-pat", True
+                continue
             if ("<" in t or ">" in t) and "(" not in t:
                 skip_next = True  # a redirection: the next word is a file
                 continue
@@ -333,27 +388,33 @@ def script_ok(text, depth=0):
                 if c in "<>":
                     continue
                 if c == "(" and pending is not None:
-                    stack.append(
-                        pending
-                    )  # $( ... ): the command it is a word of goes on after
+                    # $( ... ): the command it is a word of goes on after the `)`.
+                    stack.append(pending)
                     pending = None
-                else:
-                    ok, why = flush()
-                    if not ok:
-                        return ok, why
-                    if c == "(":
-                        stack.append(None)
-                    elif c == ")" and stack and stack[-1] is not None:
-                        cmd, at_start = stack.pop()
+                    at_start, in_for = True, False
+                    continue
+                ok, why = flush()
+                if not ok:
+                    return ok, why
+                if c == "(":
+                    stack.append(None)
+                elif c == ")" and stack:
+                    top = stack.pop()
+                    if top is not None:
+                        cmd, at_start = top
                         continue
-                    elif c == ")" and stack:
-                        stack.pop()
                 at_start, in_for = True, False
             continue
-        if t == "$" and i + 1 < len(toks) and toks[i + 1].startswith("("):
+        if t.endswith("$") and nxt.startswith("("):
             pending = (cmd, at_start)
             cmd = []
             continue
+        if at_start and t.endswith("=") and nxt.startswith("("):
+            mode = "array"  # name=( a b c )
+            skip_next = True
+            continue
+        if t.isdigit() and ("<" in nxt or ">" in nxt):
+            continue  # the 2 of 2>/dev/null
         for sub in substitutions(t):
             ok, why = script_ok(sub, depth + 1)
             if not ok:
@@ -364,7 +425,14 @@ def script_ok(text, depth=0):
             if t in ("for", "select"):
                 in_for = True
                 continue
-            if t in KEYWORDS or t == "$" or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+            if t == "case":
+                mode = "case-word"
+                continue
+            if (
+                t in KEYWORDS
+                or t in ("esac", "$")
+                or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)
+            ):
                 continue
             at_start = False
             cmd = [t]

@@ -40,7 +40,16 @@ WAITERS = [
     "while ! test -f /x/done; do sleep 30; done; date '+%H:%M'",
     "x=$(cat /x/id); until [ -f /x/$x.exit ]; do sleep 5; done",
     "gh run watch 123 --exit-status",
+    'until s=$(gh api repos/o/r/commits/$sha/check-runs --paginate --jq .x); [ -n "$s" ]; do sleep 60; done',
     "sleep 600",
+    "sed -n 44,48p tpg.md | cut -c1-400; sed -n 119,121p >/dev/null",
+    "cat <<'EOF'\ncargo build\nEOF",
+    'case "$s" in COMPLETED*|FAILED*) echo "$s"; break;; *) sleep 60;; esac',
+    "ids=(a b c); for id in ${ids[@]}; do until [ -f $L/$id.exit ]; do sleep 5; done; done",
+    "L=/x; for i in $(seq 1 700); do for id in $ids; do if [ -f $L/$id.exit ]; then "
+    'echo "$id $(head -c 300 $L/$id.log | grep -o \'cargo test[^"]*\' | head -1)"; '
+    "grep '^test result' $L/$id.log | awk '{p+=$4} END {print p}'; fi; done; sleep 5; done",
+    "# wait for the job\nuntil [ -f /x.exit ]; do sleep 5; done  # then report",
 ]
 REAL = [
     "heavy-build cargo test -p fullswing-kit",
@@ -57,10 +66,12 @@ REAL = [
     'echo "$(rm -rf /x)"',
     "$CMD --flag",
     "rg -l foo | xargs sed -i s/a/b/",
-    "cat <<EOF > x\nhello\nEOF",
-    'case "$s" in done) echo ok;; esac',
+    "bash <<EOF\ncargo build\nEOF",
+    'case "$s" in done) cargo build;; esac',
+    "until [ -f x ]; do sleep 5; done # comment ; cargo build\nmake",
     "/var/tmp/claude/wait.sh",
     "npm test",
+    "gh api -X POST repos/o/r/issues -f title=x",
 ]
 
 
