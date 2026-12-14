@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the life repo morning syncs at 07:35
+
+[Timer]
+OnCalendar=*-*-* 07:35
+Persistent=true
+
+[Install]
+WantedBy=timers.target

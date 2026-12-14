@@ -1,0 +1,7 @@
+[Unit]
+Description=Start the life repo bank, Spond and Withings GitHub syncs
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/projects/life/scripts/morning_syncs.sh
