@@ -64,6 +64,14 @@ Never run heavy-build as a Claude background shell (`run_in_background`) when th
 can wait in line or take more than 10 minutes. Claude Code kills background shells when
 memory runs low, and the build and its place in line are lost.
 
+When your work is about to end (Oystein, 2026-12-14):
+
+- Do not start a background wait loop on a jobd job. The job runs under jobd and outlives
+  the session. Hand over the job id instead.
+- A subagent that only waits for a build ends its turn and reports the job id.
+- Before `session-done` or a final report, stop your own background shells and subagents
+  with TaskStop. Leftover background work can keep the space from being killed.
+
 `heavy-build --detach` is planned but not shipped yet. Until it is, start the build as
 its own systemd user unit and wait with a `Monitor` until-loop on the exit file:
 
