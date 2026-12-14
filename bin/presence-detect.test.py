@@ -10,6 +10,7 @@ import importlib.util
 import os
 import shutil
 import tempfile
+import json
 import unittest
 from pathlib import Path
 
@@ -343,25 +344,31 @@ class VoiceRule(unittest.TestCase):
         self.assertEqual(self.active, {"voxtype.service", "ytring.service"})
         self.assertFalse(pd.VOICE_FILE.exists())
 
-    def test_away_stops_both_and_remote_restores_ytring(self):
+    def test_away_never_stops_ytring(self):
         v = pd.Voice()
         v.tick({"state": "away"}, True)
-        self.assertEqual(self.active, set())
-        v.tick({"state": "remote"}, True)
         self.assertEqual(self.active, {"ytring.service"})
+        self.assertEqual(self.calls, [("stop", "voxtype.service")])
         v.tick({"state": "here"}, True)
         self.assertEqual(self.active, {"voxtype.service", "ytring.service"})
         self.assertFalse(pd.VOICE_FILE.exists())
 
+    def test_a_ytring_the_old_rule_stopped_comes_back_while_away(self):
+        pd.VOICE_FILE.write_text('["ytring.service"]\n')
+        self.active = {"voxtype.service"}
+        pd.Voice().tick({"state": "away"}, True)
+        self.assertIn(("start", "ytring.service"), self.calls)
+        self.assertIn("ytring.service", self.active)
+
     def test_here_starts_only_those_that_were_running(self):
-        self.active = {"ytring.service"}
+        self.active = {"voxtype.service"}
         v = pd.Voice()
         v.tick({"state": "away"}, True)
-        self.assertEqual(self.calls, [("stop", "ytring.service")])
+        self.assertEqual(self.calls, [("stop", "voxtype.service")])
         self.calls.clear()
         v.tick({"state": "here"}, True)
-        self.assertEqual(self.calls, [("start", "ytring.service")])
-        self.assertEqual(self.active, {"ytring.service"})
+        self.assertEqual(self.calls, [("start", "voxtype.service")])
+        self.assertEqual(self.active, {"voxtype.service"})
 
     def test_unit_stopped_by_hand_before_leaving_comes_back(self):
         pd.VOICE_FILE.write_text('["voxtype.service"]\n')
@@ -379,6 +386,94 @@ class VoiceRule(unittest.TestCase):
 
     def test_conf_default_on(self):
         self.assertTrue(pd.on(pd.read_conf(), "voice_unload"))
+
+
+class LockPauseRule(unittest.TestCase):
+    def setUp(self):
+        pd.YTRING_PAUSE_FILE = Path(_tmp) / "ytring-paused"
+        pd.YTRING_PAUSE_FILE.unlink(missing_ok=True)
+        self.active = True
+        self.paused = False
+        self.refuse = False
+        self.cmds = []
+
+        def cmd(*args):
+            self.cmds.append(args)
+            if args == ("status", "--json"):
+                return json.dumps({"state": "Paused" if self.paused else "Idle"})
+            if args == ("pause",):
+                if self.refuse:
+                    return None
+                self.paused = True
+                return "paused"
+            if args == ("resume",):
+                self.paused = False
+                return "running"
+            return None
+
+        pd.ytring_cmd = cmd
+        pd.unit_active = lambda u: self.active
+
+    def test_lock_pauses_and_unlock_resumes(self):
+        lp = pd.LockPause()
+        lp.tick({"locked": False}, True)
+        self.assertEqual(self.cmds, [])
+        lp.tick({"locked": True}, True)
+        self.assertTrue(self.paused)
+        self.assertTrue(pd.YTRING_PAUSE_FILE.exists())
+        n = len(self.cmds)
+        lp.tick({"locked": True}, True)
+        self.assertEqual(len(self.cmds), n)  # paused once, not again
+        lp.tick({"locked": False}, True)
+        self.assertFalse(self.paused)
+        self.assertFalse(pd.YTRING_PAUSE_FILE.exists())
+
+    def test_a_pause_made_by_hand_is_not_resumed(self):
+        self.paused = True
+        lp = pd.LockPause()
+        lp.tick({"locked": True}, True)
+        self.assertNotIn(("pause",), self.cmds)
+        lp.tick({"locked": False}, True)
+        self.assertNotIn(("resume",), self.cmds)
+        self.assertTrue(self.paused)
+
+    def test_a_refused_pause_is_tried_again(self):
+        self.refuse = True
+        lp = pd.LockPause()
+        lp.tick({"locked": True}, True)
+        self.assertFalse(pd.YTRING_PAUSE_FILE.exists())
+        self.refuse = False
+        lp.tick({"locked": True}, True)
+        self.assertTrue(self.paused)
+
+    def test_our_pause_survives_a_detector_restart(self):
+        pd.LockPause().tick({"locked": True}, True)
+        pd.LockPause().tick({"locked": False}, True)
+        self.assertFalse(self.paused)
+
+    def test_switch_off_never_pauses_but_still_resumes_ours(self):
+        pd.YTRING_PAUSE_FILE.write_text("1\n")
+        self.paused = True
+        lp = pd.LockPause()
+        lp.tick({"locked": True}, False)
+        lp.tick({"locked": False}, False)
+        self.assertFalse(self.paused)
+        lp.tick({"locked": True}, False)
+        self.assertNotIn(("pause",), self.cmds)
+
+    def test_a_stopped_daemon_clears_the_mark(self):
+        pd.YTRING_PAUSE_FILE.write_text("1\n")
+        self.active = False
+        pd.LockPause().tick({"locked": False}, True)
+        self.assertFalse(pd.YTRING_PAUSE_FILE.exists())
+        self.assertNotIn(("resume",), self.cmds)
+
+    def test_unknown_lock_state_does_nothing(self):
+        pd.LockPause().tick({}, True)
+        self.assertEqual(self.cmds, [])
+
+    def test_conf_default_on(self):
+        self.assertTrue(pd.on(pd.read_conf(), "ytring_lock_pause"))
 
 
 SHADER = "online.knowmad.shaderwallpaper"
