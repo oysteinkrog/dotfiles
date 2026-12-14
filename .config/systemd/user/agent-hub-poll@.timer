@@ -1,0 +1,14 @@
+# Every 5 minutes from 07:00 to 23:00 Oslo time, every 15 minutes at night.
+# Enable per agent: systemctl --user enable --now agent-hub-poll@manager-prs.timer
+[Unit]
+Description=Agent Hub mail poll for %i
+
+[Timer]
+OnCalendar=*-*-* 07..22:00/5 Europe/Oslo
+OnCalendar=*-*-* 23,00..06:00/15 Europe/Oslo
+Persistent=false
+RandomizedDelaySec=20
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
