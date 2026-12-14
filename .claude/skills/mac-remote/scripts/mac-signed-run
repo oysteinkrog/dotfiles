@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Unlock the Mac's login keychain and run one command in the SAME ssh session.
+#
+#   mac-signed-run [-t SECONDS] 'cd ~/proj && xcodebuild ... build > ~/build.log 2>&1'
+#
+# Use it for anything that signs code (a device build, codesign, an archive).
+# A keychain unlock only holds for the ssh session that made it: unlocking in
+# one call (mac-unlock-keychain) and building in the next fails at CodeSign
+# with errSecInternalComponent. On 2026-12-14 the mac-gui-run route failed the
+# same way, even after the screen and the keychain were unlocked by hand at the
+# Mac. Unlock plus build in one session signed at once, with nobody at the Mac.
+#
+# The password comes from the secrets store (MAC_LOGIN_PASSWORD), goes over the
+# remote stdin, is unset before the command runs, and is never printed. Run
+# mac-unlock-keychain once on a new Mac for the key partition list.
+#
+# One attempt only: a build is not safe to repeat blindly. Write the build
+# output to a log on the Mac and read the log afterwards.
+
+set -uo pipefail
+
+timeout_s=1800
+if [[ ${1:-} == -t ]]; then
+    timeout_s=$2
+    shift 2
+fi
+if [[ $# -ne 1 ]]; then
+    echo "usage: mac-signed-run [-t SECONDS] 'command'" >&2
+    exit 64
+fi
+
+CONFIG="${MAC_REMOTE_ENV:-$HOME/.config/mac-remote.env}"
+if [[ ! -r $CONFIG ]]; then
+    echo "mac-signed-run: no config at $CONFIG; see the mac-remote skill" >&2
+    exit 78
+fi
+# shellcheck disable=SC1090
+set -a; source "$CONFIG"; set +a
+
+if ! command -v with-secrets >/dev/null; then
+    echo "mac-signed-run: with-secrets is not on PATH" >&2
+    exit 78
+fi
+
+remote='read -r PW; security unlock-keychain -p "$PW" ~/Library/Keychains/login.keychain-db || { echo "mac-signed-run: keychain unlock failed" >&2; exit 77; }; unset PW; '"$1"
+
+export MSR_REMOTE=$remote MSR_TARGET="$MAC_USER@$MAC_HOST"
+timeout "$timeout_s" with-secrets MAC_LOGIN_PASSWORD -- sh -c '
+    printf "%s\n" "$MAC_LOGIN_PASSWORD" | ssh -o ConnectTimeout=40 -o BatchMode=yes \
+        -o ServerAliveInterval=30 "$MSR_TARGET" "$MSR_REMOTE"
+'

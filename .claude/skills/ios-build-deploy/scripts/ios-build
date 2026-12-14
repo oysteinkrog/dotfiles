@@ -2,7 +2,7 @@
 # Build the iOS app, for the simulator or for a real device.
 #
 #   ios-build sim        compiles, does not sign, runs over ssh
-#   ios-build device     compiles and signs, needs the Mac's login session
+#   ios-build device     compiles and signs, unlocks the keychain in the same session
 #
 # Build for the simulator first when you are checking code. It is the same
 # compiler over the same sources with none of the signing machinery, so a
@@ -15,7 +15,7 @@ set -uo pipefail
 CONFIG="${MAC_REMOTE_ENV:-$HOME/.config/mac-remote.env}"
 MAC_SKILL="$HOME/.claude/skills/mac-remote/scripts"
 MAC_SSH="$MAC_SKILL/mac-ssh"
-MAC_GUI="$MAC_SKILL/mac-gui-run"
+MAC_SIGNED="$MAC_SKILL/mac-signed-run"
 
 if [[ ! -r $CONFIG ]]; then
     echo "ios-build: no config at $CONFIG; see the mac-remote skill" >&2
@@ -54,9 +54,9 @@ echo "building for $target"
 if [[ $target == sim ]]; then
     "$MAC_SSH" -t 1200 "$cmd; echo EXIT=\$?"
 else
-    # Signing needs the login session. Over ssh this fails with
-    # errSecInternalComponent however unlocked the keychain is.
-    "$MAC_GUI" -t 1800 "$cmd" >/dev/null
+    # Signing needs the keychain unlocked in the same ssh session as the build.
+    # An unlock from an earlier call does not carry over (2026-12-14).
+    "$MAC_SIGNED" -t 1800 "$cmd; echo EXIT=\$?"
 fi
 
 summary=$("$MAC_SSH" -t 120 "grep -E 'error:|BUILD SUCCEEDED|BUILD FAILED' $log | tail -20")
@@ -69,7 +69,8 @@ fi
 echo >&2
 echo "ios-build: failed. The full log is $log on the Mac." >&2
 if grep -q 'errSecInternalComponent' <<<"$summary"; then
-    echo "ios-build: that is the login session problem, not the code." >&2
-    echo "           Run mac-unlock-keychain, then build through mac-gui-run." >&2
+    echo "ios-build: that is a keychain problem, not the code." >&2
+    echo "           The build already unlocks in its own session (mac-signed-run)." >&2
+    echo "           On a new Mac, run mac-unlock-keychain once for the partition list." >&2
 fi
 exit 1
