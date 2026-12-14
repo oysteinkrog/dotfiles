@@ -38,10 +38,10 @@ run_with_password() {
 }
 
 echo "unlocking the login keychain"
-run_with_password 'read -r PW; security unlock-keychain -p "$PW" ~/Library/Keychains/login.keychain-db && echo unlocked' || exit 1
+run_with_password 'IFS= read -r PW; security unlock-keychain -p "$PW" ~/Library/Keychains/login.keychain-db && echo unlocked' || exit 1
 
 echo "allowing command line tools to use its keys"
-run_with_password 'read -r PW; security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PW" ~/Library/Keychains/login.keychain-db >/dev/null 2>&1 && echo allowed' || exit 1
+run_with_password 'IFS= read -r PW; security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PW" ~/Library/Keychains/login.keychain-db >/dev/null 2>&1 && echo allowed' || exit 1
 
 echo
 echo "Note: set-key-partition-list is a standing change to the machine. It stops"
