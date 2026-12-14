@@ -58,11 +58,18 @@ Actions (each can be turned off in ~/.config/presence.conf, key=value):
                   remote: CPUWeight back to 20 and the file removed at once. Running
                   builds are never stopped or frozen.
   chrome_away_min=60  read by chrome-idle-close, not here.
-  voice_unload=1  stop voxtype.service when not here (remote or away), and ytring.service
-                  only when away, within one check. The units that were active are
-                  listed in the voice-unloaded file and started again when their state
-                  returns: voxtype on here, ytring on here or remote. (Approved
-                  2026-11-18; ytring runs over RDP since Oystein, 2026-11-28.)
+  voice_unload=1  stop voxtype.service when not here (remote or away), within one check.
+                  The units that were active are listed in the voice-unloaded file and
+                  started again when their state returns (voxtype on here). (Approved
+                  2026-11-18.) ytring.service is never stopped (Oystein, 2026-12-14): a
+                  ytring the old rule stopped is started again on any state.
+  ytring_lock_pause=1
+                  `ytring pause` when the screen locks, `ytring resume` when it
+                  unlocks (Oystein, 2026-12-14). A pause unloads the models from RAM
+                  and VRAM and ends the workers, and the daemon keeps running, so the
+                  hotkey still works (a press ends the pause). Only a pause this
+                  detector made is resumed; one made from the tray or the command
+                  line stays. The ytring-paused file marks ours across restarts.
   app_park=1      close desktop apps that use VRAM and memory after a while in away,
   app_park_min=20 and start them again on here (Oystein, 2026-12-01). The apps are
   app_park_mode=dry-run
@@ -136,9 +143,15 @@ CONF = Path(os.environ.get("PRESENCE_CONF", HOME / ".config/presence.conf"))
 STATE = STATE_DIR / "state"
 VOICE_FILE = STATE_DIR / "voice-unloaded"
 VOICE_UNITS = ("voxtype.service", "ytring.service")
-# The states in which each voice unit stays loaded. Oystein, 2026-11-28: ytring runs
-# over RDP too (on either desktop); voxtype still runs only at the desk.
-VOICE_RUN_STATES = {"voxtype.service": ("here",), "ytring.service": ("here", "remote")}
+# The states in which each voice unit stays loaded. voxtype runs only at the desk.
+# ytring is never stopped (Oystein, 2026-12-14): LockPause unloads its models on lock
+# instead, and a ytring stopped by the old rule comes back on any state.
+VOICE_RUN_STATES = {
+    "voxtype.service": ("here",),
+    "ytring.service": ("here", "remote", "away"),
+}
+YTRING_PAUSE_FILE = STATE_DIR / "ytring-paused"
+YTRING_BINS = (HOME / ".local/bin/ytring", Path("/opt/ytring/current/bin/ytring"))
 LOG = STATE_DIR / "log"
 OVERRIDE = STATE_DIR / "heavy-build.override"
 RDP_PORT = os.environ.get("KRDP_PORT", "3389")
@@ -199,6 +212,7 @@ def read_conf() -> dict[str, str]:
         "fooyin_quit": "1",
         "build_boost": "1",
         "voice_unload": "1",
+        "ytring_lock_pause": "1",
         "app_park": "1",
         "app_park_min": str(APP_PARK_MIN),
         "app_park_mode": "dry-run",
@@ -834,6 +848,84 @@ class Voice:
                 log(f'action=voice-stop unit={u} reason="state {state}"')
             else:
                 log(f"action=voice-stop-failed unit={u} retrying")
+
+
+def ytring_bin() -> str | None:
+    found = shutil.which("ytring")
+    if found:
+        return found
+    return next((str(p) for p in YTRING_BINS if os.access(p, os.X_OK)), None)
+
+
+def ytring_cmd(*args: str) -> str | None:
+    b = ytring_bin()
+    return None if b is None else run(b, *args, timeout=30)
+
+
+def ytring_paused() -> bool | None:
+    """True or False from `ytring status --json`, None when it cannot be read."""
+    out = ytring_cmd("status", "--json")
+    if out is None:
+        return None
+    try:
+        return json.loads(out.splitlines()[-1]).get("state") == "Paused"
+    except (ValueError, IndexError, AttributeError):
+        return None
+
+
+class LockPause:
+    """Pauses ytring while the screen is locked and resumes it on unlock.
+
+    Only a pause made here is resumed: a ytring already paused from the tray or the
+    command line when the screen locks is left paused. A refused pause (a dictation
+    is running) is tried again on the next check.
+    """
+
+    def __init__(self) -> None:
+        self.failed = ""
+
+    def ours(self) -> bool:
+        return YTRING_PAUSE_FILE.exists()
+
+    def mark(self, ours: bool) -> None:
+        if not ours:
+            YTRING_PAUSE_FILE.unlink(missing_ok=True)
+            return
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        YTRING_PAUSE_FILE.write_text(f"{time.time():.0f}\n")
+
+    def note_failure(self, what: str) -> None:
+        if self.failed != what:
+            self.failed = what
+            log(f"action={what}-failed retrying")
+
+    def tick(self, sig: dict, enabled: bool) -> None:
+        locked = sig.get("locked")
+        if locked is None:
+            return
+        if locked:
+            if not enabled or self.ours() or not unit_active("ytring.service"):
+                return
+            if ytring_paused():
+                return  # paused by hand: not ours to resume
+            if ytring_cmd("pause") is not None:
+                self.mark(True)
+                self.failed = ""
+                log('action=ytring-pause reason="screen locked"')
+            else:
+                self.note_failure("ytring-pause")
+            return
+        if not self.ours():
+            return
+        if not unit_active("ytring.service"):
+            self.mark(False)  # a daemon that stopped or restarted is not paused
+            return
+        if ytring_cmd("resume") is not None:
+            self.mark(False)
+            self.failed = ""
+            log('action=ytring-resume reason="screen unlocked"')
+        else:
+            self.note_failure("ytring-resume")
 
 
 # ---------------------------------------------------------------- app park
@@ -1666,6 +1758,7 @@ def main() -> int:
     voice = Voice()
     park = AppPark()
     wall = LockWallpaper()
+    lockp = LockPause()
 
     def stop(*_):
         boost.apply(False, time.time(), "presence-detect stopping")
@@ -1686,7 +1779,7 @@ def main() -> int:
         li = last_local_input()
         if now - last_check >= CHECK_S or li != last_input:
             last_check, last_input = now, li
-            rec = check(now, rec, boost, fy, voice, park, wall)
+            rec = check(now, rec, boost, fy, voice, park, wall, lockp)
             held["rec"] = rec
         time.sleep(1)
 
@@ -1704,6 +1797,7 @@ def check(
     voice: Voice | None = None,
     park: AppPark | None = None,
     wall: LockWallpaper | None = None,
+    lockp: LockPause | None = None,
 ) -> dict:
     """One check: read the signals, step the state, apply the actions. A failed check
     leaves the state unknown, so the boost goes off until a check works again."""
@@ -1722,6 +1816,8 @@ def check(
         fy.tick(now, rec, on(conf, "fooyin_quit"))
         if voice is not None:
             voice.tick(rec, on(conf, "voice_unload"))
+        if lockp is not None:
+            lockp.tick(sig, on(conf, "ytring_lock_pause"))
         if park is not None:
             park.tick(now, rec, conf)
         if wall is not None:
