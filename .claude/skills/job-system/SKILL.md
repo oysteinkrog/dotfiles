@@ -85,6 +85,18 @@ job-wake hook wakes you only when a job *ends*. It never tells you a job has
   after 20 min under 0.25 cores (`event=app-uncap`), but it never stops the
   job: about a third of app runs that sat idle for 10 min got busy again.
 
+**Waiting on a job when your work is about to end** (Oystein, 2026-12-14: wait loops left
+behind by finished sessions blocked the kill of their spaces):
+
+- Do not start a background wait loop on a jobd job (an until-loop on its `.exit` file,
+  `job wait`, `job status`) when your work is about to end. The job runs under jobd and
+  outlives the session, so the loop adds nothing. Hand over the job id instead.
+- A subagent that only waits for a job ends its turn and reports the job id. Its parent
+  or the job's owner follows it up.
+- Before `session-done` or a final report, stop your own background shells, Monitors and
+  subagents with TaskStop. `session-done` lists the ones still running (`claude-bg`) and
+  refuses while real work runs.
+
 ## 3. Killed clients
 
 If a `job submit` client is killed (SIGKILL, a dead tool call) while its job
