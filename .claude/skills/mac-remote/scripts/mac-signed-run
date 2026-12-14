@@ -11,7 +11,11 @@
 # Mac. Unlock plus build in one session signed at once, with nobody at the Mac.
 #
 # The password comes from the secrets store (MAC_LOGIN_PASSWORD), goes over the
-# remote stdin, is unset before the command runs, and is never printed. Run
+# remote stdin, is unset before the command runs, and is never printed.
+# It never reaches the local or ssh command line. On the Mac, `security -p` shows
+# it to other processes for under a second, so do not use this on a Mac with
+# other user accounts. The unlock does not prove the password: on a keychain
+# that is already unlocked, unlock-keychain returns 0 with a wrong one. Run
 # mac-unlock-keychain once on a new Mac for the key partition list.
 #
 # One attempt only: a build is not safe to repeat blindly. Write the build
@@ -42,7 +46,7 @@ if ! command -v with-secrets >/dev/null; then
     exit 78
 fi
 
-remote='read -r PW; security unlock-keychain -p "$PW" ~/Library/Keychains/login.keychain-db || { echo "mac-signed-run: keychain unlock failed" >&2; exit 77; }; unset PW; '"$1"
+remote='IFS= read -r PW; security unlock-keychain -p "$PW" ~/Library/Keychains/login.keychain-db || { echo "mac-signed-run: keychain unlock failed" >&2; exit 77; }; unset PW; '"$1"
 
 export MSR_REMOTE=$remote MSR_TARGET="$MAC_USER@$MAC_HOST"
 timeout "$timeout_s" with-secrets MAC_LOGIN_PASSWORD -- sh -c '
