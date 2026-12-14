@@ -6,3 +6,5 @@ Type=oneshot
 Environment=PATH=%h/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/bin/agent-hub-poll %i
 TimeoutStartSec=2min
+# No token here: the script reads it from the agent user's 0600 file at each run.
+UMask=0077
