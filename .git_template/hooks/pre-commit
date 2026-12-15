@@ -110,6 +110,15 @@ fi
 # commit reflects the cleaned content (otherwise the index has the old
 # whitespace and the working tree is left dirty after commit).
 for FILE in `exec git diff-index --check --cached $against -- | sed '/^[+-]/d' | sed -r 's/:[0-9]+:.*//' | uniq` ; do
+    # Never rewrite a binary file. git can see a PDF as text (no NUL byte
+    # near the start), and stripping its "whitespace" breaks it: on
+    # 2026-12-15 this removed 55 bytes from a PDF and broke its fonts.
+    case "$(file -b --mime-encoding "$FILE" 2>/dev/null)" in
+        binary) continue ;;
+    esac
+    case "$FILE" in
+        *.pdf|*.png|*.jpg|*.jpeg|*.gif|*.ico|*.woff|*.woff2|*.ttf|*.otf|*.zip|*.gz) continue ;;
+    esac
     sed -i 's/[[:space:]]*$//' "$FILE"
     git add "$FILE"
 done
