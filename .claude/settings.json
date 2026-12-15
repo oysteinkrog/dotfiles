@@ -505,7 +505,8 @@
     "cowork-plugin-management@inline": false,
     "claude-seo@agricidaniel-claude-seo": true,
     "cc-plugin-you-should-know@builtin": true,
-    "agent-hub@agent-hub-plugins": true
+    "agent-hub@agent-hub-plugins": true,
+    "cc-plugin-agents-md@builtin": true
   },
   "extraKnownMarketplaces": {
     "ui-ux-pro-max-skill": {

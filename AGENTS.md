@@ -1,8 +1,8 @@
 # Machine notes for work under ~
 
-Machine-level notes for work under `~`. Claude Code reads its global rules from
-`~/.claude/CLAUDE.md`, including multi-agent orchestration, secrets and the writing contract.
-Codex and opencode read a shorter, tool-neutral copy from `~/.dotfiles/.codex/AGENTS.md`.
+Machine-level notes for work under `~`. The global rules for every harness, including
+multi-agent orchestration, secrets and the writing contract, are in `~/.dotfiles/agents/AGENTS.md`.
+Codex and opencode read it through links, and `~/.claude/CLAUDE.md` imports it.
 
 ## Grove worktree manager
 

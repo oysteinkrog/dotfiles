@@ -276,9 +276,10 @@ if [ -n "$native_linux" ]; then
     link_one "$dir/$item" "$HOME/$item"
   done
 
-  # Short tool-neutral global rules for Codex and opencode (Claude Code reads ~/.claude/CLAUDE.md).
-  link_one "$dir/.codex/AGENTS.md" "$HOME/.codex/AGENTS.md"
-  link_one "$dir/.codex/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"
+  # One global rule file for every harness: Codex and opencode read these links, and
+  # ~/.claude/CLAUDE.md imports agents/AGENTS.md with an @ line.
+  link_one "$dir/agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
+  link_one "$dir/agents/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"
 
   # Per-machine files from the machine profile in the private Life repo (see setup/lib.sh).
   host="${DOTFILES_HOST:-$(hostnamectl hostname 2>/dev/null || cat /etc/hostname)}"
@@ -309,7 +310,8 @@ if [ -n "$native_linux" ]; then
   if [ -f "$host_dir/agents.md" ]; then
     echo ""
     echo "=== Linking the agent machine notes for $host ==="
-    # Machine facts for agents (data corpora, paths). ~/.claude/CLAUDE.md imports this link.
+    # Machine facts for agents (data corpora, paths). ~/.claude/CLAUDE.md imports this link;
+    # other harnesses read it by hand (agents/AGENTS.md says when).
     link_one "$host_dir/agents.md" "$HOME/.config/agent-machine/AGENTS.md"
   fi
   if [ -f "$host_dir/voxtype.toml" ]; then
