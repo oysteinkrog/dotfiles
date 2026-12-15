@@ -108,6 +108,12 @@ same gate on anything about to reach a person and hands back findings on failure
   have its manager interview him), with the question, the options and a recommendation. A
   "waiting for Oystein" line in a state file, PR body, report or status page does not count
   as asking. Do not leave a PR open, or a session idle, on the hope that he will notice.
+- **Acknowledge Slack asks right away.** Oystein, 2026-12-15: when someone asks for
+  something in Slack and you start working on the answer, first post a short reply in
+  that thread or DM saying you have seen it and started looking into it (for example
+  "Ser på det nå" or "Looking into it now"). Then send the real answer when it is ready.
+  The person should never wonder whether the ask was seen. Mark it as sent by Claude, as
+  usual.
 - **Real work, honest status.** Oystein, 2026-12-14, after an audit of the pr-backlog
   session: the work is merged, working capability, and process exists only to serve it.
   - A status claim names its source and is checked live at the time of writing (GitHub,
