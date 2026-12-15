@@ -6,7 +6,7 @@ description: Start and manage an execution swarm of Claude Code teammates that e
 # Swarm (Execution)
 
 Start and manage an **execution swarm** — Claude Code teammates implementing beads from
-`br` (beads_rust). See "Multi-agent work" in `~/.claude/CLAUDE.md` and the
+`br` (beads_rust). See "Multi-agent work" in `~/.dotfiles/agents/AGENTS.md` and the
 `agent-fungibility` skill for why execution teammates are terminal/fungible (NOT continued
 with `SendMessage`).
 

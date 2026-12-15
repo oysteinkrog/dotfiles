@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse hook for Bash. Blocks two commands that ~/.claude/CLAUDE.md
+# PreToolUse hook for Bash. Blocks two commands that ~/.dotfiles/agents/AGENTS.md
 # lists as hard "never" rules for agents:
 #
 #   bv (no --robot-* flag)   opens the TUI and hangs the agent.

@@ -128,7 +128,7 @@ def main():
         "then run it from an empty folder with the tools off:\n\n"
         f"  {BOUNDED}\n\n"
         "Why: with tools on, reviews read 264k to 342k tokens each (2026-11-01).\n"
-        "Rule source: ~/.claude/CLAUDE.md, model table. For a deliberate exception\n"
+        "Rule source: ~/.dotfiles/agents/AGENTS.md, model table. For a deliberate exception\n"
         "append `# noqa: astra-guard` and say why.\n"
     )
     return 2

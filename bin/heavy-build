@@ -716,7 +716,7 @@
 # event=local-queue-used with the reason. HB_JOB_CMD names another client (tests).
 #
 # It sets no target dir or build dir. ~/.cargo/config.toml sets
-# build.build-dir; see ~/.claude/CLAUDE.md "Builds".
+# build.build-dir; see ~/.dotfiles/agents/AGENTS.md "Builds".
 set -uo pipefail
 # The whole script is one { } block, so bash parses all of it before running
 # any of it. bash reads a script as it goes: if the file is rewritten in place
