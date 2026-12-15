@@ -121,6 +121,16 @@ turn ended under 50 minutes ago (the cache is still warm), and it has a wakeup o
 reloads the summary and not the whole context. This can add a minute or two to a freeze. The
 freeze output lists them under `compacted`; `FREEZE_COMPACT=0` turns it off.
 
+## Freeze your own space
+
+`space-freeze-self` (2026-12-15): run it as the last command of your turn to have your own
+space frozen after the turn ends. It refuses now, and queues nothing, if anything else would
+block the freeze: a left-behind job, another agent working, a `/goal`, or a wakeup or cron job
+under 55 minutes away. Otherwise a detached unit waits until your terminal has been idle for
+20 s and freezes the space. `--dry-run` only checks. Log:
+`~/.local/state/space-freeze/self-<space>.log`. Clipboard holders (`wl-copy`, `xclip`, `xsel`)
+no longer count as jobs (herdr-helm e27a978).
+
 ## Wake a frozen session for one job
 
 A SendMessage to a frozen session fails with "not reachable". Do not stop there: wake it.
