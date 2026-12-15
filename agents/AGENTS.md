@@ -60,7 +60,6 @@ himself, which always wins.
 - **No editorial markup in documents.** Never strikethrough or correction annotations. Git
   history handles that. Documents show the current correct state only.
 - **One question at a time**, unless the answers are genuinely independent.
-- **Never estimate time or effort.** Measured times (a build took 44 s) are fine.
 
 **Before sending, publishing or handing over anything written for a person, load the
 `plain-language` skill.** It carries the full rule set, the banned-shapes table and the
