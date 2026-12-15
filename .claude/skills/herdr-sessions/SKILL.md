@@ -131,6 +131,13 @@ under 55 minutes away. Otherwise a detached unit waits until your terminal has b
 `~/.local/state/space-freeze/self-<space>.log`. Clipboard holders (`wl-copy`, `xclip`, `xsel`)
 no longer count as jobs (herdr-helm e27a978).
 
+A `/goal` holds a space, and only typed input clears it. A session that has handed its
+goal's work over in writing ends its own goal with
+`session-done --note "..." --handover "<who owns it now, or why it is met>" --clear-goal`
+(2026-12-15). After the turn ends, session-reaper types `/goal clear` into its terminal (this
+does not cancel the done record) and then judges the space as usual. `--handover none` is
+refused.
+
 ## Wake a frozen session for one job
 
 A SendMessage to a frozen session fails with "not reachable". Do not stop there: wake it.
