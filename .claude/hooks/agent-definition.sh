@@ -7,6 +7,23 @@
 # For a scheduled agent (its file has a **Runs:** line) it also prints the agent's memory:
 # the working state file, the inbox and the ee brief in ~/.local/share/agents/<name>/.
 set -u
+# A `claude -p` call (an oracle or review run from inside an agent's terminal or run) is not
+# the agent: it inherits AGENT_RUN and HC_TERMINAL_ID, and with the identity loaded it acted
+# as manager-ci on 2026-12-15 (posted a CI clear, sent messages, emptied the inbox). Print mode
+# gets no identity. Walk up to the claude process and look for -p / --print in its argv.
+p=$PPID
+for _ in 1 2 3 4 5 6; do
+  [ -r "/proc/$p/cmdline" ] || break
+  mapfile -d '' argv < "/proc/$p/cmdline"
+  if printf '%s\n' "${argv[@]}" | grep -q -E '(^|/)claude(\.exe)?$|claude-code|@anthropic-ai/claude'; then
+    for a in "${argv[@]}"; do
+      case "$a" in -p|--print) exit 0 ;; --) break ;; esac
+    done
+    break
+  fi
+  p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null) || break
+  [ -n "$p" ] && [ "$p" -gt 1 ] || break
+done
 AP=$HOME/bin/agent-paths
 [ -x "$AP" ] || exit 0
 norm() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:]]+/-/g; s/-[0-9a-f]{4}$//'; }
