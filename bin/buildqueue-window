@@ -35,8 +35,12 @@ EOF
 
 # One fetch process for the life of the window, writing the file the widget reads. It
 # stops when this script exits (it watches its parent), or on the trap below.
-"$HOME/bin/buildqueue-fetch" --serve "$dir/queue.json" 5 &
-fetch=$!
-trap 'kill "$fetch" 2>/dev/null' EXIT INT TERM
+# buildqueue-fetch.service keeps queue.json fresh even with this window closed (the other desktop
+# reads it over ssh). Start a fetcher of our own only when that service is not running.
+if ! systemctl --user is-active --quiet buildqueue-fetch.service; then
+  "$HOME/bin/buildqueue-fetch" --serve "$dir/queue.json" 5 &
+  fetch=$!
+  trap 'kill "$fetch" 2>/dev/null' EXIT INT TERM
+fi
 # The widget reads queue.json with XMLHttpRequest, which needs this for a local file.
 QML_XHR_ALLOW_FILE_READ=1 dbus-run-session --config-file="$dir/bus.conf" -- plasmawindowed org.oysteinkrog.buildqueue

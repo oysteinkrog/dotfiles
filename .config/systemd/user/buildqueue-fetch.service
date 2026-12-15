@@ -1,0 +1,17 @@
+[Unit]
+Description=Build Queue data (buildqueue-fetch --serve), also when the Build Queue window is closed
+# The window (bin/buildqueue-window) used to start the fetcher itself, so a machine whose window was
+# closed (home while away) stopped writing queue.json, and the other desktop's panel showed it stale.
+# The window now leaves the fetching to this service when it is active.
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/mkdir -p %t/buildqueue
+ExecStart=%h/bin/buildqueue-fetch --serve %t/buildqueue/queue.json 5
+Restart=on-failure
+RestartSec=10
+Nice=10
+Slice=background.slice
+
+[Install]
+WantedBy=default.target
