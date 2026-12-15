@@ -59,6 +59,14 @@ elif [ "$(realpath "$HOME/.claude/CLAUDE.md")" = "$(realpath "$DOTFILES/.claude/
 else
   fail "~/.claude is not the dotfiles .claude"
 fi
+# One global rule file for every harness (agents/AGENTS.md).
+for link in "$HOME/.codex/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"; do
+  if [ "$(realpath "$link" 2>/dev/null)" = "$(realpath "$DOTFILES/agents/AGENTS.md")" ]; then
+    ok "${link#$HOME/} -> agents/AGENTS.md"
+  else
+    fail "${link#$HOME/} does not link to agents/AGENTS.md (run install.sh)"
+  fi
+done
 
 step "verify: commands"
 for c in git gh fish nvim rg fd jq paru rustup cargo uv node npm codex claude cass br docker tailscale frankenterm-gui localbuild; do
