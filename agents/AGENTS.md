@@ -353,6 +353,13 @@ These rules hold whether or not a skill is loaded:
   files does not stop it. On 2026-11-01 two reviews run that way read 264k and 342k
   tokens instead of about 60k.
 
+  **A `claude -p` oracle or review call runs with its tools off**, from an empty folder:
+  `claude -p --model claude-fable-5-2 --tools "" --strict-mcp-config < prompt.md`. A
+  Claude subagent (`Agent` tool) is the other safe form. On 2026-12-15 a Fable review run
+  with `claude -p` from manager-ci's account had every tool, and it acted as manager-ci:
+  it posted a CI clear, sent messages and emptied the inbox. The identity hook now skips
+  print mode, but the tools are still the account's.
+
   Why Astra first (Oystein, 2026-10-24): the Claude accounts were near their weekly limits
   while the three OpenAI accounts sat at 0% to 21% with reset credits unused. Astra never
   runs above `medium` effort without a reason, and never on the whole tree: on 2026-10-22
