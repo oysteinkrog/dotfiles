@@ -13,6 +13,7 @@ says so, hands over its open items, and its space is killed through space-kill (
   session-reaper judge SID                        Sonnet reads the transcript tail, says done or not
 
   session-done --note TEXT [--handover TEXT] [--oystein TEXT]   run by a session on itself
+  session-done --note TEXT --handover TEXT --clear-goal          also end its own /goal after the turn
   session-done --not-done --why TEXT [--days N]                 "not done, ask again later"
   session-done --clear                                          drop this session's record
 
@@ -212,6 +213,8 @@ def is_typed_user(e):
         return False
     c = (e.get("message") or {}).get("content")
     if isinstance(c, str):
+        if c.strip() == "/goal clear":
+            return False  # sent by session-done --clear-goal, not a person
         return not c.startswith("<local-command") and not c.startswith("<command-name>")
     if isinstance(c, list):
         return any(isinstance(b, dict) and b.get("type") == "text" for b in c)
@@ -729,6 +732,21 @@ def kill_now(sid, space, max_wait=900):
     tr = transcript_of(sid)
     t0 = now()
     quiet_since = None
+    rec0 = done_record(sid) or {}
+    if rec0.get("clear_goal") and rec0.get("terminal"):
+        # session-done --clear-goal (Oystein, 2026-12-15): the session handed its /goal's work
+        # over in writing, so end the goal for it. Wait up to 2 min for the turn to end; send
+        # anyway after that (Claude Code queues it, and a goal's Stop hook may keep the turn going).
+        w0 = now()
+        while now() - w0 < 120:
+            if (term_info(rec0["terminal"]).get("status") or {}).get("state") not in ("working", "blocked"):
+                break
+            time.sleep(5)
+        rc, _, err = sh(["hc", "send", rec0["terminal"], "/goal clear"], 30)
+        log("goal-cleared" if rc == 0 else "goal-clear-failed", session=sid, space=space,
+            handover=rec0.get("handover"), err=(err or "")[:200])
+        if not done_now_on():
+            return 0  # kill-at-once is off: the next reaper tick judges the space
     while now() - t0 < max_wait:
         time.sleep(5)
         rec = done_record(sid)
@@ -917,6 +935,8 @@ def session_done(argv):
     ap.add_argument("--why", help="with --not-done: what it still waits for")
     ap.add_argument("--days", type=float, default=ASK_AGAIN_DAYS, help="with --not-done: ask again after this many days")
     ap.add_argument("--clear", action="store_true")
+    ap.add_argument("--clear-goal", action="store_true",
+                    help="also end this session's own /goal once the turn ends; needs a real --handover")
     ap.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     a = ap.parse_args(argv)
     sid = a.session
@@ -963,8 +983,13 @@ def session_done(argv):
               "Then run session-done again.")
         log("done-refused", session=sid, real=[i.get("cmd", "")[:200] for i in bg["real"]])
         sys.exit(1)
+    if a.clear_goal and (not a.handover or a.handover.strip().lower() in ("", "none")):
+        sys.exit("session-done --clear-goal needs --handover naming who now owns the goal's work "
+                 "(or why it is met or no longer wanted)")
+    if a.clear_goal and not term:
+        sys.exit("session-done --clear-goal needs HC_TERMINAL_ID (run it inside a herdr-core terminal)")
     rec = {"session": sid, "at": iso(), "note": a.note, "handover": a.handover, "oystein": a.oystein,
-           "terminal": term, "cwd": os.getcwd()}
+           "terminal": term, "cwd": os.getcwd(), "clear_goal": bool(a.clear_goal)}
     with open(f"{DONE}/{sid}.json", "w") as f:
         json.dump(rec, f, indent=1)
     try:
@@ -976,7 +1001,7 @@ def session_done(argv):
     log("done", session=sid, note=a.note, handover=a.handover, oystein=a.oystein)
     space = (term_info(term).get("labels") or {}).get("herdr.space") if term else None
     started = False
-    if space and done_now_on() and not os.environ.get("SESSION_DONE_NO_KILL"):
+    if space and (done_now_on() or a.clear_goal) and not os.environ.get("SESSION_DONE_NO_KILL"):
         rc, _, err = sh(["systemd-run", "--user", "--collect", "--quiet", f"--unit=session-reaper-now-{sid[:8]}",
                          sys.executable, os.path.realpath(__file__), "kill-now", sid, space], 30)
         started = rc == 0
@@ -989,6 +1014,8 @@ def session_done(argv):
             print(f"  {who}: {(i.get('cmd') or '')[:160]}  [{i.get('why')}]")
         print("Stop each with TaskStop (or `kill` on those PIDs, which this session started) before you end "
               "your turn. A jobd job runs on under jobd without them. The kill stops any that are left.")
+    if a.clear_goal:
+        print("session-done: your /goal is cleared for you once this turn ends (handover: " + a.handover[:120] + ").")
     if started:
         print("session-done: recorded. This space is killed (revivable, transcript kept) as soon as this turn "
               "ends, if nothing holds it (no /goal, /loop, jobd job, background real work or open PR). "
