@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detect two commands that ~/.claude/CLAUDE.md says agents must never run:
+"""Detect two commands that ~/.dotfiles/agents/AGENTS.md says agents must never run:
 
   bv                      without a --robot-* flag: opens the TUI and hangs.
   cass index --semantic   holds whole conversations in memory while embedding.

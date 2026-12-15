@@ -28,7 +28,7 @@ Oystein's local secrets are in **two owned files** (work and personal), built in
 | `~/.config/fish/functions/with-secrets.fish` | The `with-secrets` helper. |
 | `~/.config/fish/conf.d/secrets.fish` | Auto-loader (DISABLED — do not re-enable). |
 | `~/.config/fish/conf.d/secrets.fish.disabled` | Backup of the old auto-loader (for rollback only). |
-| `~/bin/refresh-secrets-list` | Regenerates the key list in `~/.claude/CLAUDE.md`. |
+| `~/bin/refresh-secrets-list` | Regenerates the key list in `~/.dotfiles/agents/AGENTS.md`, the global agent rules. |
 
 ## How to read a secret
 
@@ -77,7 +77,7 @@ Pick the owner first: work (Initial Force, Swing Catalyst, a company account or 
 echo 'NEW_KEY=value' >> ~/.config/secrets/work.env     # or personal.env
 secrets-build && refresh-secrets-list
 ```
-`secrets-build` refuses a key that is already in either file, and then writes nothing. `refresh-secrets-list` regenerates the key list in `~/.claude/CLAUDE.md` (and `~/.codex/AGENTS.md` if present).
+`secrets-build` refuses a key that is already in either file, and then writes nothing. `refresh-secrets-list` regenerates the key list in `~/.dotfiles/agents/AGENTS.md`, which Claude Code imports and Codex and opencode read through links.
 
 **Rotate:** edit the value in `work.env` or `personal.env`, then `secrets-build`. New `secret` and `with-secrets` calls pick it up at once. `secret` warns on stderr when a source file is newer than `.env`.
 

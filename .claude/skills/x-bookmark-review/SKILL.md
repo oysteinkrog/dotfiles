@@ -101,7 +101,7 @@ One entry per bookmark:
 Skipped bookmarks get one line under a `## Skipped` heading at the end of the run's
 entries: `- <url> @handle: reason`.
 
-Follow the writing rules in `~/.claude/CLAUDE.md` (plain language, no em dashes, no
+Follow the writing rules in `~/.dotfiles/agents/AGENTS.md` (plain language, no em dashes, no
 hype words). Write in English.
 
 ## Backlog

@@ -34,7 +34,7 @@ Low and medium findings that just get a SEC card need no review. Write them plai
 
 Use a model that did not find the issue, so it is not anchored on your view.
 
-- **Default:** Astra, through the bounded command in `~/.claude/CLAUDE.md` (effort
+- **Default:** Astra, through the bounded command in `~/.dotfiles/agents/AGENTS.md` (effort
   `medium`, tools off, one `prompt.md`).
 - **Add Fable 5.2** when the decision is a breach call, a customer or authority notice, or
   a key rotation that breaks shipped clients.

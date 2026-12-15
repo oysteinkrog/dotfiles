@@ -6,6 +6,6 @@
 # stay in <workspace>/target, are reused by every build of that checkout, and
 # go away with the worktree. Without CARGO_TARGET_DIR this is cargo's default
 # layout. A repo's own .cargo/config.toml and the CARGO_BUILD_BUILD_DIR
-# variable override this. See ~/.claude/CLAUDE.md, section "Builds".
+# variable override this. See ~/.dotfiles/agents/AGENTS.md, section "Builds".
 [build]
 build-dir = "{workspace-root}/target"

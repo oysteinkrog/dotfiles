@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse hook for Bash. Enforces the "Builds" rules in ~/.claude/CLAUDE.md.
+# PreToolUse hook for Bash. Enforces the "Builds" rules in ~/.dotfiles/agents/AGENTS.md.
 #
 # Blocks (exit 2):
 #   build_dir    CARGO_BUILD_BUILD_DIR or `--config build.build-dir=...` set by
@@ -93,7 +93,7 @@ cargo's intermediate files in the workspace's own target dir, so they are
 reused and removed with the worktree. An override makes a new 20 to 40 GiB tree.
 Setting CARGO_TARGET_DIR is fine; it now moves only the final binaries.
 
-Use instead: heavy-build cargo <subcommand> ...   (see ~/.claude/CLAUDE.md, "Builds")
+Use instead: heavy-build cargo <subcommand> ...   (see ~/.dotfiles/agents/AGENTS.md, "Builds")
 EOF
       ;;
     tmp)
@@ -133,7 +133,7 @@ the desktop into swap. Run it through the queue instead:
                    (long ones: job submit --detach -- <command>)
 A systemd unit around the queued command is fine, for example
   systemd-run --user --unit=<name> --collect --same-dir heavy-build <command>
-See ~/.claude/CLAUDE.md, "Builds". If this is deliberate, append # noqa: build-guard.
+See ~/.dotfiles/agents/AGENTS.md, "Builds". If this is deliberate, append # noqa: build-guard.
 EOF
       ;;
     *)
@@ -146,7 +146,7 @@ fi
 msg=
 warn=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "warn" && $2 == "no_wrapper"' | head -1 | cut -f3-)
 if [[ -n $warn ]]; then
-  msg="build-guard: this looks like a heavy build without heavy-build ($warn). Machine rule (~/.claude/CLAUDE.md, \"Builds\"): run every cargo build/test/check/clippy, dotnet build/test and tools/wine/run-tests.sh as \`heavy-build <command>\`. It takes the shared build lock, so it may wait. For a build that can wait or take over 10 minutes, do not use a Claude background shell; start it with \`systemd-run --user --unit=<name> --collect --same-dir heavy-build <command>\` and follow it with \`journalctl --user -u <name> -f\`. The command was allowed this time."
+  msg="build-guard: this looks like a heavy build without heavy-build ($warn). Machine rule (~/.dotfiles/agents/AGENTS.md, \"Builds\"): run every cargo build/test/check/clippy, dotnet build/test and tools/wine/run-tests.sh as \`heavy-build <command>\`. It takes the shared build lock, so it may wait. For a build that can wait or take over 10 minutes, do not use a Claude background shell; start it with \`systemd-run --user --unit=<name> --collect --same-dir heavy-build <command>\` and follow it with \`journalctl --user -u <name> -f\`. The command was allowed this time."
   # dotnet run/build/test start a Roslyn compiler server (VBCSCompiler) that
   # outlives the command, and later heavy-build builds can end up using it.
   # On 2026-10-11 one started by an unwrapped `dotnet run` held 12.7 GB and

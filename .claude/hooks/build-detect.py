@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detect build commands that break the "Builds" rules in ~/.claude/CLAUDE.md.
+"""Detect build commands that break the "Builds" rules in ~/.dotfiles/agents/AGENTS.md.
 
 Reads the shell command from BUILD_GUARD_COMMAND and the PreToolUse payload's
 cwd from BUILD_GUARD_CWD. Prints one line per finding,
