@@ -32,6 +32,17 @@ Nothing changes for you. If jobd does not answer, heavy-build prints one
 warning line and uses its own queue, so a build never fails because jobd is
 down.
 
+A build that does not go through `heavy-build` or `job submit` runs outside
+jobd: no memory check before it starts, no limits, and jobd cannot see it. A
+`codex exec` sandbox is one such case: a build or test it runs for you (cargo,
+dotnet, nvcc) is outside jobd. On
+2026-12-16 an nvcc build in a Codex sandbox used 12 GB outside the queue. Tell
+Codex to call `heavy-build` for builds and tests, or run the build yourself.
+
+Give a real memory estimate for a big job. One job that uses 3 to 5 times its
+estimate (seen three times on 2026-12-16: 5.7 GB declared, 23 GB used) holds
+the whole desktop at a pressure pause for 20 to 30 minutes.
+
 ## 2. Long builds: `job submit --detach`
 
 This replaces the `systemd-run ... heavy-build` wrapper in the heavy-build
