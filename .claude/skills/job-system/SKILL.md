@@ -45,7 +45,7 @@ the whole desktop at a pressure pause for 20 to 30 minutes. Since 2026-12-16,
 jobd on the office writes a note in the job's log and sends an inbox note to
 your session (copy to manager-office) when a job passes 2 times its estimate
 and is at least 4 GiB over it. Nothing is stopped. When you get one, pass the
-real peak with `--mem` next time.
+real peak next time with `--est MEM_GIB,CORES,WALL_S`.
 
 ## 2. Long builds: `job submit --detach`
 
