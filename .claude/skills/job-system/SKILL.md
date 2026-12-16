@@ -41,7 +41,11 @@ Codex to call `heavy-build` for builds and tests, or run the build yourself.
 
 Give a real memory estimate for a big job. One job that uses 3 to 5 times its
 estimate (seen three times on 2026-12-16: 5.7 GB declared, 23 GB used) holds
-the whole desktop at a pressure pause for 20 to 30 minutes.
+the whole desktop at a pressure pause for 20 to 30 minutes. Since 2026-12-16,
+jobd on the office writes a note in the job's log and sends an inbox note to
+your session (copy to manager-office) when a job passes 2 times its estimate
+and is at least 4 GiB over it. Nothing is stopped. When you get one, pass the
+real peak with `--mem` next time.
 
 ## 2. Long builds: `job submit --detach`
 
