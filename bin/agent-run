@@ -252,7 +252,12 @@ app() { hc get "$1" --json 2>/dev/null | jq -r '.status.app // empty'; }
 # Under sudo hc may see `sudo` as the terminal's program, so for another user a Claude that
 # agent-run started (it has --session-id) also counts.
 has_claude() {
-  [ "$(app "$1")" = claude-code ] || { [ -n "$RUNAS" ] && pgrep -u "$RUNAS" -f -- '--session-id ' >/dev/null; }
+  [ "$(app "$1")" = claude-code ] && return 0
+  [ -n "$RUNAS" ] || return 1
+  # castor mounts /proc with hidepid=invisible, so this user cannot see the agent's
+  # processes: look as the agent's user. Any Claude of that user counts, also one that runs
+  # through aiolos-rc or was resumed without --session-id (a run left open, 2026-12-16).
+  sudo -n -u "$RUNAS" pgrep -u "$RUNAS" -f -- '--session-id |/claude/versions/|aiolos-rc' >/dev/null
 }
 
 # End the Claude in terminal $1: ctrl+c twice exits an idle Claude Code (a pasted /exit is
