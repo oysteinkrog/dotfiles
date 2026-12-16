@@ -260,6 +260,13 @@ has_claude() {
   sudo -n -u "$RUNAS" pgrep -u "$RUNAS" -f -- '--session-id |/claude/versions/|aiolos-rc' >/dev/null
 }
 
+# The session id of the agent's open Claude (another user: looked up as that user), else empty.
+live_sid() {
+  [ -n "$RUNAS" ] || return 0
+  sudo -n -u "$RUNAS" pgrep -a -u "$RUNAS" -f -- '--session-id ' 2>/dev/null \
+    | grep -o -- '--session-id [0-9a-f-]*' | head -1 | cut -d' ' -f2
+}
+
 # End the Claude in terminal $1: ctrl+c twice exits an idle Claude Code (a pasted /exit is
 # sent as a chat message, seen 2026-11-26); ctrl+d twice as the fallback.
 end_claude() {
@@ -332,11 +339,15 @@ status running
 
 # A Claude still open from an earlier run: end it when idle, skip this run when it is busy.
 if has_claude "$T"; then
+  # Judge the Claude that is open, not the last run's id: a failed launch leaves an id with
+  # no transcript, which reads as "working" and skipped every run (manager-rigs, 2026-12-16).
+  SID=$(live_sid)
   case $(state "$T") in
     done|idle) log "ending the Claude left open in $T"; end_claude "$T";;
     *) result "the Claude in $T is $(state "$T"); run skipped" 0;;
   esac
   ! has_claude "$T" || result "the Claude in $T did not exit; run skipped" 1
+  SID=
 fi
 
 START=$(date +%s)
