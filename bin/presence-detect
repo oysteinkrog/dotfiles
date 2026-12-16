@@ -887,6 +887,17 @@ class LockPause:
     def ours(self) -> bool:
         return YTRING_PAUSE_FILE.exists()
 
+    def stale(self) -> bool:
+        """True when the marker was written before ytring.service last started."""
+        out = run("systemctl", "--user", "show", "ytring.service", "-p",
+                  "ActiveEnterTimestamp", "--timestamp=unix")
+        try:
+            started = float((out or "").split("@", 1)[1])
+            marked = float(YTRING_PAUSE_FILE.read_text().split()[0])
+        except (IndexError, ValueError, OSError):
+            return False
+        return marked < started
+
     def mark(self, ours: bool) -> None:
         if not ours:
             YTRING_PAUSE_FILE.unlink(missing_ok=True)
@@ -904,8 +915,16 @@ class LockPause:
         if locked is None:
             return
         if locked:
-            if not enabled or self.ours() or not unit_active("ytring.service"):
+            if not enabled or not unit_active("ytring.service"):
                 return
+            if self.ours():
+                # A marker older than the daemon's start is stale: ytring restarted while
+                # locked (an update pass did this on 2026-12-16 at 11:53), so the new
+                # daemon is not paused and holds its models in VRAM. Pause it again.
+                if not self.stale():
+                    return
+                self.mark(False)
+                log('action=ytring-pause-marker-stale reason="daemon restarted while locked"')
             if ytring_paused():
                 return  # paused by hand: not ours to resume
             if ytring_cmd("pause") is not None:
