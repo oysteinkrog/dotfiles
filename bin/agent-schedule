@@ -17,6 +17,8 @@ set -uo pipefail
 LIFE=$HOME/work/life; [ -d "$LIFE/agents" ] || LIFE=$HOME/projects/life
 U=$HOME/.config/systemd/user
 case $(hostnamectl hostname 2>/dev/null || hostname) in
+  *home*) here=home ;;
+  *office*) here=office ;;
   *) here=$( [ "$LIFE" = "$HOME/work/life" ] && echo office || echo home );;
 esac
 
