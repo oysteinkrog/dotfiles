@@ -155,6 +155,15 @@ desktop. Tell jobd what your job needs:
 - A job that does not use the GPU: pass `--est-vram 0` to `job submit`. It is
   then charged no VRAM. For a job that is not MotionCatalyst,
   `CUDA_VISIBLE_DEVICES=-1` does the same.
+- **Wine tests are the exception:** for a Wine test run (class `wine-run-tests`,
+  also a wrapper script that runs `tools/wine/run-tests.sh`), `--est-vram 0`
+  alone is not used: jobd charges it at least 1 GiB, because Wine opens the
+  NVIDIA driver unless the tests use software Vulkan, and jobd cannot see what a
+  wrapper script sets inside itself. It is charged nothing only when you call
+  `tools/wine/run-tests.sh` directly, with `--est-vram 0` and the lavapipe
+  CPU-only marker in the environment you submit from. The job's `vram-floor`
+  wait reason lists the marker's variables; the full rules are in
+  `lavapipe_only()` in `jobd/estimate.py`.
 - **MotionCatalyst under Wine: never set `CUDA_VISIBLE_DEVICES=-1`.** MC
   crashes at startup with it (vkCreateDevice exception 0xc0000005, seen
   2026-11-06). For an MC run that does no GPU work, use `--est-vram 0`.
