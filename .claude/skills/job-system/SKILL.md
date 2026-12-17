@@ -177,8 +177,9 @@ desktop. Tell jobd what your job needs:
   `job submit --gpu-alone --est-vram <GiB> --est MEM,CORES,WALL -- <cmd>`. Office
   only, never routed; `--est-vram` above 0 is required; wall at most 1800 s (exit
   124 past it). One at a time. It starts only when no running job holds VRAM and
-  no outside program holds 256 MiB or more. After 5 minutes of waiting on jobd's
-  own GPU jobs, new VRAM jobs stop starting until it has run. While it runs, VRAM
+  no outside program holds 256 MiB or more (the desktop and ytring.service do not
+  count). After 5 minutes of waiting on jobd's own GPU jobs, new VRAM jobs stop
+  starting until it has run, but only until it has waited 30 minutes in all. While it runs, VRAM
   jobs wait with a `gpu-alone:` reason. kpp critical jobs always go first. At most
   4 h of gpu-alone time per day (`job report` shows today's total). Events:
   `event=gpu-alone-start` (with `wait_secs`, `drain_secs`) and `gpu-alone-end`.
