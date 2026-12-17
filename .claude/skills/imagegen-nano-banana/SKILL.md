@@ -7,6 +7,9 @@ description: |
   image with gemini", "use nano banana", "nano banana pro", "google image gen",
   "imagen alternative"). Wraps the v1beta generateContent REST API in a small
   bash script. Supports up to 14 reference images for blending and 4K output.
+  For many images (tens to thousands) use bin/nb-bulk: Vertex AI live mode with
+  429 backoff, or Vertex batch prediction at half price ("bulk", "batch",
+  "hundreds of images", "nano banana 3", "gemini-nano-banana-3").
 allowed-tools:
   - Bash
   - Read
