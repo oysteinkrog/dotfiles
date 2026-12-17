@@ -1,0 +1,250 @@
+#!/usr/bin/env -S uv run -q --no-project --with google-genai --with pillow python
+"""nb-bulk: many Nano Banana images through Vertex AI, live or batch.
+
+Input: a JSONL file, one job per line:
+  {"key": "TOP-01_01", "prompt": "...", "images": ["optional/input.png", ...], "out": "optional/path.png"}
+"key" must be unique; "out" defaults to OUTDIR/<key>.png. Jobs whose output already exists are skipped, so a run
+can be repeated after a stop.
+
+Modes:
+  live   Calls generateContent one job at a time per worker. Vertex answers 429 when shared capacity is busy:
+         each 429 waits --backoff seconds, doubling up to 20 min; the run stops after 2 h without a success, or at
+         once on any other error (billing errors included). Good for tens of images.
+  batch  Writes the jobs as a Vertex batch prediction input, uploads it to gs://BUCKET/<run>/in.jsonl, submits one
+         batch job, and returns the job name. Half the live price, no 429s; Google runs it when it has room
+         (minutes, at most 24 h). Use for hundreds of images.
+  fetch  Polls a batch job (--job NAME) until it ends, downloads the predictions and writes each image to its
+         "out" path, plus the ledger rows.
+
+Cost: every image appends a row to OUTDIR/ledger.jsonl with the real usage tokens and the cost at the rates below.
+--cap stops a live run before a call that could pass it; batch prints the estimate and refuses if it would pass.
+
+Needs: Application Default Credentials (gcloud auth application-default login) with Vertex access, and
+NB_VERTEX_PROJECT (the Google Cloud project). Batch also needs NB_BATCH_BUCKET (a bucket in that project).
+"""
+
+import argparse
+import base64
+import json
+import os
+import random
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+# USD per million tokens (input, text output, image output). gemini-3-pro-image: Google's published Vertex rates.
+# gemini-nano-banana-3: third-party pages (about $0.034 per 1K image); check the bill. Batch is billed at half.
+RATES = {
+    "gemini-nano-banana-3": (0.5, 3.0, 30.0),
+    "gemini-3-pro-image": (2.0, 12.0, 120.0),
+}
+EST = {"gemini-nano-banana-3": 0.045, "gemini-3-pro-image": 0.16}  # upper estimate per image, for cap checks
+
+
+def cost(model, u, batch=False):
+    if not u:
+        return None
+    rin, rtxt, rimg = RATES.get(model, RATES["gemini-nano-banana-3"])
+    det = u.get("candidates_tokens_details") or u.get("candidatesTokensDetails") or []
+    img = sum(x.get("token_count", x.get("tokenCount", 0)) for x in det if "IMAGE" in str(x.get("modality")))
+    cand = u.get("candidates_token_count", u.get("candidatesTokenCount", 0)) or 0
+    thoughts = u.get("thoughts_token_count", u.get("thoughtsTokenCount", 0)) or 0
+    pin = u.get("prompt_token_count", u.get("promptTokenCount", 0)) or 0
+    usd = pin * rin / 1e6 + (cand - img + thoughts) * rtxt / 1e6 + img * rimg / 1e6
+    return round(usd * (0.5 if batch else 1.0), 5)
+
+
+def load(path, outdir):
+    jobs = [json.loads(x) for x in open(path) if x.strip()]
+    keys = set()
+    for j in jobs:
+        assert j["key"] not in keys, f"duplicate key {j['key']}"
+        keys.add(j["key"])
+        j.setdefault("out", os.path.join(outdir, j["key"] + ".png"))
+    return jobs
+
+
+def spent(outdir):
+    p = os.path.join(outdir, "ledger.jsonl")
+    return sum(json.loads(x).get("cost_usd") or 0 for x in open(p)) if os.path.exists(p) else 0.0
+
+
+def ledger(outdir, row, lock):
+    with lock:
+        with open(os.path.join(outdir, "ledger.jsonl"), "a") as f:
+            f.write(json.dumps(row) + "\n")
+
+
+def mime(p):
+    return "image/jpeg" if p.lower().endswith((".jpg", ".jpeg")) else "image/png"
+
+
+def live(a, jobs):
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(vertexai=True, project=os.environ["NB_VERTEX_PROJECT"], location="global")
+    lock = threading.Lock()
+    st = {"spent": spent(a.outdir), "stop": None, "last_ok": time.time(), "n429": 0}
+    cfg = types.GenerateContentConfig(response_modalities=["IMAGE"],
+                                      image_config=types.ImageConfig(aspect_ratio=a.aspect) if a.aspect else None)
+
+    def run(j):
+        if st["stop"] or os.path.exists(j["out"]):
+            return
+        with lock:
+            if st["spent"] + EST.get(a.model, 0.05) * a.workers > a.cap:
+                st["stop"] = f"STOP cap {a.cap}: spent {st['spent']:.3f}"
+                return
+        parts = [types.Part.from_bytes(data=open(p, "rb").read(), mime_type=mime(p)) for p in j.get("images", [])]
+        k = 0
+        while True:
+            try:
+                t0 = time.time()
+                r = client.models.generate_content(model=a.model, contents=parts + [j["prompt"]], config=cfg)
+                st["last_ok"] = time.time()
+                break
+            except Exception as e:  # noqa: BLE001
+                m = str(e)
+                if "429" in m or "RESOURCE_EXHAUSTED" in m:
+                    with lock:
+                        st["n429"] += 1
+                        if time.time() - st["last_ok"] > 7200:
+                            st["stop"] = "STOP: 2 h without a success"
+                            return
+                    w = min(1200.0, a.backoff * 2.0**k) * random.uniform(0.8, 1.0)
+                    print(f"{time.strftime('%H:%M:%S')} 429 {j['key']} wait {w:.0f} s", flush=True)
+                    time.sleep(w)
+                    k += 1
+                    continue
+                st["stop"] = f"STOP error on {j['key']}: {m[:300]}"
+                return
+        u = r.usage_metadata.model_dump(mode="json", exclude_none=True) if r.usage_metadata else None
+        usd = cost(a.model, u)
+        img = None
+        cand = r.candidates[0] if r.candidates else None
+        for p in cand.content.parts if cand and cand.content and cand.content.parts else []:
+            if p.inline_data:
+                img = p.inline_data.data
+        with lock:
+            st["spent"] += usd or 0
+        ledger(a.outdir, dict(time=time.strftime("%Y-%m-%d %H:%M:%S"), key=j["key"], model=a.model, mode="live",
+                              cost_usd=usd, usage=u, ok=img is not None,
+                              finish_reason=str(cand.finish_reason) if cand else None), lock)
+        if img is None:
+            print(f"{time.strftime('%H:%M:%S')} {j['key']} no image", flush=True)
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(j["out"])), exist_ok=True)
+        open(j["out"], "wb").write(img)
+        print(f"{time.strftime('%H:%M:%S')} {j['key']} ok {time.time() - t0:.1f}s ${usd} total {st['spent']:.3f}",
+              flush=True)
+        time.sleep(a.pace)
+
+    with ThreadPoolExecutor(a.workers) as ex:
+        list(ex.map(run, jobs))
+    print(st["stop"] or "done", f"429s {st['n429']}", flush=True)
+    return 1 if st["stop"] else 0
+
+
+def batch(a, jobs):
+    from google import genai
+    from google.genai import types
+
+    todo = [j for j in jobs if not os.path.exists(j["out"])]
+    est = EST.get(a.model, 0.05) * 0.5 * len(todo)
+    if spent(a.outdir) + est > a.cap:
+        sys.exit(f"refused: spent {spent(a.outdir):.2f} + estimate {est:.2f} would pass cap {a.cap}")
+    bucket = os.environ["NB_BATCH_BUCKET"].removeprefix("gs://").rstrip("/")
+    run = a.run or time.strftime("run-%Y%m%d-%H%M%S")
+    local = os.path.join(a.outdir, f"{run}.in.jsonl")
+    with open(local, "w") as f:
+        for j in todo:
+            parts = [{"inlineData": {"mimeType": mime(p), "data": base64.b64encode(open(p, "rb").read()).decode()}}
+                     for p in j.get("images", [])]
+            gen = {"responseModalities": ["IMAGE"]}
+            if a.aspect:
+                gen["imageConfig"] = {"aspectRatio": a.aspect}
+            f.write(json.dumps({"key": j["key"], "request": {"contents": [{"role": "user", "parts": parts + [
+                {"text": j["prompt"]}]}], "generationConfig": gen}}) + "\n")
+    subprocess.run(["gcloud", "storage", "cp", "-q", local, f"gs://{bucket}/{run}/in.jsonl"], check=True)
+    client = genai.Client(vertexai=True, project=os.environ["NB_VERTEX_PROJECT"], location="global")
+    job = client.batches.create(model=a.model, src=f"gs://{bucket}/{run}/in.jsonl",
+                                config=types.CreateBatchJobConfig(dest=f"gs://{bucket}/{run}/out", display_name=run))
+    json.dump({"job": job.name, "run": run, "bucket": bucket, "model": a.model, "n": len(todo),
+               "jobs_file": os.path.abspath(a.jobs)}, open(os.path.join(a.outdir, f"{run}.batch.json"), "w"))
+    print(f"submitted {job.name} ({len(todo)} images, estimate ${est:.2f}); fetch with: nb-bulk fetch {a.jobs} "
+          f"{a.outdir} --job {job.name}")
+
+
+def fetch(a, jobs):
+    from google import genai
+
+    client = genai.Client(vertexai=True, project=os.environ["NB_VERTEX_PROJECT"], location="global")
+    while True:
+        j = client.batches.get(name=a.job)
+        s = str(j.state)
+        print(time.strftime("%H:%M:%S"), s, flush=True)
+        if any(x in s for x in ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED", "PARTIALLY")):
+            break
+        time.sleep(a.poll)
+    dest = j.dest.gcs_uri if j.dest else None
+    if not dest:
+        sys.exit(f"no output: {j.error}")
+    tmp = os.path.join(a.outdir, "batch_out_" + a.job.rsplit("/", 1)[-1])
+    os.makedirs(tmp, exist_ok=True)
+    subprocess.run(["gcloud", "storage", "cp", "-r", "-q", dest.rstrip("/") + "/*", tmp], check=True)
+    byk = {x["key"]: x for x in jobs}
+    lock = threading.Lock()
+    n = bad = 0
+    for root, _, fs in os.walk(tmp):
+        for fn in fs:
+            if not fn.endswith(".jsonl"):
+                continue
+            for line in open(os.path.join(root, fn)):
+                rec = json.loads(line)
+                key = rec.get("key")
+                resp = rec.get("response") or {}
+                u = resp.get("usageMetadata")
+                img = None
+                for c in resp.get("candidates") or []:
+                    for p in (c.get("content") or {}).get("parts") or []:
+                        if "inlineData" in p:
+                            img = base64.b64decode(p["inlineData"]["data"])
+                usd = cost(a.model, u, batch=True)
+                ledger(a.outdir, dict(time=time.strftime("%Y-%m-%d %H:%M:%S"), key=key, model=a.model,
+                                      mode="batch", job=a.job, cost_usd=usd, usage=u, ok=img is not None,
+                                      status=rec.get("status")), lock)
+                if img is None or key not in byk:
+                    bad += 1
+                    continue
+                out = byk[key]["out"]
+                os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+                open(out, "wb").write(img)
+                n += 1
+    print(f"wrote {n} images, {bad} without image; state {j.state}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("mode", choices=["live", "batch", "fetch"])
+    ap.add_argument("jobs", help="JSONL of jobs")
+    ap.add_argument("outdir")
+    ap.add_argument("--model", default="gemini-nano-banana-3")
+    ap.add_argument("--aspect", default="", help="e.g. 16:9, 3:4; empty = model default")
+    ap.add_argument("--cap", type=float, default=5.0, help="USD cap for this OUTDIR's ledger")
+    ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--pace", type=float, default=0.0, help="seconds to wait after each image per worker")
+    ap.add_argument("--backoff", type=float, default=60.0, help="first wait after a 429 (doubles, max 20 min)")
+    ap.add_argument("--run", default="", help="batch run name (bucket folder)")
+    ap.add_argument("--job", default="", help="batch job name for fetch")
+    ap.add_argument("--poll", type=float, default=60.0)
+    a = ap.parse_args()
+    os.makedirs(a.outdir, exist_ok=True)
+    jobs = load(a.jobs, a.outdir)
+    sys.exit({"live": live, "batch": batch, "fetch": fetch}[a.mode](a, jobs) or 0)
+
+
+if __name__ == "__main__":
+    main()
