@@ -173,6 +173,16 @@ desktop. Tell jobd what your job needs:
   same or less and used more, jobd charges that run's real peak instead.
   `events.log` shows `event=vram-peak declared_gib= peak_gib= over=1` when a
   run used more than it declared.
+- A GPU timing run that must have the GPU to itself (since 2026-12-17):
+  `job submit --gpu-alone --est-vram <GiB> --est MEM,CORES,WALL -- <cmd>`. Office
+  only, never routed; `--est-vram` above 0 is required; wall at most 1800 s (exit
+  124 past it). One at a time. It starts only when no running job holds VRAM and
+  no outside program holds 256 MiB or more. After 5 minutes of waiting on jobd's
+  own GPU jobs, new VRAM jobs stop starting until it has run. While it runs, VRAM
+  jobs wait with a `gpu-alone:` reason. kpp critical jobs always go first. At most
+  4 h of gpu-alone time per day (`job report` shows today's total). Events:
+  `event=gpu-alone-start` (with `wait_secs`, `drain_secs`) and `gpu-alone-end`.
+  `JOBD_GPU_ALONE=0` turns it off (new submits are refused).
 
 **When Oystein is waiting for a job right now**, ask manager-office for a desk grant
 (SendMessage to `manager-office`). Say what Oystein is waiting for, the job id, and its
