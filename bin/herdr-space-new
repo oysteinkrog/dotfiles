@@ -37,6 +37,11 @@ done
 # `command claude`, which skips the fish function). Use the manual start path.
 if [ -n "$argv" ] && [ "$(jq -r '.[0] // empty' <<<"$argv")" = claude ]; then
   argv=$(jq -c --arg l "$HOME/bin/claude-start" '.[0] = $l' <<<"$argv")
+  # Give the Claude session the space's name, as /rename would (Oystein, 2026-12-17):
+  # the Remote Control app and the /resume picker show this name, not the space name.
+  if ! jq -e 'index("--name") or index("-n")' <<<"$argv" >/dev/null; then
+    argv=$(jq -c --arg n "$name" '. + ["--name", $n]' <<<"$argv")
+  fi
 fi
 
 # The spawning space, when this runs inside an hc terminal.
