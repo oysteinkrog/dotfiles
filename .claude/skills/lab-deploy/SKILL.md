@@ -48,7 +48,7 @@ and hides it by itself for `run` and `once`. The commands come with monorepo PR 
 
 ```sh
 python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice show --who "Claude: <task>" --until 18:30
-python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice hide --who "Claude: <task>"
+python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice hide --owner "Claude: <task>"
 python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice status
 ```
 
