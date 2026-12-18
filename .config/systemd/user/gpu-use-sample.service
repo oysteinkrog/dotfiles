@@ -1,0 +1,7 @@
+[Unit]
+Description=Log one GPU use sample (gpu-use-sample)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.dotfiles/bin/gpu-use-sample
+Nice=19
