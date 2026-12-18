@@ -39,6 +39,24 @@ lab-deploy.sh logs 3                                                    # newest
 
 `run` sends the script as `-EncodedCommand`, so quotes, `$` and backslashes need no escaping.
 
+## Agent notice: people come first
+
+While you use a PC, show the notice on its screen, and take it down when your runs end. It is a
+small corner window that never takes the focus. It says agents are testing, who and until when,
+asks people to book in Laben too, and has an "I need the PC now" button. The hawk_ab runner shows
+and hides it by itself for `run` and `once`. The commands come with monorepo PR #19796 (DESKTOP-19808); until it merges, run them from its branch `lab-notice`. From the monorepo root:
+
+```sh
+python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice show --who "Claude: <task>" --until 18:30
+python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice hide
+python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice status
+```
+
+When a person presses the button, `notice status` and `notice hide` exit 3, every labqa command
+that changes the PC refuses, and hawk_ab stops before its next step. Stop at once, take the notice
+down and end your Laben booking. The flag lasts 4 hours. Run `notice clear` only after the person
+says they are done. Details: `tools/qa/lab/LAB-PCS.md`, "Agent notice and people first".
+
 ## Rules
 
 - **People use trd-pc-1-lab.** Someone may be running Swing Catalyst with hardware connected. Never
