@@ -1,0 +1,10 @@
+#!/bin/sh
+# gpu-use-report [days]: GPU busy share per day from gpu-use-sample's log.
+# Prints per day: samples, average busy %, share of minutes over 20% busy, peak VRAM MiB.
+days=${1:-7}
+since=$(date -d "-$days days" +%F)
+cat "$HOME"/.local/state/gpu-use/*.tsv 2>/dev/null | awk -F'\t' -v s="$since" '
+  { split($1,a," "); day=a[1]; if (day < s) next
+    n[day]++; b[day]+=$2; if ($2>20) hi[day]++; if ($3>pk[day]) pk[day]=$3 }
+  END { for (d in n) printf "%s  samples %4d  avg busy %5.1f%%  busy>20%% %5.1f%% of minutes  peak VRAM %6d MiB\n",
+          d, n[d], b[d]/n[d], 100*hi[d]/n[d], pk[d] }' | sort

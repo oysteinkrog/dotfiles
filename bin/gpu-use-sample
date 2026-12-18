@@ -1,0 +1,11 @@
+#!/bin/sh
+# gpu-use-sample: append one line of GPU use to ~/.local/state/gpu-use/YYYY-MM.tsv.
+# Columns: local time, GPU busy %, VRAM used MiB, VRAM total MiB, number of compute processes.
+# Run every minute by gpu-use-sample.timer (Oystein, 2026-12-18: the desktop GPUs sit idle;
+# this gives the daily check a real number instead of a snapshot).
+# Summary: gpu-use-report [days].
+d=$HOME/.local/state/gpu-use; mkdir -p "$d"
+q=$(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ') || exit 0
+[ -n "$q" ] || exit 0
+n=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | grep -c .)
+printf '%s\t%s\t%s\n' "$(date '+%F %T')" "$(echo "$q" | tr ',' '\t')" "$n" >> "$d/$(date +%Y-%m).tsv"
