@@ -442,6 +442,17 @@ and `trd-pc-2-lowend` as soon as it needs them, day or night. Do not ask Oystein
 not wait for him. Book the slot in Laben and stay out of someone else's booking. Installs,
 drivers and services still need his yes.
 
+**People come first on the test PCs, and the screen says so.** Oystein, 2026-12-18:
+
+- While an agent uses a test PC, a friendly notice shows on its screen. It says agents are
+  using the PC, that people should book their own time in Laben too, and that a person who
+  needs the PC now can have it.
+- A person always has priority over an agent, booked or not. When someone is at the PC, asks
+  for it or books over your slot, stop your runs, give up your booking and run again later.
+- Take the notice down when your runs end.
+
+The monorepo's `tools/qa/lab/LAB-PCS.md` has the command that shows and removes the notice.
+
 **Book the lab PC for the time the runs need, never a whole night.** Oystein, 2026-11-10:
 other agents need the lab too. In Laben, book from the run plan (sessions times pairs, plus
 setup), with a short margin, and put a "no new run after" time in the event. Shorten the
