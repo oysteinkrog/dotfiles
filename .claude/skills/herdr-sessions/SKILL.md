@@ -60,7 +60,11 @@ Before you run it, decide:
 
 Say in your report which folder you put it in. The script labels the new space's
 terminals `herdr.space-folder=<folder id>` and `herdr.space-after=<your space id>`; the
-`space-folders` mod files the space from those labels and puts it under yours. It works on
+helm sidebar files the space from those labels and nests it under yours, as a child in a
+tree (since 2026-12-18). The link is stored in `~/.config/herdr-space-tree.json`
+(`parent` maps space id to parent space id, `""` for a space taken out of its parent), so
+it outlives the terminals. Oystein folds a parent's children with the arrow on its row, and
+moves a space with drag and drop or the space menu ("Put under", "Move out of"). It works on
 this computer only for now. For a remote space, use `space.new --machine` and tell Oystein
 it needs filing by hand.
 
