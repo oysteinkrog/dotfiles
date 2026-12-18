@@ -48,11 +48,11 @@ and hides it by itself for `run` and `once`. The commands come with monorepo PR 
 
 ```sh
 python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice show --who "Claude: <task>" --until 18:30
-python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice hide
+python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice hide --who "Claude: <task>"
 python3 tools/qa/lab/labqa.py --lab trd-pc-2-lowend notice status
 ```
 
-When a person presses the button, `notice status` and `notice hide` exit 3, every labqa command
+A run whose notice cannot be shown does not start, unless nobody is logged on. When a person presses the button (or the flag file is empty or broken), `notice status` and `notice hide` exit 3, every labqa command
 that changes the PC refuses, and hawk_ab stops before its next step. Stop at once, take the notice
 down and end your Laben booking. The flag lasts 4 hours. Run `notice clear` only after the person
 says they are done. Details: `tools/qa/lab/LAB-PCS.md`, "Agent notice and people first".
