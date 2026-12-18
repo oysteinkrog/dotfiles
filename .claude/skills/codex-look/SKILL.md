@@ -25,7 +25,7 @@ verification from a different model, or when the user explicitly asks Codex.
 ## The exact command
 
 ```bash
-codex exec \
+codex exec -m gpt-6.3-astra \
   --skip-git-repo-check \
   --sandbox read-only \
   -o /tmp/codex-look-out.txt \
@@ -50,7 +50,7 @@ Then `Read` or `cat` `/tmp/codex-look-out.txt` to get Codex's reply.
 ### Basic second opinion
 
 ```bash
-codex exec --skip-git-repo-check --sandbox read-only \
+codex exec -m gpt-6.3-astra --skip-git-repo-check --sandbox read-only \
   -o /tmp/codex-look-out.txt \
   "Describe what is in this image in 2-3 sentences." \
   -i /path/to/screenshot.png \
@@ -61,7 +61,7 @@ cat /tmp/codex-look-out.txt
 ### Targeted question
 
 ```bash
-codex exec --skip-git-repo-check --sandbox read-only \
+codex exec -m gpt-6.3-astra --skip-git-repo-check --sandbox read-only \
   -o /tmp/codex-look-out.txt \
   "I think this UI has a contrast problem in the header. Do you agree, and if so, what specifically?" \
   -i ~/Pictures/screenshot.png \
