@@ -15,7 +15,8 @@
 # Sidebar folders live in ~/.config/herdr-space-folders.json, kept by the
 # space-folders mod. This script does not write that file. It labels the new
 # space's terminals with herdr.space-folder=<folder id> and
-# herdr.space-after=<spawning space id>; the mod files the space from the labels.
+# herdr.space-after=<spawning space id>; the helm sidebar files the space from
+# the labels and nests it under the spawning space (~/.config/herdr-space-tree.json).
 # This computer only for now (no --machine).
 set -uo pipefail
 FILE=$HOME/.config/herdr-space-folders.json
