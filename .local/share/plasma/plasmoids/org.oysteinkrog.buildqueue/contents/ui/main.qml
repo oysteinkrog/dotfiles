@@ -4,7 +4,8 @@
 // left out: Tasklens shows them beside this window.
 // Data comes from $XDG_RUNTIME_DIR/buildqueue/queue.json, which ~/bin/buildqueue-fetch
 // rewrites every five seconds. Colours and fonts come from the Plasma style, so the window
-// matches the panels. The priority steppers run heavy-build-prio; nothing else writes.
+// matches the panels. The priority steppers run heavy-build-prio, and the Projects view runs
+// `job project rank`, `set` and `unrank` on this PC; nothing else writes.
 // The server button shows another machine's panel instead (a peer in
 // ~/.config/buildqueue/peers): the fetch copies that machine's queue.json to
 // $XDG_RUNTIME_DIR/buildqueue/servers/<host>.json, and the steppers then run there over ssh.
@@ -229,6 +230,116 @@ PlasmoidItem {
     readonly property var queueRows: q.queue || []
     // A priority change in flight: the rule name, until the next fetch shows it.
     property string prioBusy: ""
+
+    // The page shown: "queue" (the default, not saved) or "projects". The Projects view
+    // reads this PC's projectBoard from queue.json, whichever server tab was last used.
+    property string pageMode: "queue"
+    readonly property bool queueShown: pageMode !== "projects"
+    readonly property var board: localQ.projectBoard || ({})
+    readonly property var boardProjects: board.projects || []
+    readonly property var boardMachines: board.machines || []
+    readonly property var rankedProjects: boardProjects.filter(p => p.ranked).sort((a, b) => a.rank - b.rank)
+    readonly property var unrankedProjects: boardProjects.filter(p => !p.ranked)
+    // A project change in flight: {id, what: "rank" | "column" | "unrank", value, at}. It
+    // stays until the fetch shows the change, the command fails, or 45 s pass.
+    property var projPending: null
+    property string projError: ""
+
+    // Runs one `job project` write on this PC. Only one at a time.
+    function projectCmd(args, pending) {
+        if (projPending !== null)
+            return;
+        projError = "";
+        projPending = Object.assign({
+            at: Date.now()
+        }, pending);
+        projShell.connectSource(quote(board.tool || "job") + " project " + args.map(quote).join(" ") + " --by oystein");
+    }
+
+    function rankProject(id, pos) {
+        projectCmd(["rank", id, String(pos)], {
+            id: id,
+            what: "rank",
+            value: pos
+        });
+    }
+
+    function setProjectColumn(id, column) {
+        projectCmd(["set", id, "column=" + column], {
+            id: id,
+            what: "column",
+            value: column
+        });
+    }
+
+    function unrankProject(id) {
+        projectCmd(["unrank", id], {
+            id: id,
+            what: "unrank",
+            value: null
+        });
+    }
+
+    // Clears the pending change once the board shows it, or after 45 s.
+    function checkPending() {
+        const w = projPending;
+        if (w === null) {
+            syncRankModel();
+            return;
+        }
+        const p = ((localQ.projectBoard || {}).projects || []).find(x => x.id === w.id);
+        const done = !p || (w.what === "rank" && p.ranked && p.rank === w.value) || (w.what === "column" && p.column === w.value) || (w.what === "unrank" && !p.ranked);
+        if (done || Date.now() - w.at > 45000) {
+            if (!done)
+                projError = i18n("No change seen for %1 after 45 s", w.id);
+            projPending = null;
+        }
+        syncRankModel();
+    }
+    // Later, not at once: the lists made from `board` may not have caught up yet.
+    onBoardChanged: Qt.callLater(checkPending)
+
+    // The rank list's rows. Rebuilt only when the ranked order changes, and never while a
+    // row is dragged or a rank change waits, so the dropped order stays on screen.
+    property bool rankDragging: false
+    property string rankKey: ""
+    ListModel {
+        id: rankModel
+    }
+    function syncRankModel() {
+        if (rankDragging || (projPending !== null && projPending.what !== "column"))
+            return;
+        const ranked = ((localQ.projectBoard || {}).projects || []).filter(p => p.ranked).sort((a, b) => a.rank - b.rank);
+        const key = ranked.map(p => p.id).join("\u0000");
+        if (key === rankKey)
+            return;
+        rankKey = key;
+        rankModel.clear();
+        for (const p of ranked)
+            rankModel.append({
+                pid: p.id
+            });
+    }
+    function projectById(id) {
+        return boardProjects.find(p => p.id === id) || ({});
+    }
+
+    P5Support.DataSource {
+        id: projShell
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            const code = data["exit code"];
+            if (code !== 0) {
+                const text = String(data.stderr || data.stdout || "").trim().split("\n").pop();
+                root.projError = text || i18n("job project failed with exit %1", code);
+                root.projPending = null;
+                root.rankKey = "";
+                root.syncRankModel();
+            }
+            root.load();
+        }
+    }
 
     preferredRepresentation: fullRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.DefaultBackground
@@ -974,11 +1085,35 @@ PlasmoidItem {
                     font.pointSize: root.fs * 1.4
                     font.weight: Font.Bold
                 }
+                // Queue or Projects: the same tab look as the Sessions card's list modes.
+                Repeater {
+                    model: [["queue", i18n("Queue"), i18n("Jobs, the gate and the sessions")], ["projects", i18n("Projects"), i18n("Compute projects: the board and the ranking that decides which jobs start first")]]
+                    delegate: HoverRow {
+                        id: pageTab
+                        required property var modelData
+                        readonly property bool on: root.pageMode === modelData[0]
+                        clickable: !on
+                        tip: modelData[2]
+                        color: on ? root.tint(0.14) : hovered ? root.tint(0.08) : "transparent"
+                        border.width: 1
+                        border.color: on ? root.tint(0.24) : root.tint(0.12)
+                        TapHandler {
+                            onTapped: root.pageMode = pageTab.modelData[0]
+                        }
+                        PlasmaComponents.Label {
+                            Layout.leftMargin: Kirigami.Units.smallSpacing
+                            Layout.rightMargin: Kirigami.Units.smallSpacing
+                            text: pageTab.modelData[1]
+                            font.pointSize: root.fsSmall
+                            opacity: pageTab.on ? 1 : 0.65
+                        }
+                    }
+                }
                 // One button per machine; a click shows that machine's panel. The shown one is
                 // pressed, in accent text while it is another machine's.
                 RowLayout {
                     id: serverTabs
-                    visible: root.servers.length > 0 || root.server !== "" || root.workers.length > 0
+                    visible: root.queueShown && (root.servers.length > 0 || root.server !== "" || root.workers.length > 0)
                     spacing: 0
                     Repeater {
                         model: [{
@@ -1077,7 +1212,7 @@ PlasmoidItem {
             // The gate: one banner with the state and why.
             Rectangle {
                 Layout.fillWidth: true
-                visible: root.worker === ""
+                visible: root.queueShown && root.worker === ""
                 Layout.topMargin: -Kirigami.Units.smallSpacing
                 implicitHeight: banner.implicitHeight + Kirigami.Units.smallSpacing * 3
                 radius: 6
@@ -1139,7 +1274,7 @@ PlasmoidItem {
             // The key numbers, each on its visual, in one card split by hairlines.
             Card {
                 Layout.fillWidth: true
-                visible: root.worker === ""
+                visible: root.queueShown && root.worker === ""
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.largeSpacing
@@ -1332,7 +1467,7 @@ PlasmoidItem {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: false
-                visible: root.worker === ""
+                visible: root.queueShown && root.worker === ""
                 spacing: Kirigami.Units.largeSpacing
 
                 Card {
@@ -1522,7 +1657,7 @@ PlasmoidItem {
             // Running builds, longest first.
             Card {
                 Layout.fillWidth: true
-                visible: root.worker === ""
+                visible: root.queueShown && root.worker === ""
                 title: i18n("Running now")
                 header: Small {
                     text: i18n("%1 of %2 slots", root.running.length, root.slots.jobs || "?")
@@ -1624,7 +1759,7 @@ PlasmoidItem {
             // memory show the share builds use beside everything else.
             Card {
                 Layout.fillWidth: true
-                visible: root.machines.length > 0
+                visible: root.queueShown && root.machines.length > 0
                 title: i18n("Machines")
                 header: [
                     Item {
@@ -1770,7 +1905,7 @@ PlasmoidItem {
             // The next jobs in queue order.
             Card {
                 Layout.fillWidth: true
-                visible: root.worker === "" && root.nextJobs.length > 0
+                visible: root.queueShown && root.worker === "" && root.nextJobs.length > 0
                 title: i18n("Next in line")
                 header: Small {
                     text: i18n("%1 of %2 waiting", root.nextJobs.length, root.waiting.count)
@@ -1873,7 +2008,7 @@ PlasmoidItem {
             Card {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: root.worker === ""
+                visible: root.queueShown && root.worker === ""
                 title: i18n("Sessions")
                 header: [
                     Repeater {
@@ -2233,14 +2368,387 @@ PlasmoidItem {
                 }
             }
 
-            // A worker's tab has no Sessions card to take the spare room.
-            Item {
-                Layout.fillHeight: true
-                visible: root.worker !== ""
+            // Projects view. The ranking decides which project's jobs start first; a drop
+            // runs `job project rank`. The board shows each project's column, its level and
+            // its jobs on every machine; the menu on a card runs `job project set` or
+            // `job project unrank`. The file is in the private life repo: nothing about the
+            // projects is written into this widget.
+            PlasmaComponents.Label {
+                visible: !root.queueShown && (root.projError !== "" || (root.board.error || "") !== "")
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pointSize: root.fsSmall
+                color: Kirigami.Theme.negativeTextColor
+                text: root.projError !== "" ? root.projError : root.board.error || ""
+            }
+            Card {
+                Layout.fillWidth: true
+                visible: !root.queueShown
+                title: i18n("Ranking")
+                header: [
+                    Item {
+                        Layout.fillWidth: true
+                    },
+                    Small {
+                        text: i18n("Drag to reorder. The top project's jobs start first.")
+                        elide: Text.ElideRight
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: view.gu * 16
+                    }
+                ]
+                ListView {
+                    id: rankList
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: contentHeight
+                    interactive: false
+                    model: rankModel
+                    property int dragIndex: -1
+                    property int dragFrom: -1
+                    // Moves the dragged row to the row under the mouse.
+                    function dragTo(y) {
+                        const to = Math.max(0, Math.min(count - 1, Math.floor(y / Math.max(1, contentHeight / Math.max(1, count)))));
+                        if (dragIndex >= 0 && to !== dragIndex) {
+                            rankModel.move(dragIndex, to, 1);
+                            dragIndex = to;
+                        }
+                    }
+                    delegate: Rectangle {
+                        id: rankRow
+                        required property int index
+                        required property string pid
+                        readonly property var p: root.projectById(pid)
+                        readonly property bool dragged: rankList.dragIndex === index
+                        readonly property bool busy: root.projPending !== null && root.projPending.id === pid
+                        width: rankList.width
+                        implicitHeight: view.rowH * 1.2
+                        radius: 3
+                        color: dragged ? root.tint(0.16) : rankHover.hovered ? root.tint(0.065) : "transparent"
+                        HoverHandler {
+                            id: rankHover
+                        }
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 2
+                            anchors.rightMargin: 3
+                            spacing: Kirigami.Units.smallSpacing * 1.5
+                            // The drag handle.
+                            Item {
+                                Layout.preferredWidth: view.gu * 1.1
+                                Layout.fillHeight: true
+                                PlasmaComponents.Label {
+                                    anchors.centerIn: parent
+                                    text: "⠿"
+                                    font.pointSize: root.fs
+                                    opacity: root.projPending === null ? (grip.containsMouse || rankRow.dragged ? 1 : 0.5) : 0.2
+                                }
+                                MouseArea {
+                                    id: grip
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    preventStealing: true
+                                    enabled: root.projPending === null
+                                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                    onPressed: {
+                                        root.rankDragging = true;
+                                        rankList.dragFrom = rankRow.index;
+                                        rankList.dragIndex = rankRow.index;
+                                    }
+                                    onPositionChanged: mouse => {
+                                        if (pressed)
+                                            rankList.dragTo(mapToItem(rankList.contentItem, mouse.x, mouse.y).y);
+                                    }
+                                    onReleased: {
+                                        const from = rankList.dragFrom, to = rankList.dragIndex, id = rankRow.pid;
+                                        rankList.dragFrom = -1;
+                                        rankList.dragIndex = -1;
+                                        root.rankDragging = false;
+                                        if (from >= 0 && to >= 0 && from !== to)
+                                            root.rankProject(id, to + 1);
+                                    }
+                                    onCanceled: {
+                                        rankList.dragFrom = -1;
+                                        rankList.dragIndex = -1;
+                                        root.rankDragging = false;
+                                        root.rankKey = "";
+                                        root.syncRankModel();
+                                    }
+                                }
+                            }
+                            Cell {
+                                text: rankRow.index + 1
+                                horizontalAlignment: Text.AlignRight
+                                Layout.preferredWidth: view.gu * 1.2
+                                opacity: 0.7
+                            }
+                            Cell {
+                                text: rankRow.p.name || rankRow.pid
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: view.gu * 4
+                            }
+                            Small {
+                                visible: rankRow.busy
+                                text: i18n("saving…")
+                                color: view.waitColor
+                                opacity: 1
+                            }
+                            Small {
+                                text: rankRow.p.kind || ""
+                                Layout.preferredWidth: view.gu * 3
+                            }
+                            Small {
+                                text: (rankRow.p.column || "")
+                                Layout.preferredWidth: view.gu * 2.8
+                            }
+                            Small {
+                                text: root.boardMachines.map(m => m + " " + ((rankRow.p.levels || {})[m] || "-")).join("  ")
+                                Layout.preferredWidth: view.gu * 8
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+                Small {
+                    visible: root.rankedProjects.length === 0
+                    text: i18n("No ranked projects yet.")
+                }
+                // Unranked projects: proposed by agents, shown here until placed.
+                PlasmaComponents.Label {
+                    visible: root.unrankedProjects.length > 0
+                    Layout.topMargin: Kirigami.Units.smallSpacing * 2
+                    text: i18n("Not ranked")
+                    font.pointSize: root.fsSmall
+                    font.weight: Font.DemiBold
+                    opacity: 0.8
+                }
+                Repeater {
+                    model: root.unrankedProjects
+                    delegate: HoverRow {
+                        id: unrankedRow
+                        required property var modelData
+                        readonly property bool busy: root.projPending !== null && root.projPending.id === modelData.id
+                        Layout.fillWidth: true
+                        minHeight: view.rowH * 1.2
+                        Item {
+                            Layout.preferredWidth: view.gu * 1.1 + view.gu * 1.2 + Kirigami.Units.smallSpacing * 1.5
+                        }
+                        Cell {
+                            text: unrankedRow.modelData.name
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: view.gu * 4
+                        }
+                        Small {
+                            text: unrankedRow.busy ? i18n("saving…") : unrankedRow.modelData.kind
+                        }
+                        PlasmaComponents.ToolButton {
+                            text: i18n("Rank last")
+                            font.pointSize: root.fsSmall
+                            enabled: root.projPending === null
+                            onClicked: root.rankProject(unrankedRow.modelData.id, root.rankedProjects.length + 1)
+                            PlasmaComponents.ToolTip.visible: hovered
+                            PlasmaComponents.ToolTip.text: i18n("Put %1 at the bottom of the ranking. Drag it up from there.", unrankedRow.modelData.name)
+                            PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        }
+                    }
+                }
+            }
+            Card {
+                Layout.fillWidth: true
+                visible: !root.queueShown
+                title: i18n("Board")
+                header: [
+                    Item {
+                        Layout.fillWidth: true
+                    },
+                    Small {
+                        text: i18n("%1 projects", root.boardProjects.length)
+                    }
+                ]
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing * 1.5
+                    Repeater {
+                        model: [["idea", i18n("Idea")], ["active", i18n("Active")], ["blocked", i18n("Blocked")], ["done", i18n("Done")]]
+                        delegate: ColumnLayout {
+                            id: boardCol
+                            required property var modelData
+                            readonly property var items: root.boardProjects.filter(p => p.column === modelData[0]).sort((a, b) => (a.ranked ? a.rank : 1e6) - (b.ranked ? b.rank : 1e6))
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.alignment: Qt.AlignTop
+                            spacing: Kirigami.Units.smallSpacing
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: colHead.implicitHeight + Kirigami.Units.smallSpacing
+                                radius: 3
+                                color: root.themed ? root.pt.band : root.tint(0.07)
+                                RowLayout {
+                                    id: colHead
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Kirigami.Units.smallSpacing
+                                    anchors.rightMargin: Kirigami.Units.smallSpacing
+                                    PlasmaComponents.Label {
+                                        text: boardCol.modelData[1]
+                                        font.pointSize: root.fsSmall
+                                        font.weight: Font.DemiBold
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Small {
+                                        text: boardCol.items.length
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: boardCol.items
+                                delegate: Rectangle {
+                                    id: projCard
+                                    required property var modelData
+                                    readonly property var p: modelData
+                                    readonly property bool busy: root.projPending !== null && root.projPending.id === p.id
+                                    Layout.fillWidth: true
+                                    implicitHeight: cardCol.implicitHeight + Kirigami.Units.smallSpacing * 2
+                                    radius: 4
+                                    color: cardHover.hovered ? root.tint(0.09) : root.tint(0.05)
+                                    border.width: 1
+                                    border.color: root.tint(0.11)
+                                    opacity: busy ? 0.6 : 1
+                                    HoverHandler {
+                                        id: cardHover
+                                    }
+                                    ColumnLayout {
+                                        id: cardCol
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: Kirigami.Units.smallSpacing
+                                        spacing: 1
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Kirigami.Units.smallSpacing
+                                            Rectangle {
+                                                Layout.alignment: Qt.AlignTop
+                                                implicitWidth: badge.implicitWidth + Kirigami.Units.smallSpacing * 1.5
+                                                implicitHeight: badge.implicitHeight
+                                                radius: 3
+                                                color: projCard.p.ranked ? root.tint(0.13) : "transparent"
+                                                border.width: projCard.p.ranked ? 0 : 1
+                                                border.color: view.waitColor
+                                                PlasmaComponents.Label {
+                                                    id: badge
+                                                    anchors.centerIn: parent
+                                                    text: projCard.p.ranked ? projCard.p.rank : i18n("unranked")
+                                                    font.pointSize: root.fsSmall
+                                                    color: projCard.p.ranked ? Kirigami.Theme.textColor : view.waitColor
+                                                }
+                                            }
+                                            PlasmaComponents.Label {
+                                                text: projCard.p.name
+                                                font.pointSize: root.fsRow
+                                                wrapMode: Text.Wrap
+                                                Layout.fillWidth: true
+                                            }
+                                            PlasmaComponents.ToolButton {
+                                                id: cardMenuButton
+                                                Layout.alignment: Qt.AlignTop
+                                                icon.name: "overflow-menu"
+                                                display: PlasmaComponents.AbstractButton.IconOnly
+                                                text: i18n("Move")
+                                                enabled: root.projPending === null
+                                                implicitWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing
+                                                implicitHeight: implicitWidth
+                                                onClicked: cardMenu.open()
+                                                PlasmaComponents.Menu {
+                                                    id: cardMenu
+                                                    y: cardMenuButton.height
+                                                    Repeater {
+                                                        model: [["idea", i18n("Idea")], ["active", i18n("Active")], ["blocked", i18n("Blocked")], ["done", i18n("Done")]]
+                                                        PlasmaComponents.MenuItem {
+                                                            required property var modelData
+                                                            text: i18n("Move to %1", modelData[1])
+                                                            checkable: true
+                                                            checked: projCard.p.column === modelData[0]
+                                                            enabled: projCard.p.column !== modelData[0]
+                                                            onTriggered: root.setProjectColumn(projCard.p.id, modelData[0])
+                                                        }
+                                                    }
+                                                    PlasmaComponents.MenuSeparator {}
+                                                    PlasmaComponents.MenuItem {
+                                                        text: projCard.p.ranked ? i18n("Remove from ranking") : i18n("Rank last")
+                                                        onTriggered: projCard.p.ranked ? root.unrankProject(projCard.p.id) : root.rankProject(projCard.p.id, root.rankedProjects.length + 1)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Small {
+                                            text: [projCard.p.kind, projCard.p.release ? i18n("release") : "", projCard.busy ? i18n("saving…") : ""].filter(x => x).join(" · ")
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                        }
+                                        Repeater {
+                                            model: root.boardMachines
+                                            delegate: PlasmaComponents.Label {
+                                                required property var modelData
+                                                readonly property var jobs: (projCard.p.jobsBy || {})[modelData] || ({
+                                                        running: 0,
+                                                        waiting: 0
+                                                    })
+                                                readonly property string level: (projCard.p.levels || {})[modelData] || "-"
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.Wrap
+                                                font.pointSize: root.fsSmall
+                                                textFormat: Text.StyledText
+                                                text: modelData + ": " + level + (jobs.running > 0 ? ", <font color='" + view.runColor + "'>" + i18n("%1 running", jobs.running) + "</font>" : "") + (jobs.waiting > 0 ? ", <font color='" + view.waitColor + "'>" + i18n("%1 waiting", jobs.waiting) + "</font>" : "")
+                                                opacity: jobs.running + jobs.waiting > 0 ? 1 : 0.62
+                                            }
+                                        }
+                                        Small {
+                                            visible: (projCard.p.note || "") !== ""
+                                            text: projCard.p.note || ""
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+                                    PlasmaComponents.ToolTip.visible: cardHover.hovered && !cardMenu.visible
+                                    PlasmaComponents.ToolTip.text: projCard.p.id + ((projCard.p.match || []).length ? "\n" + i18n("Matches: %1", projCard.p.match.join(", ")) : "") + "\n" + i18n("Machine rules: %1", Object.keys(projCard.p.machines || {}).map(m => m + " " + projCard.p.machines[m]).join(", ") || i18n("rank everywhere"))
+                                    PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay * 3
+                                }
+                            }
+                            Small {
+                                visible: boardCol.items.length === 0
+                                text: i18n("None")
+                            }
+                        }
+                    }
+                }
             }
             Small {
                 Layout.fillWidth: true
-                visible: root.worker === ""
+                visible: !root.queueShown
+                wrapMode: Text.Wrap
+                text: i18n("Jobs in no project: %1", root.boardMachines.map(m => {
+                    const u = (root.board.unsorted || {})[m] || {};
+                    return i18n("%1 %2 running, %3 waiting", m, u.running || 0, u.waiting || 0);
+                }).join("; ") || i18n("none"))
+            }
+            Small {
+                Layout.fillWidth: true
+                visible: !root.queueShown && root.board.source === "file"
+                wrapMode: Text.Wrap
+                text: i18n("Read from the project file: levels and job counts show once jobd has the job project commands. Until then, changes here fail.")
+            }
+            Item {
+                Layout.fillHeight: true
+                visible: !root.queueShown
+            }
+
+            // A worker's tab has no Sessions card to take the spare room.
+            Item {
+                Layout.fillHeight: true
+                visible: root.queueShown && root.worker !== ""
+            }
+            Small {
+                Layout.fillWidth: true
+                visible: root.queueShown && root.worker === ""
                 text: i18n("Queue rules: %1", root.q.limits || "?")
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
