@@ -267,6 +267,21 @@ live_sid() {
     | grep -o -- '--session-id [0-9a-f-]*' | head -1 | cut -d' ' -f2
 }
 
+# True when the Claude open now is one agent-run started: its --session-id is the last run's id.
+own_run_open() {
+  local last pids p; last=$(cat "$ODIR/sid" 2>/dev/null); [ -n "$last" ] || return 1
+  if [ -n "$RUNAS" ]; then
+    pids=$(sudo -n -u "$RUNAS" pgrep -u "$RUNAS" -f -- "--session-id $last" 2>/dev/null)
+  else
+    pids=$(pgrep -u "$(id -u)" -f -- "--session-id $last" 2>/dev/null)
+  fi
+  # pgrep -f also matches a shell whose command line holds the pattern: count only Claude.
+  for p in $pids; do
+    case $(cat "/proc/$p/comm" 2>/dev/null) in claude|node|aiolos-rc*|[0-9]*.[0-9]*.[0-9]*) return 0;; esac
+  done
+  return 1
+}
+
 # End the Claude in terminal $1: ctrl+c twice exits an idle Claude Code (a pasted /exit is
 # sent as a chat message, seen 2026-11-26); ctrl+d twice as the fallback.
 end_claude() {
@@ -342,6 +357,17 @@ if has_claude "$T"; then
   # Judge the Claude that is open, not the last run's id: a failed launch leaves an id with
   # no transcript, which reads as "working" and skipped every run (manager-rigs, 2026-12-16).
   SID=$(live_sid)
+  # Never end a Claude that agent-run did not start: a long-running session with a /loop and
+  # session crons (manager-cto lost its hourly session this way on 2026-12-19 12:07). Tell it
+  # instead, and start no run.
+  if ! own_run_open; then
+    if [ "$WHY" != timer ]; then
+      hc send "$T" "New inbox item for $NAME ($WHY, $(date +%H:%M)): read $ODIR/inbox.md and handle it." >/dev/null 2>&1 \
+        && result "a long-running Claude (not an agent-run run) is open in $T; told it instead of starting a run" 0
+      result "a long-running Claude is open in $T and could not be told; run skipped" 1
+    fi
+    result "a long-running Claude (not an agent-run run) is open in $T; run skipped" 0
+  fi
   case $(state "$T") in
     done|idle) log "ending the Claude left open in $T"; end_claude "$T";;
     *) result "the Claude in $T is $(state "$T"); run skipped" 0;;
