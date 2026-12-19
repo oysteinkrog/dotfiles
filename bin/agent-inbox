@@ -81,12 +81,24 @@ else
   echo "agent-inbox: left for $NAME"
   INBOX=$D/inbox.md
 fi
+live_terminal() {  # a live Claude terminal for an agent that has no **Space:** line
+  local def; def=$(ls "$HOME"/work/life/agents/"$1".md "$HOME"/projects/life/agents/"$1".md 2>/dev/null | head -1)
+  [ -n "$def" ] && grep -q '^\*\*Space:\*\*' "$def" && return 1
+  command -v hc >/dev/null || return 1
+  hc ls --json 2>/dev/null | jq -r --arg n "$1" '(.terminals // .)[] | select(.agent // "" | test("claude"))
+    | select(.name == $n or ((.where // "") | startswith($n + " /"))) | .address' | grep -v / | head -1 | grep . && return
+  jq -r --arg n "$1" 'select(.name == $n) | .hc.terminal // empty' ~/.local/state/claude-persist/sessions/*.json 2>/dev/null | grep -v / | head -1 | grep .
+}
 if [ "$URG" = 1 ]; then
   mkdir -p "$D"
   # A run is going: type a note into it. Otherwise start a run now.
   if ! flock -n "$D/run.lock" true 2>/dev/null && [ -s "$D/terminal" ]; then
     hc send "$(cat "$D/terminal")" "New urgent inbox item ($(date +%H:%M)): read $INBOX and handle it in this run." >/dev/null &&
       echo "agent-inbox: a run is going; told it in terminal $(cat "$D/terminal")"
+  elif live=$(live_terminal "$NAME") && [ -n "$live" ]; then
+    # A live session (no **Space:** line, so agent-run cannot start it): type the note into it.
+    hc send "$live" "New urgent inbox item ($(date +%H:%M)) for $NAME: read $INBOX and handle it." >/dev/null &&
+      echo "agent-inbox: $NAME is a live session; told it in terminal $live"
   elif command -v agent-run >/dev/null 2>&1; then
     agent-run "$NAME" --why "urgent inbox"
   else
