@@ -19,6 +19,8 @@ Sources:
   ~/.config/heavy-build.lanes                  per-lane priority rules (optional)
   ~/.config/buildqueue/peers                   other machines whose queue.json is read over ssh (optional)
   ~/.config/buildqueue/name                    this machine's short name in the widget (optional)
+  ~/.config/jobd/projects.toml                 compute projects for the Projects view, through
+                                               `job project list --json` (optional)
 
 Machine resources (memory, swap, CPU) are left out on purpose: Tasklens shows them beside
 this panel.
@@ -1032,6 +1034,7 @@ def read_peer(host):
             "at": time.time(), "updated": d.get("updated", 0) / 1000, "error": "",
             "machine": m, "workers": remote.get("workers") or [], "running": remote.get("running") or [],
             "target": remote.get("target", ""),
+            "board": (d.get("projectBoard") or {}).get("local") if isinstance(d.get("projectBoard"), dict) else None,
         }
     except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError) as exc:
         old = peer_data.get(host) or {}
@@ -1066,6 +1069,130 @@ def peers_view(now):
             "target": p.get("target", ""),
         })
     return out
+
+
+# The Projects view: the compute projects, their rank and board column, and their jobs on
+# each machine. `job project list --json` gives this machine's view (jobd reads the project
+# file and counts its own queue). Until that command exists, the file itself is read with
+# tomllib and every level is "-" and every count 0. A read costs a process, so it runs at
+# most every PROJECTS_EVERY_S, and again at once when the file changes (a rank or column
+# change from the panel shows on the next 5 s round). The peers' own lists come from their
+# queue.json ("projectBoard" > "local"), so each card shows every machine.
+PROJECTS_FILE = HOME / ".config/jobd/projects.toml"
+PROJECTS_EVERY_S = 30
+PROJECT_COLUMNS = ("idea", "active", "blocked", "done")
+project_cache = {"at": 0.0, "mtime": None, "local": None}
+
+
+def projects_from_file():
+    """The `job project list --json` shape, read from the file: no levels, no job counts."""
+    import hashlib
+    import tomllib
+
+    path = PROJECTS_FILE.resolve()
+    raw = path.read_bytes()
+    data = tomllib.loads(raw.decode("utf-8"))
+    out, rank = [], 0
+    for p in data.get("project") or []:
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        ranked = p.get("ranked", True) is not False
+        if ranked:
+            rank += 1
+        machines = p.get("machines") if isinstance(p.get("machines"), dict) else {}
+        out.append({
+            "id": str(p["id"]), "name": str(p.get("name") or p["id"]), "kind": str(p.get("kind", "")),
+            "column": str(p.get("column", "idea")), "ranked": ranked, "rank": rank if ranked else None,
+            "release": p.get("release") is True, "match": [str(m) for m in p.get("match") or []],
+            "machines": {str(k): str(v) for k, v in machines.items()}, "note": str(p.get("note", "")),
+            "level": "-", "jobs": {"running": 0, "waiting": 0},
+        })
+    return {
+        "path": str(path), "rev": hashlib.sha1(raw).hexdigest()[:8], "error": "", "machine": own_name(),
+        "mode": "file", "projects": out, "unsorted": {"running": 0, "waiting": 0},
+    }
+
+
+def read_projects(now):
+    """This machine's project list: from the job tool, else from the file. Cached."""
+    import subprocess
+
+    try:
+        mtime = PROJECTS_FILE.stat().st_mtime
+    except OSError:
+        mtime = None
+    c = project_cache
+    if c["local"] is not None and now - c["at"] < PROJECTS_EVERY_S and mtime == c["mtime"]:
+        return c["local"]
+    c["at"], c["mtime"] = now, mtime
+    tool, why = job_tool(), ""
+    if tool:
+        try:
+            r = subprocess.run([tool, "project", "list", "--json"], capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
+            if r.returncode == 0:
+                d = json.loads(r.stdout)
+                if isinstance(d, dict) and isinstance(d.get("projects"), list):
+                    d.setdefault("machine", own_name())
+                    c["local"] = d
+                    return d
+                why = "job project list gave no project list"
+            else:
+                why = ((r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1])[:160]
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            why = str(exc)[:160] or type(exc).__name__
+    else:
+        why = "the job tool is not installed"
+    if mtime is None:
+        c["local"] = {"error": f"no project file at {PROJECTS_FILE}", "machine": own_name(), "mode": "-", "projects": [], "unsorted": {}}
+        return c["local"]
+    try:
+        d = projects_from_file()
+        d["fallback"] = why
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        d = {"error": f"{PROJECTS_FILE}: {exc}"[:200], "machine": own_name(), "mode": "-", "projects": [], "unsorted": {}}
+    c["local"] = d
+    return d
+
+
+def project_board(now):
+    """This machine's list ("local", which the peers read) and every machine merged ("projects").
+    Rank, column and names come from this machine's list; each machine adds its level and jobs."""
+    local = read_projects(now)
+    me = local.get("machine") or own_name()
+    lists = [(me, local)]
+    for host in peer_hosts():
+        p = peer_data.get(host) or {}
+        fresh = p.get("updated") and now - p["updated"] < PEER_STALE_S and not p.get("error")
+        b = p.get("board")
+        if fresh and isinstance(b, dict) and isinstance(b.get("projects"), list):
+            lists.append((b.get("machine") or host, b))
+    merged = []
+    for proj in local.get("projects") or []:
+        levels, jobs = {}, {}
+        for name, lst in lists:
+            other = next((x for x in lst["projects"] if isinstance(x, dict) and x.get("id") == proj.get("id")), None)
+            if other is None:
+                continue
+            levels[name] = other.get("level", "-")
+            j = other.get("jobs") if isinstance(other.get("jobs"), dict) else {}
+            jobs[name] = {"running": int(j.get("running") or 0), "waiting": int(j.get("waiting") or 0)}
+        column = proj.get("column") if proj.get("column") in PROJECT_COLUMNS else "idea"
+        merged.append({**proj, "column": column, "levels": levels, "jobsBy": jobs})
+    unsorted = {}
+    for name, lst in lists:
+        u = lst.get("unsorted") if isinstance(lst.get("unsorted"), dict) else {}
+        unsorted[name] = {"running": int(u.get("running") or 0), "waiting": int(u.get("waiting") or 0)}
+    return {
+        "local": local,
+        "machines": [n for n, _ in lists],
+        "projects": merged,
+        "unsorted": unsorted,
+        "source": "job" if local.get("mode") not in ("file", "-") else local.get("mode"),
+        "fallback": local.get("fallback", ""),
+        "error": local.get("error", ""),
+        "rev": local.get("rev", ""),
+        "tool": job_tool(),
+    }
 
 
 def remote_view(r, now, owner):
@@ -1483,6 +1610,7 @@ def build(st, now, ow):
         "machine": this_machine(st, now, running, len(queue), st["jobd"].get("maxjobs") or as_int("HEAVY_BUILD_MAX_JOBS")),
         "peers": peers_view(now),
         "name": own_name(),
+        "projectBoard": project_board(now),
     }
 
 
