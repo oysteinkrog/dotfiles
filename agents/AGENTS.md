@@ -572,6 +572,27 @@ before running a job on the other desktop or the lab PC (`job run --on`).
   2026-10-30, three video jobs started with a bare `systemd-run` took 8.5 GB at once and
   made the desktop lag (Oystein, 2026-10-30: over 2 GB must use the queue).
 
+**R&D compute: use the office desktop, mizar and the home desktop, through jobd.** Oystein,
+2026-12-19: these machines are the workhorses for all R&D work (builds, tests, benchmarks,
+GPU work, training, renders, data passes). Spread the work over them instead of queueing it
+all on one desktop.
+
+- **The office desktop and mizar are the main workhorses.** Use both, any time.
+  - Office: RTX 5070 Ti.
+  - mizar: RTX 4060, 16 threads, 31 GB.
+- **The home desktop when Oystein is not using it.** Run there with
+  `job run --on home --when-away`, which starts only while he is away and gives the machine
+  back when he returns. Never run R&D work there while he uses it.
+  - Home: RTX 3060 Ti.
+- **Always through the job system** (`job submit`, `job run --on <worker>`; load
+  `job-system`). Never start R&D work on these machines over plain ssh or as a background
+  shell. jobd checks memory, GPU slots and priority, and it keeps the logs.
+- **Data rules still hold.** mizar is a pool host and the home desktop may hold only public or
+  self-generated data. Athlete, research and golf take data stays where the data storage
+  policy allows. jobd refuses to send a tree with take data to a worker that may not hold it.
+- **rigel and vega are separate.** They are research servers with their own rules (load
+  `research-servers`).
+
 The `build-guard` PreToolUse hook (Claude Code) blocks a build dir override, `/tmp` builds and clones,
 and monorepo worktrees outside grove. An unwrapped heavy build gets a warning. For a
 deliberate exception, append `# noqa: build-guard` to the command.
