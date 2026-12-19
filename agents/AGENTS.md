@@ -74,6 +74,10 @@ In other harnesses, run `pl` yourself before you send. The
 
 ## Safety rules
 
+- **Never get around a dcg block.** Oystein, 2026-12-19: if dcg or the panel blocks a command
+  or script, do not edit, replace, wrap, rename or copy it to get it to run. Stop and ask
+  manager-security for a hash pin, or ask a person. Why: on 2026-12-19 a subagent replaced a
+  blocked script with a wrapper and ran tests through it.
 - **Never kill a process you did not start** in this session. Killing a running app instance
   is a critical error.
 - **Do not implement while planning is in progress.** If Oystein is editing beads, a PRD or a

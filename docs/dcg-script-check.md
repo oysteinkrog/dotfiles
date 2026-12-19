@@ -6,6 +6,10 @@ unchecked once it was put in a file: `bash /var/tmp/claude/x.sh`, `ssh host 'bas
 on the script's text, and gives the command the same verdict. A flagged command goes to the
 panel with the text of every script it runs.
 
+**If dcg or the panel blocks a command or script, do not edit, replace, wrap, rename or copy it
+to get it to run.** Stop and ask manager-security for a hash pin, or ask a person (Oystein,
+2026-12-19; the same rule is in `agents/AGENTS.md`, Safety rules).
+
 ### How it reads a command
 
 A small lexer splits the command with sh rules: quotes, backslashes, `$(..)`, backticks,
