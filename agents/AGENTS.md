@@ -139,6 +139,13 @@ In other harnesses, run `pl` yourself before you send. The
   the options and a recommendation. A
   "waiting for Oystein" line in a state file, PR body, report or status page does not count
   as asking. Do not leave a PR open, or a session idle, on the hope that he will notice.
+- **A dcg block stays a block.** Oystein and manager-security, 2026-12-19: never get past a
+  dcg or dcg-panel deny in another form. Never replace, wrap, rename or copy a blocked script,
+  move its code inline or into a new file, or use `sudo` or a PATH folder to do it. Report the
+  block to your manager or ask Oystein with the question tool. A reviewed script that keeps
+  tripping dcg can get a sha256 entry in `/etc/dcg/reviewed-scripts.txt`: ask
+  manager-agentic, and manager-security reads the script first
+  (`~/.dotfiles/docs/dcg-script-check.md`).
 - **Acknowledge Slack asks right away.** Oystein, 2026-12-15: when someone asks for
   something in Slack and you start working on the answer, first post a short reply in
   that thread or DM saying you have seen it and started looking into it (for example
