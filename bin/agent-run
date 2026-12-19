@@ -362,7 +362,10 @@ if has_claude "$T"; then
   # instead, and start no run.
   if ! own_run_open; then
     if [ "$WHY" != timer ]; then
-      hc send "$T" "New inbox item for $NAME ($WHY, $(date +%H:%M)): read $ODIR/inbox.md and handle it." >/dev/null 2>&1 \
+      # The agent's own inbox: under its run-as user's home, not this user's (manager-rigs, 2026-12-19).
+      ibox=$ODIR/inbox.md
+      [ -z "$RUNAS" ] || ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
+      hc send "$T" "New inbox item for $NAME ($WHY, $(date +%H:%M)): read $ibox and handle it." >/dev/null 2>&1 \
         && result "a long-running Claude (not an agent-run run) is open in $T; told it instead of starting a run" 0
       result "a long-running Claude is open in $T and could not be told; run skipped" 1
     fi
