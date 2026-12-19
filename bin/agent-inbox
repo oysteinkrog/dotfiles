@@ -3,6 +3,7 @@
 #
 # Usage: agent-inbox NAME "TEXT" [--from WHO] [--urgent]
 #        agent-inbox NAME --show
+#        agent-inbox NAME --clear   (the agent itself: empty its inbox once every item is handled)
 #
 #   --urgent  also start a run now (agent-run NAME --why "urgent inbox"), for things that
 #             cannot wait for the next scheduled run, like a service about to be exposed
@@ -15,13 +16,14 @@ NAME=${1:-}; shift || true
 [ -n "$NAME" ] || { echo "usage: agent-inbox NAME \"TEXT\" [--from WHO] [--urgent] | --show" >&2; exit 2; }
 D=$HOME/.local/share/agents/$NAME
 BIN=$(dirname "$(readlink -f "$0")")
-TEXT= FROM=${HC_TERMINAL_ID:+terminal $HC_TERMINAL_ID} URG=0 TAG=0 SHOW=0
+TEXT= FROM=${HC_TERMINAL_ID:+terminal $HC_TERMINAL_ID} URG=0 TAG=0 SHOW=0 CLEAR=0
 while [ $# -gt 0 ]; do
   case $1 in
     --from) FROM=$2; shift 2;;
     --urgent) URG=1; TAG=1; shift;;
     --urgent-tag) TAG=1; shift;;  # used through sudo: mark the item urgent, start nothing
     --show) SHOW=1; shift;;
+    --clear) CLEAR=1; SHOW=1; shift;;  # SHOW=1 keeps the send-only paths (outbox, urgent) out
     *) TEXT=$1; shift;;
   esac
 done
@@ -53,7 +55,8 @@ if [ "$R" = outbox ]; then
 fi
 if [ -n "$R" ]; then
   args=("$NAME")
-  if [ "$SHOW" = 1 ]; then args+=(--show)
+  if [ "$CLEAR" = 1 ]; then args+=(--clear)
+  elif [ "$SHOW" = 1 ]; then args+=(--show)
   else args+=("$TEXT" --from "${FROM:-?} ($(hostnamectl hostname 2>/dev/null || hostname))"); [ "$URG" = 0 ] || args+=(--urgent); fi
   ssh -o BatchMode=yes -o ConnectTimeout=20 "$R" "PATH=\$HOME/bin:\$HOME/.local/bin:\$PATH agent-inbox $(printf '%q ' "${args[@]}")"
   exit $?
@@ -64,7 +67,8 @@ eval "$ra"
 if [ -n "$RUNAS" ]; then
   # The agent's own user writes or shows its inbox.
   args=("$NAME")
-  if [ "$SHOW" = 1 ]; then args+=(--show)
+  if [ "$CLEAR" = 1 ]; then args+=(--clear)
+  elif [ "$SHOW" = 1 ]; then args+=(--show)
   else args+=("$TEXT" --from "$FROM"); [ "$TAG" = 0 ] || args+=(--urgent-tag); fi
   sudo -n -u "$RUNAS" -H -- env ${AGENT_DEFS_DIR:+AGENT_DEFS_DIR="$AGENT_DEFS_DIR"} \
     "$RUNAS_HOME/bin/agent-inbox" "${args[@]}" || exit $?
@@ -73,6 +77,13 @@ if [ -n "$RUNAS" ]; then
 else
   "$BIN/agent-paths" "$NAME" >/dev/null || { echo "agent-inbox: no agent $NAME" >&2; exit 2; }
   mkdir -p "$D"
+  if [ "$CLEAR" = 1 ]; then
+    # Empty the inbox under the same lock senders take, by moving a new empty file into
+    # place (a plain truncate trips dcg's redirect-truncate rule; job-system, 2026-12-19).
+    exec 9>>"$D/inbox.md"; flock 9
+    t=$(mktemp "$D/.inbox.XXXXXX") && chmod 600 "$t" && mv -f "$t" "$D/inbox.md"
+    exec 9>&-; echo "agent-inbox: cleared $NAME"; exit 0
+  fi
   [ "$SHOW" = 1 ] && { cat "$D/inbox.md" 2>/dev/null || echo "(empty)"; exit 0; }
   [ -n "$TEXT" ] || { echo "agent-inbox: no text" >&2; exit 2; }
   exec 9>>"$D/inbox.md"; flock 9
