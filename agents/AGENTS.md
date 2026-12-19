@@ -579,7 +579,10 @@ all on one desktop.
 
 - **The office desktop and mizar are the main workhorses.** Use both, any time.
   - Office: RTX 5070 Ti.
-  - mizar: RTX 4060, 16 threads, 31 GB.
+  - mizar: RTX 4060, 16 threads, 31 GB. Closed to R&D until it is a jobd worker: that waits
+    on manager-security's checks from the 2026-12-19 GPU swap and manager-rigs' go.
+    manager-agentic tells the sessions when `job run --on mizar` works. Until then, never
+    run R&D work on mizar in any other way.
 - **The home desktop when Oystein is not using it.** Run there with
   `job run --on home --when-away`, which starts only while he is away and gives the machine
   back when he returns. Never run R&D work there while he uses it.
