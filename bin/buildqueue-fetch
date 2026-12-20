@@ -1254,6 +1254,8 @@ def parse_world(data):
         x2, y2 = world_num(m.get("x2")), world_num(m.get("y2"))
         if x2 is not None and y2 is not None:
             lm["x2"], lm["y2"] = x2, y2
+        if m["kind"] == "bridge" and (x2 is None or y2 is None or (x2, y2) == (x, y)):
+            continue  # a bridge needs two different ends; the rest of the map stays
         landmarks.append(lm)
     path = []
     for p in data.get("path") or []:
