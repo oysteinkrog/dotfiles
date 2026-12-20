@@ -369,6 +369,16 @@ if has_claude "$T"; then
         && result "a long-running Claude (not an agent-run run) is open in $T; told it instead of starting a run" 0
       result "a long-running Claude is open in $T and could not be told; run skipped" 1
     fi
+    # A castor agent's Claude left open and idle took every timer run for hours (manager-ci,
+    # manager-prs, manager-rigs, 2026-12-19/20): hand the timer run to it instead of skipping.
+    if [ -n "$RUNAS" ]; then
+      case $(hc get "$T" --json 2>/dev/null | jq -r '.status.state // empty') in
+        done|idle)
+          ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
+          hc send "$T" "Scheduled $NAME run due (timer, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." >/dev/null 2>&1 \
+            && result "a long-running Claude (not an agent-run run) is open and idle in $T; handed it the timer run" 0;;
+      esac
+    fi
     result "a long-running Claude (not an agent-run run) is open in $T; run skipped" 0
   fi
   case $(state "$T") in
@@ -384,6 +394,9 @@ SID=$(cat /proc/sys/kernel/random/uuid)
 L=$(as_target launch "$WHY" "$SID" "$START") && [ -n "$L" ] || result "could not write launch.sh" 1
 # A login shell as the agent's user, so its ~/.profile PATH applies.
 cmd="bash $L"; [ -z "$RUNAS" ] || cmd="sudo -n -u $RUNAS -H -i bash $L"
+# Clear the shell's input line first: notices typed into a bare shell joined the launch line,
+# and job-system's runs failed 11 times in a row (2026-12-19/20). No Claude is open here now.
+hc keys "$T" ctrl+c >/dev/null 2>&1; sleep 1
 if ! hc send "$T" "$cmd" >/dev/null; then
   # A window may have closed the old shell just as this run took it: start a new one, once.
   [ "$(hc get "$T" --json 2>/dev/null | jq -r .state)" != live ] || result "hc send to $T failed" 1

@@ -104,8 +104,14 @@ if [ "$URG" = 1 ]; then
   mkdir -p "$D"
   # A run is going: type a note into it. Otherwise start a run now.
   if ! flock -n "$D/run.lock" true 2>/dev/null && [ -s "$D/terminal" ]; then
-    hc send "$(cat "$D/terminal")" "New urgent inbox item ($(date +%H:%M)): read $INBOX and handle it in this run." >/dev/null &&
-      echo "agent-inbox: a run is going; told it in terminal $(cat "$D/terminal")"
+    # Type the note only into a running program, never into a bare shell: there it joins the
+    # launch line (job-system, 2026-12-19/20). The run reads the inbox anyway.
+    t=$(cat "$D/terminal")
+    case $(hc get "$t" --json 2>/dev/null | jq -r '.status.app // empty') in
+      ''|fish|bash|zsh|sh) echo "agent-inbox: a run is starting in terminal $t; it reads the inbox";;
+      *) hc send "$t" "New urgent inbox item ($(date +%H:%M)): read $INBOX and handle it in this run." >/dev/null &&
+           echo "agent-inbox: a run is going; told it in terminal $t";;
+    esac
   elif live=$(live_terminal "$NAME") && [ -n "$live" ]; then
     # A live session (no **Space:** line, so agent-run cannot start it): type the note into it.
     hc send "$live" "New urgent inbox item ($(date +%H:%M)) for $NAME: read $INBOX and handle it." >/dev/null &&
