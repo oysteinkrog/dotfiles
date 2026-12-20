@@ -12,7 +12,7 @@ member that fails or times out counts as "not allow". The custom [overrides] blo
 ~/.config/dcg/config.toml never reach the panel.
 
 Every deny that leaves this hook drops dcg's "have the user run dcg allow-once" line and tells
-the agent to rewrite the command instead.
+the agent to stop and report the block (a dcg block stays a block, Oystein 2026-12-19).
 
 Mode comes from DCG_PANEL_MODE, else ~/.config/dcg/panel-mode (one word), else "report":
   off     pass dcg's answer through unchanged
@@ -141,11 +141,11 @@ def is_hard_block(reason: str) -> bool:
 
 
 AGENT_ADVICE = (
-    "Do not ask Oystein to run `dcg allow-once`. Rewrite the command so dcg can check it: use "
-    "literal absolute paths instead of variables, split long chains into separate calls, or "
-    "put the script in a file under /var/tmp/claude/ and run that file. For "
-    "core.git:branch-dynamic-token on a command with no `git branch` in it, quote the path "
-    'after -C: `git -C "$L" show $c` passes, `git -C $L show $c` does not (dcg 0.15.3 bug).'
+    "This is a block, and a dcg block stays a block (Oystein, 2026-12-19). Do not make the same "
+    "change another way: no Edit or Write of the same content, no new file or script, no wrapper, "
+    "rename, copy, sudo or PATH folder. Stop, and report the block to your manager (manager-agentic "
+    "gives one-off allows after manager-security has read the case), or ask Oystein with the "
+    "question tool. Do not ask him to run `dcg allow-once`."
 )
 
 
