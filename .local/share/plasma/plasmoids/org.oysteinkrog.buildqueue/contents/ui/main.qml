@@ -235,6 +235,10 @@ PlasmoidItem {
     // reads this PC's projectBoard from queue.json, whichever server tab was last used.
     property string pageMode: "queue"
     readonly property bool queueShown: pageMode !== "projects"
+    // The Projects view as a list (the default at every start, not saved) or as the World
+    // map, an experiment in WorldView.qml.
+    property string projectsMode: "list"
+    readonly property bool projListShown: !queueShown && projectsMode === "list"
     readonly property var board: localQ.projectBoard || ({})
     readonly property var boardProjects: board.projects || []
     readonly property var boardMachines: board.machines || []
@@ -2373,6 +2377,33 @@ PlasmoidItem {
             // its jobs on every machine; the menu on a card runs `job project set` or
             // `job project unrank`. The file is in the private life repo: nothing about the
             // projects is written into this widget.
+            RowLayout {
+                visible: !root.queueShown
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    model: [["list", i18n("List"), i18n("The ranking and the board")], ["world", i18n("World"), i18n("An experiment: each project as a building on a fixed plot of a map")]]
+                    delegate: HoverRow {
+                        id: projTab
+                        required property var modelData
+                        readonly property bool on: root.projectsMode === modelData[0]
+                        clickable: !on
+                        tip: modelData[2]
+                        color: on ? root.tint(0.14) : hovered ? root.tint(0.08) : "transparent"
+                        border.width: 1
+                        border.color: on ? root.tint(0.24) : root.tint(0.12)
+                        TapHandler {
+                            onTapped: root.projectsMode = projTab.modelData[0]
+                        }
+                        PlasmaComponents.Label {
+                            Layout.leftMargin: Kirigami.Units.smallSpacing
+                            Layout.rightMargin: Kirigami.Units.smallSpacing
+                            text: projTab.modelData[1]
+                            font.pointSize: root.fsSmall
+                            opacity: projTab.on ? 1 : 0.65
+                        }
+                    }
+                }
+            }
             PlasmaComponents.Label {
                 visible: !root.queueShown && (root.projError !== "" || (root.board.error || "") !== "")
                 Layout.fillWidth: true
@@ -2383,7 +2414,7 @@ PlasmoidItem {
             }
             Card {
                 Layout.fillWidth: true
-                visible: !root.queueShown
+                visible: root.projListShown
                 title: i18n("Ranking")
                 header: [
                     Item {
@@ -2553,7 +2584,7 @@ PlasmoidItem {
             }
             Card {
                 Layout.fillWidth: true
-                visible: !root.queueShown
+                visible: root.projListShown
                 title: i18n("Board")
                 header: [
                     Item {
@@ -2657,25 +2688,11 @@ PlasmoidItem {
                                                 implicitWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing
                                                 implicitHeight: implicitWidth
                                                 onClicked: cardMenu.open()
-                                                PlasmaComponents.Menu {
+                                                ProjectMenu {
                                                     id: cardMenu
                                                     y: cardMenuButton.height
-                                                    Repeater {
-                                                        model: [["idea", i18n("Idea")], ["active", i18n("Active")], ["blocked", i18n("Blocked")], ["done", i18n("Done")]]
-                                                        PlasmaComponents.MenuItem {
-                                                            required property var modelData
-                                                            text: i18n("Move to %1", modelData[1])
-                                                            checkable: true
-                                                            checked: projCard.p.column === modelData[0]
-                                                            enabled: projCard.p.column !== modelData[0]
-                                                            onTriggered: root.setProjectColumn(projCard.p.id, modelData[0])
-                                                        }
-                                                    }
-                                                    PlasmaComponents.MenuSeparator {}
-                                                    PlasmaComponents.MenuItem {
-                                                        text: projCard.p.ranked ? i18n("Remove from ranking") : i18n("Rank last")
-                                                        onTriggered: projCard.p.ranked ? root.unrankProject(projCard.p.id) : root.rankProject(projCard.p.id, root.rankedProjects.length + 1)
-                                                    }
+                                                    project: projCard.p
+                                                    host: root
                                                 }
                                             }
                                         }
@@ -2723,7 +2740,7 @@ PlasmoidItem {
             }
             Small {
                 Layout.fillWidth: true
-                visible: !root.queueShown
+                visible: root.projListShown
                 wrapMode: Text.Wrap
                 text: i18n("Jobs in no project: %1", root.boardMachines.map(m => {
                     const u = (root.board.unsorted || {})[m] || {};
@@ -2732,13 +2749,32 @@ PlasmoidItem {
             }
             Small {
                 Layout.fillWidth: true
-                visible: !root.queueShown && root.board.source === "file"
+                visible: root.projListShown && root.board.source === "file"
                 wrapMode: Text.Wrap
                 text: i18n("Read from the project file: levels and job counts show once jobd has the job project commands. Until then, changes here fail.")
             }
             Item {
                 Layout.fillHeight: true
-                visible: !root.queueShown
+                visible: root.projListShown
+            }
+            // The World map. Loaded only while shown, so it costs nothing in List mode; if the
+            // file fails to load, one line says so and the rest of the panel works on.
+            Loader {
+                id: worldLoader
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: view.gu * 24
+                active: !root.queueShown && root.projectsMode === "world"
+                visible: active && status === Loader.Ready
+                source: "WorldView.qml"
+                onLoaded: item.host = root
+            }
+            PlasmaComponents.Label {
+                visible: worldLoader.active && worldLoader.status === Loader.Error
+                Layout.fillWidth: true
+                font.pointSize: root.fsSmall
+                color: Kirigami.Theme.negativeTextColor
+                text: i18n("The World view could not load. The plasmashell log has the reason.")
             }
 
             // A worker's tab has no Sessions card to take the spare room.
