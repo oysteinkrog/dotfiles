@@ -145,7 +145,12 @@ AGENT_ADVICE = (
     "change another way: no Edit or Write of the same content, no new file or script, no wrapper, "
     "rename, copy, sudo or PATH folder. Stop, and report the block to your manager (manager-agentic "
     "gives one-off allows after manager-security has read the case), or ask Oystein with the "
-    "question tool. Do not ask him to run `dcg allow-once`."
+    "question tool. Do not ask him to run `dcg allow-once`. One exception: if the block says dcg "
+    "could not analyse the command (for example heredoc.shell:incomplete-analysis or "
+    "core.git:branch-dynamic-token), you may send the same command again through Bash in a form "
+    "dcg can read: literal absolute paths, one command per call, and a quoted path after "
+    'git -C (`git -C "$L" show $c`; dcg 0.15.3 bug). Never through Edit or Write, a file or '
+    "script, or another tool."
 )
 
 
