@@ -207,7 +207,7 @@ Item {
             break;
         case "greenhouse":
             {
-                const glass = Qt.rgba(mix(c, "white", 0.55).r, mix(c, "white", 0.55).g, mix(c, "white", 0.55).b, 0.6);
+                const glass = Qt.rgba(mix(wall, "white", 0.55).r, mix(wall, "white", 0.55).g, mix(wall, "white", 0.55).b, 0.6);
                 box(out, 0.72, 0.48, 3, 12, glass, null);
                 const pane = mix(glass, roof, 0.6);
                 gable(out, 0.72, 0.48, 15, 12, glass, Qt.rgba(pane.r, pane.g, pane.b, 0.75));
