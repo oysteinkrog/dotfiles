@@ -2767,7 +2767,12 @@ PlasmoidItem {
                 active: !root.queueShown && root.projectsMode === "world"
                 visible: active && status === Loader.Ready
                 source: "WorldView.qml"
-                onLoaded: item.host = root
+                // The Loader is a focus scope: give the map the keyboard, so Tab steps along
+                // its path at once.
+                onLoaded: {
+                    item.host = root;
+                    item.forceActiveFocus();
+                }
             }
             PlasmaComponents.Label {
                 visible: worldLoader.active && worldLoader.status === Loader.Error

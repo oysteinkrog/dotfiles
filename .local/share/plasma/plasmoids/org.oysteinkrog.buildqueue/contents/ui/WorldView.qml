@@ -181,20 +181,11 @@ Item {
     // The look of one building. `s` is the plot's state: shape, colour, column, roof, glow.
     function buildingParts(s) {
         const out = [], c = s.colour, roof = s.roof, glow = s.glow;
-        const wall = s.column === "idea" ? mix(c, windowColor, 0.55) : c;
+        // An idea keeps its own shape, muted and dark, with a scaffold around it.
+        const idea = s.column === "idea";
+        const wall = idea ? mix(c, windowColor, 0.55) : c;
         // Foundation slab, the same for every shape.
         box(out, 0.78, 0.66, 0, 3, grey, mix(grey, ink, 0.1));
-        if (s.column === "idea") {
-            // A scaffold of the building to come.
-            const h = Math.min(shapeTop[s.shape] - 8, 36), a = 0.6, sc = mix(c, ink, 0.25);
-            for (const [dx, dy] of [[-a, -a], [a, -a], [-a, a], [a, a]])
-                out.push(line([iso(dx, dy, 3), iso(dx, dy, h)], sc, 1.6));
-            for (const z of [h * 0.5, h])
-                out.push(line([iso(-a, a, z), iso(a, a, z), iso(a, -a, z), iso(-a, -a, z), iso(-a, a, z)], sc, 1.2));
-            out.push(line([iso(-a, a, 3), iso(a, a, h * 0.5)], sc, 0.9));
-            out.push(line([iso(a, a, 3), iso(a, -a, h * 0.5)], sc, 0.9));
-            return out;
-        }
         switch (s.shape) {
         case "tower":
             box(out, 0.42, 0.42, 3, 40, wall, null);
@@ -218,7 +209,8 @@ Item {
             {
                 const glass = Qt.rgba(mix(c, "white", 0.55).r, mix(c, "white", 0.55).g, mix(c, "white", 0.55).b, 0.6);
                 box(out, 0.72, 0.48, 3, 12, glass, null);
-                gable(out, 0.72, 0.48, 15, 12, glass, Qt.rgba(glass.r, glass.g, glass.b, 0.75));
+                const pane = mix(glass, roof, 0.6);
+                gable(out, 0.72, 0.48, 15, 12, glass, Qt.rgba(pane.r, pane.g, pane.b, 0.75));
                 for (let i = 0; i <= 4; i++) {
                     const a = -0.72 + 1.44 * i / 4;
                     out.push(line([iso(a, 0.48, 3), iso(a, 0.48, 15), iso(a, 0, 27)], c, 1.2));
@@ -270,6 +262,15 @@ Item {
             gable(out, 0.58, 0.58, 19, 14, wall, roof);
             box(out, 0.07, 0.07, 26, 8, grey, mix(grey, ink, 0.2), 0.3, -0.25);
         }
+        if (idea) {
+            const h = Math.min(shapeTop[s.shape] - 6, 40), a = 0.74, sc = mix(wood, ink, 0.35);
+            for (const [dx, dy] of [[-a, -a], [a, -a], [-a, a], [a, a]])
+                out.push(line([iso(dx, dy, 3), iso(dx, dy, h)], sc, 1.6));
+            for (const z of [h * 0.5, h])
+                out.push(line([iso(-a, a, z), iso(a, a, z), iso(a, -a, z)], sc, 1.3));
+            out.push(line([iso(-a, a, 3), iso(a, a, h * 0.5)], sc, 0.9));
+            out.push(line([iso(a, a, 3), iso(a, -a, h * 0.5)], sc, 0.9));
+        }
         if (s.column === "done") {
             const t = shapeTop[s.shape] - 2;
             out.push(line([iso(0, 0, t), iso(0, 0, t + 24)], mix(ink, windowColor, 0.2), 1.6));
@@ -292,6 +293,14 @@ Item {
             }
         }
         return out;
+    }
+
+    // A landmark needs a finite position; a bridge also needs a far end that differs from it.
+    function landmarkOk(m) {
+        const fin = v => typeof v === "number" && isFinite(v);
+        if (!m || !fin(m.x) || !fin(m.y))
+            return false;
+        return m.kind !== "bridge" || (fin(m.x2) && fin(m.y2) && (m.x2 !== m.x || m.y2 !== m.y));
     }
 
     function landmarkParts(m) {
@@ -430,7 +439,7 @@ Item {
                 foam: line(top.concat([top[0]]).map(q => Qt.point(q.x, q.y + 14)), waterLine, 3)
             };
         });
-        landmarks = (map.landmarks || []).map(m => ({
+        landmarks = (map.landmarks || []).filter(m => landmarkOk(m)).map(m => ({
                     kind: m.kind,
                     x: m.x,
                     y: m.y,
@@ -450,7 +459,7 @@ Item {
         for (const i of map.islands || [])
             for (const [x, y] of i.outline)
                 grow(x, y);
-        for (const m of map.landmarks || [])
+        for (const m of (map.landmarks || []).filter(m => landmarkOk(m)))
             grow(m.x, m.y);
         for (const pl of map.plots || [])
             grow(pl.x, pl.y);
@@ -669,12 +678,13 @@ Item {
         scale: 1 / world.zoom
         transformOrigin: Item.Bottom
         property real maxWidth: 1e6
+        property int maxLines: 2
         Text {
             id: label
             anchors.centerIn: parent
             width: Math.min(implicitWidth, tag.maxWidth)
             wrapMode: Text.Wrap
-            maximumLineCount: 2
+            maximumLineCount: tag.maxLines
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignHCenter
             lineHeight: 0.9
@@ -718,7 +728,10 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                     }
                     TapHandler {
-                        onTapped: world.selectedId = chip.on ? "" : chip.modelData.id
+                        onTapped: {
+                            world.selectedId = chip.on ? "" : chip.modelData.id;
+                            world.forceActiveFocus();
+                        }
                     }
                     RowLayout {
                         id: chipRow
@@ -753,6 +766,7 @@ Item {
                 onClicked: {
                     world.userMoved = false;
                     world.fit();
+                    world.forceActiveFocus();
                 }
                 PlasmaComponents.ToolTip.visible: hovered
                 PlasmaComponents.ToolTip.text: text
@@ -904,7 +918,10 @@ Item {
                                 id: plotHover
                                 cursorShape: Qt.PointingHandCursor
                             }
+                            // An exclusive grab, so the map's own tap (which clears the
+                            // selection) does not fire too. A drag still pans the map.
                             TapHandler {
+                                gesturePolicy: TapHandler.ReleaseWithinBounds
                                 onTapped: {
                                     world.forceActiveFocus();
                                     world.selectedId = plot.s.id;
@@ -1025,10 +1042,13 @@ Item {
                         }
                         Tag {
                             visible: world.dock.length > 0 && world.ranksShown
+                            // Grows down from the jetty, away from the names above it.
                             x: 14
-                            y: -height + 4
-                            transformOrigin: Item.BottomLeft
-                            text: world.namesShown ? world.tr("Dock, waiting for a plot:") + "\n" + world.dock.slice(0, 6).map(p => world.shortName(p.name)).join("\n") + (world.dock.length > 6 ? "\n" + world.tr("and %1 more", world.dock.length - 6) : "") : world.tr("Dock: %1", world.dock.length)
+                            y: 6
+                            transformOrigin: Item.TopLeft
+                            // A heading, up to six names and a "+N more" line: at most 8 lines.
+                            maxLines: 8
+                            text: world.namesShown ? world.tr("Dock, waiting for a plot:") + "\n" + world.dock.slice(0, 6).map(p => world.shortName(p.name)).join("\n") + (world.dock.length > 6 ? "\n" + world.tr("+%1 more", world.dock.length - 6) : "") : world.tr("Dock: %1", world.dock.length)
                         }
                     }
                 }
