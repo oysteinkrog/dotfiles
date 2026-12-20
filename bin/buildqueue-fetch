@@ -21,6 +21,7 @@ Sources:
   ~/.config/buildqueue/name                    this machine's short name in the widget (optional)
   ~/.config/jobd/projects.toml                 compute projects for the Projects view, through
                                                `job project list --json` (optional)
+  world.toml beside the project file           plots for the Projects tab's World view (optional)
 
 Machine resources (memory, swap, CPU) are left out on purpose: Tasklens shows them beside
 this panel.
@@ -1195,6 +1196,110 @@ def project_board(now):
     }
 
 
+# The World view of the Projects tab draws each project on a fixed plot. The plots, islands,
+# landmarks and the path are in world.toml next to the project file (the private life repo,
+# which sits in a different folder on each desktop). Read again only when the file changes.
+# A missing or broken file gives an empty world and an error line, never a failed fetch.
+WORLD_SHAPES = ("tower", "hall", "dome", "greenhouse", "workshop", "mill", "lab", "house")
+WORLD_LANDMARKS = ("harbour", "bridge", "hill", "lighthouse", "lostfound", "dock")
+world_cache = {"key": None, "data": None}
+
+
+def world_file():
+    """world.toml beside the resolved project file, else in the life repo on either desktop."""
+    places = []
+    try:
+        places.append(PROJECTS_FILE.resolve().parent / "world.toml")
+    except OSError:
+        pass
+    places += [HOME / "work/life/compute/world.toml", HOME / "projects/life/compute/world.toml"]
+    return next((p for p in places if p.is_file()), None)
+
+
+def world_num(v):
+    """A finite float, else None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    return v if math.isfinite(v) else None
+
+
+def world_points(v):
+    """A list of [x, y] pairs; bad pairs are dropped."""
+    out = []
+    for pt in v if isinstance(v, list) else []:
+        if isinstance(pt, list) and len(pt) == 2:
+            x, y = world_num(pt[0]), world_num(pt[1])
+            if x is not None and y is not None:
+                out.append([x, y])
+    return out
+
+
+def parse_world(data):
+    """Keeps only well-formed islands, landmarks, path points and plots."""
+    islands = []
+    for i in data.get("island") or []:
+        if isinstance(i, dict) and i.get("id"):
+            outline = world_points(i.get("outline"))
+            if len(outline) >= 3:
+                islands.append({"id": str(i["id"]), "label": str(i.get("label", "")), "outline": outline})
+    landmarks = []
+    for m in data.get("landmark") or []:
+        if not isinstance(m, dict) or m.get("kind") not in WORLD_LANDMARKS:
+            continue
+        x, y = world_num(m.get("x")), world_num(m.get("y"))
+        if x is None or y is None:
+            continue
+        lm = {"kind": m["kind"], "x": x, "y": y}
+        x2, y2 = world_num(m.get("x2")), world_num(m.get("y2"))
+        if x2 is not None and y2 is not None:
+            lm["x2"], lm["y2"] = x2, y2
+        landmarks.append(lm)
+    path = []
+    for p in data.get("path") or []:
+        if isinstance(p, dict):
+            path += world_points(p.get("points"))
+    plots, seen = [], set()
+    for p in data.get("plot") or []:
+        if not isinstance(p, dict):
+            continue
+        x, y, order = world_num(p.get("x")), world_num(p.get("y")), world_num(p.get("order"))
+        if x is None or y is None:
+            continue
+        project = str(p.get("project") or "")
+        if project in seen:
+            project = ""  # a project has one plot; a second one is shown as free
+        seen.add(project)
+        colour = str(p.get("colour") or "")
+        plots.append({
+            "order": int(order) if order is not None else 10_000 + len(plots),
+            "island": str(p.get("island", "")), "project": project, "x": x, "y": y,
+            "shape": p.get("shape") if p.get("shape") in WORLD_SHAPES else "house",
+            "colour": colour if re.fullmatch(r"#[0-9a-fA-F]{6}", colour) else "",
+        })
+    plots.sort(key=lambda p: p["order"])
+    return {"islands": islands, "landmarks": landmarks, "path": path, "plots": plots, "error": ""}
+
+
+def project_world():
+    """The World view's map for queue.json ("projectWorld"). Cached by file and mtime."""
+    try:
+        path = world_file()
+        if path is None:
+            return {"islands": [], "landmarks": [], "path": [], "plots": [], "error": "no world.toml"}
+        key = (str(path), path.stat().st_mtime)
+        if world_cache["key"] == key:
+            return world_cache["data"]
+        import tomllib
+
+        data = parse_world(tomllib.loads(path.read_text("utf-8")))
+    except Exception as exc:  # a bad plot file must never break the fetch
+        world_cache["key"] = None
+        return {"islands": [], "landmarks": [], "path": [], "plots": [], "error": f"world.toml: {type(exc).__name__}: {exc}"[:200]}
+    world_cache["key"], world_cache["data"] = key, data
+    return data
+
+
 def remote_view(r, now, owner):
     # A start line with no end line is running, unless the worker's own list says it is not.
     alive = {
@@ -1611,6 +1716,7 @@ def build(st, now, ow):
         "peers": peers_view(now),
         "name": own_name(),
         "projectBoard": project_board(now),
+        "projectWorld": project_world(),
     }
 
 
