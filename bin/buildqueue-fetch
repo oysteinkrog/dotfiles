@@ -111,6 +111,7 @@ MENTION_RE = re.compile(rb"(?:\.scratch|work/desktop|work|/var/tmp/claude(?:/[\w
 # A file name (README.md, test_break.py) is never a worktree; 26.2 is.
 FILE_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}$")
 IDLE_RE = re.compile(r"\s*\(idle, not counted[^)]*\)")
+IDLE_LIST_RE = re.compile(r"\(idle, not counted as a job or a high build: ([^)\s]*)\)")
 
 
 def project_of_keys(keys):
@@ -238,6 +239,12 @@ def update_live(st, now, path=LIVE, key="liveOffset"):
             project = projects.get(h, [""])[0] or project_of_pid(pid)
         if project:
             projects[h] = [project, now]
+        if key == "jobdLiveOffset":
+            # jobd's own flag for idle jobs: each decision line ends with "(idle, not counted as a
+            # job or a high build: job-<attempt>,...)" while any run (jobd admit.py idlerun). The
+            # newest line says which run idle now; a line without the note says none do.
+            im = IDLE_LIST_RE.search(reason)
+            st["jobdIdle"] = [parse_ts(ts) or now, im.group(1).split(",") if im else []]
         if decision == "wait":
             rm = RANK_RE.search(line)
             reasons[job] = [reason_kind(reason), IDLE_RE.sub("", reason), int(rm.group(1)) if rm else 0]
@@ -406,6 +413,8 @@ def update_jobd(st, now):
                             r.setdefault(k, "")
                     if isinstance(x.get("argv"), list):
                         r["argv"] = x["argv"]
+                    # The compute project jobd ranks the job under (projects.toml), not the worktree.
+                    r["jproject"] = x["project"] if isinstance(x.get("project"), str) else ""
                     if x.get("state") == "running" and x.get("attempt"):
                         if r.get("attempt") != str(x["attempt"]):
                             r["started"] = now  # an attempt this log did not show starting
@@ -558,6 +567,7 @@ def jobd_running(st, reqs, now, db=None):
     job-<attempt>.service in builds.slice. machine is the worker a routed job runs on ("" here),
     from its start event, else from jobd's database."""
     db = db or {"workers": {}, "tries": {}}
+    idle = set((st.get("jobdIdle") or [0, []])[1])
     found = []
     for req, r in reqs.items():
         if not r.get("attempt"):
@@ -566,6 +576,8 @@ def jobd_running(st, reqs, now, db=None):
         tries = db["tries"].get(req, {}).get("attempts", [])
         found.append({
             "id": req,
+            "jobProject": r.get("jproject", ""),
+            "idle": f"job-{r['attempt']}" in idle,
             "machine": machine_of(r["worker"] if "worker" in r else db["workers"].get(req, "")),
             "place": place_info(st, req),
             "tries": [dict(a, machine=machine_of(a["worker"])) for a in tries if a.get("end")],
@@ -1093,7 +1105,8 @@ def fleet_sample(path=None):
             tail = f.read()
     except OSError:
         tail = b""
-    for line in reversed(tail.splitlines()):
+    rows = []  # every whole line in the tail, oldest first, as (epoch seconds, line)
+    for line in tail.splitlines():
         try:
             d = json.loads(line)
         except ValueError:
@@ -1101,12 +1114,48 @@ def fleet_sample(path=None):
         if not isinstance(d, dict) or not isinstance(d.get("hosts"), dict):
             continue
         at = parse_ts(str(d.get("t", "")).replace("Z", "+0000"))
-        if at is None:
-            at = stat.st_mtime
+        rows.append((at if at is not None else stat.st_mtime, d))
+    if rows:
+        at, d = rows[-1]
         data = (at, d["hosts"], d)
-        break
-    fleet_cache["key"], fleet_cache["data"] = key, data
+    fleet_cache["key"], fleet_cache["data"], fleet_cache["rows"] = key, data, rows
     return data
+
+
+FLEET_SCORE_S = 2 * 3600
+FLEET_IDLE_PCT = 20
+
+
+def fleet_score(now, rows=None):
+    """The fleet numbers of pool-redesign's score.py over the last 2 h of samples, from the
+    lines fleet_sample read: CPU busy % weighted by threads and the mean GPU use % over every
+    sampled GPU, both without the office, and the hosts (office left out too) whose mean CPU
+    busy stayed under 20 %. None when no sample is that recent."""
+    rows = [d for at, d in (fleet_cache.get("rows") or [] if rows is None else rows) if at >= now - FLEET_SCORE_S]
+    if not rows:
+        return None
+    cpu_num = cpu_den = 0.0
+    gpus, per = [], {}
+    for d in rows:
+        for h, x in d["hosts"].items():
+            if h == "office" or not isinstance(x, dict) or "error" in x:
+                continue
+            busy, threads = x.get("cpu_busy"), x.get("threads")
+            if isinstance(busy, (int, float)) and isinstance(threads, (int, float)):
+                cpu_num += busy * threads
+                cpu_den += 100 * threads
+                per.setdefault(h, []).append(busy)
+            if isinstance(x.get("gpu_util"), (int, float)):
+                gpus.append(x["gpu_util"])
+    idle = sorted(h for h, v in per.items() if sum(v) / len(v) < FLEET_IDLE_PCT)
+    return {
+        "hours": FLEET_SCORE_S // 3600,
+        "samples": len(rows),
+        "cpuPct": round(100 * cpu_num / cpu_den, 1) if cpu_den else None,
+        "gpuPct": round(sum(gpus) / len(gpus), 1) if gpus else None,
+        "idle": idle,
+        "hosts": len(per),
+    }
 
 
 def soon_workers(listed, sample):
@@ -1584,7 +1633,33 @@ def project_world():
     return data
 
 
-def remote_view(r, now, owner):
+# remote.log writes its start line once the tree is sent, which can take minutes for a lab PC.
+ROUTED_MATCH_S = 15 * 60
+
+
+def routed_by(job, reqs):
+    """The jobd request a remote.log run belongs to, as {"routed", "session", "agent"}.
+    remote.log names no request, so a run matches the running jobd request routed to the same
+    worker, in the same folder (a Windows worker copies the tree to <folder>-<snapshot>), that
+    started most recently before it, at most ROUTED_MATCH_S before. No match: a `job run --on`
+    started by hand."""
+    base = re.split(r"[\\/]", job.get("cwd", "").rstrip("\\/"))[-1]
+    best = None
+    for r in reqs.values():
+        if r.get("worker") != job["worker"] or not r.get("attempt"):
+            continue
+        dt = job.get("start", 0) - r.get("started", 0)
+        if not -30 <= dt <= ROUTED_MATCH_S:
+            continue
+        mine = os.path.basename(r.get("cwd", "").rstrip("/"))
+        if mine and (base == mine or base.startswith(mine + "-")) and (best is None or dt < best[0]):
+            best = (dt, r)
+    if best:
+        return {"routed": True, "session": best[1].get("session", ""), "agent": best[1].get("agent", "")}
+    return {"routed": False, "session": "", "agent": ""}
+
+
+def remote_view(r, now, owner, reqs=None):
     # A start line with no end line is running, unless the worker's own list says it is not.
     alive = {
         (w.get("name", ""), j.get("attempt"))
@@ -1598,7 +1673,8 @@ def remote_view(r, now, owner):
     )
     running = [
         {"worker": j["worker"], "project": os.path.basename(j.get("cwd", "")) or "(none)", "cmd": j.get("argv0", ""),
-         "age": int(now - j.get("start", now)), **owner(os.path.basename(j.get("cwd", "")))}
+         "age": int(now - j.get("start", now)), **owner(os.path.basename(j.get("cwd", ""))),
+         **routed_by(j, reqs or {})}
         for _, j in jobs if "end" not in j and "start" in j
     ]
     done = [j for _, j in jobs if "end" in j and j["end"] > now - HOUR]
@@ -1822,6 +1898,10 @@ def build(st, now, ow):
 
     jobd = update_jobd(st, now)
     db = jobd_db(now)
+    # A running job whose start line this fetch did not see takes its worker from the database.
+    for req, r in jobd.items():
+        if r.get("attempt") and "worker" not in r and req in db["workers"]:
+            r["worker"] = machine_of(db["workers"][req])
     waiting = [j + ("",) for j in waiting_jobs(st, now)] + jobd_waiting(st, jobd, now)
     ids = {j[0] for j in waiting}
     reasons = st["waitReason"]
@@ -1982,7 +2062,14 @@ def build(st, now, ow):
             "jobs": st["jobd"].get("maxjobs") or as_int("HEAVY_BUILD_MAX_JOBS"),
             "appRuns": as_int("HEAVY_BUILD_MAX_APP_RUNS"),
             "appRunsUsed": sum(1 for b in running if b["cls"] == "app-run"),
+            # Running jobs jobd flags idle: they do not count against the job limit.
+            "idle": sum(1 for b in running if b.get("idle")),
+            "idleAt": int((st.get("jobdIdle") or [0])[0]),
         },
+        # Why the first job in line waits, from its newest wait line: the answer to "why does
+        # nothing start" while jobs wait.
+        "headWait": {"kind": reasons[queue[0][0]][0], "text": reasons[queue[0][0]][1][:300]}
+        if queue and queue[0][0] in reasons else None,
         "next": nxt,
         "history": [[int(s[0]), s[1], s[2] if len(s) > 2 else ""] for s in st["samples"] if s[0] > now - HOUR],
         "prioTool": on_path("heavy-build-prio"),
@@ -2007,10 +2094,10 @@ def build(st, now, ow):
         "limits": limits(conf),
         "theme": theme(st, now),
         "panelTheme": panel_theme(st),
-        "remote": remote_view(update_remote(st, now), now, owner),
+        "remote": remote_view(update_remote(st, now), now, owner, jobd),
         "tried": tried_view(st, db["tries"], jobd, now),
         "mizarLocal": marks_view(st, db["marks"]),
-        "fleet": fleet_view(fleet_sample()),
+        "fleet": dict(fleet_view(fleet_sample()), score=fleet_score(now)),
         "jobdDbError": db["error"],
         "machine": this_machine(st, now, running, len(queue), st["jobd"].get("maxjobs") or as_int("HEAVY_BUILD_MAX_JOBS")),
         "peers": peers_view(now),
