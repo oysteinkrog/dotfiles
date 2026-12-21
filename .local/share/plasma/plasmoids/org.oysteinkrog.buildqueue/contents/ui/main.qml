@@ -89,6 +89,14 @@ PlasmoidItem {
             state: "unknown"
         })
     readonly property var slots: q.slots || ({})
+    // Why the first job in line waits (its newest wait line), or null.
+    readonly property var headWait: q.headWait || null
+    // jobd starts nothing while the first job in line waits for memory pressure, its own
+    // or the desktop's (claude.slice): the banner says PAUSED then, even with the gate open.
+    readonly property bool jobdPaused: !!headWait && ["interactive", "pressure", "cpu-pressure"].indexOf(headWait.kind) >= 0
+    readonly property string gateState: gate.state === "open" && jobdPaused ? "paused" : gate.state
+    // Running jobs jobd counts against the job limit: all but the idle ones it flags.
+    readonly property int countedRunning: running.length - (slots.idle || 0)
     readonly property var nextJobs: (q.next || []).slice(0, 4)
     // Builds sent to other machines with the job system (`job run --on WORKER`).
     readonly property var remote: q.remote || ({})
@@ -115,6 +123,12 @@ PlasmoidItem {
     // reach, or a coming worker that is not routed yet (only fleet sampler numbers).
     function lastWorker(w) {
         return w.state === "unreachable" || !!w.notRouted;
+    }
+
+    // A fleet sample older than 25 min is stale: the sampler runs every 10, so it has missed two.
+    // Its row is greyed and says so, and a dead sampler never looks like a quiet host.
+    function sampleStale(at) {
+        return typeof at === "number" && at > 0 && now / 1000 - at > 25 * 60;
     }
 
     // How old a not-routed worker's fleet sampler numbers are, as "8 min".
@@ -207,7 +221,8 @@ PlasmoidItem {
         if (m.state === "unreachable")
             return i18n("%1 cannot reach it", q.name || serverLabel(server));
         if (m.notRouted || m.notJobd)
-            return [m.notRouted ? i18n("not routed yet") : i18n("not a jobd worker"), m.sampleError ? m.sampleError : i18n("sampled %1 ago", sampleAge(m))].concat(fleetNotes(m)).join(" · ");
+            return [m.notRouted ? i18n("not routed yet") : i18n("not a jobd worker"), m.sampleError ? m.sampleError
+                : sampleStale(m.sampleAt) ? i18n("stale: sampled %1 ago", sampleAge(m)) : i18n("sampled %1 ago", sampleAge(m))].concat(fleetNotes(m)).join(" · ");
         if (m.booked)
             return i18n("booked") + (m.bookedNote ? ": " + m.bookedNote : "") + (m.bookedEnd ? ", " + i18n("until %1", m.bookedEnd.substr(11, 5)) : "") + (m.via && !m.peer ? " · " + i18n("via %1", m.via) : "");
         const parts = [];
@@ -565,7 +580,22 @@ PlasmoidItem {
             critical: i18n("a critical job goes first"),
             key: i18n("same tree already building"),
             cores: i18n("not enough CPU cores"),
-            "app-cap": i18n("all app-run slots in use")
+            "app-cap": i18n("all app-run slots in use"),
+            // jobd's other wait reasons (admit.py and daemon.py), 2026-12-21.
+            reserve: i18n("memory kept for a job that waited long"),
+            "reserve-pass": i18n("memory kept for a job that waited long"),
+            jobs: i18n("all job slots in use"),
+            "cpu-pressure": i18n("held by CPU pressure"),
+            "slice-cap": i18n("the builds memory cap is full"),
+            gpu: i18n("waiting for a GPU slot"),
+            "gpu-alone": i18n("waiting to have the GPU alone"),
+            "gpu-eval": i18n("waiting for a GPU slot"),
+            vram: i18n("not enough GPU memory"),
+            "vram-floor": i18n("GPU memory kept free for the desktop"),
+            "wine-gap": i18n("spacing between Wine runs"),
+            desk: i18n("a desk-lane job waits for room"),
+            "critical-first": i18n("a critical job goes first"),
+            "small-first": i18n("a short job goes first")
         };
         return labels[kind] || kind;
     }
@@ -1093,9 +1123,9 @@ PlasmoidItem {
         id: view
 
         // Colours are worked out here, not on root, so they come from the Plasma style.
-        readonly property color gateColor: root.gate.state === "paused" ? Kirigami.Theme.negativeTextColor
-            : root.gate.state === "slowed" ? Kirigami.Theme.neutralTextColor
-            : root.gate.state === "open" ? Kirigami.Theme.positiveTextColor
+        readonly property color gateColor: root.gateState === "paused" ? Kirigami.Theme.negativeTextColor
+            : root.gateState === "slowed" ? Kirigami.Theme.neutralTextColor
+            : root.gateState === "open" ? Kirigami.Theme.positiveTextColor
             : Kirigami.Theme.disabledTextColor
         readonly property color runColor: root.muted(Kirigami.Theme.linkColor)
         readonly property color appColor: root.themed ? root.pt.extra : root.muted(Kirigami.Theme.highlightColor)
@@ -1347,14 +1377,14 @@ PlasmoidItem {
                             id: gateRow
                             spacing: Kirigami.Units.smallSpacing
                             Kirigami.Icon {
-                                source: root.gate.state === "paused" ? "media-playback-pause-symbolic" : root.gate.state === "slowed" ? "media-seek-forward-symbolic" : "media-playback-start-symbolic"
+                                source: root.gateState === "paused" ? "media-playback-pause-symbolic" : root.gateState === "slowed" ? "media-seek-forward-symbolic" : "media-playback-start-symbolic"
                                 isMask: true
                                 color: view.gateColor
                                 implicitWidth: Kirigami.Units.iconSizes.small
                                 implicitHeight: implicitWidth
                             }
                             PlasmaComponents.Label {
-                                text: root.gate.state === "paused" ? i18n("PAUSED") : root.gate.state === "slowed" ? i18n("SLOWED") : root.gate.state === "open" ? i18n("OPEN") : i18n("UNKNOWN")
+                                text: root.gateState === "paused" ? i18n("PAUSED") : root.gateState === "slowed" ? i18n("SLOWED") : root.gateState === "open" ? i18n("OPEN") : i18n("UNKNOWN")
                                 color: view.gateColor
                                 font.pointSize: root.fs
                                 font.weight: Font.Bold
@@ -1367,6 +1397,8 @@ PlasmoidItem {
                         elide: Text.ElideRight
                         font.pointSize: root.fsRow
                         text: {
+                            if (root.jobdPaused)
+                                return i18n("jobd starts no jobs now. The first job in line waits: %1", root.headWait.text);
                             const since = root.gate.since ? Qt.formatTime(new Date(root.gate.since * 1000), "HH:mm") : "";
                             const what = root.gate.state === "paused" ? i18n("Only high and critical jobs start.")
                                 : root.gate.state === "slowed" ? i18n("One new job at a time.")
@@ -1402,17 +1434,23 @@ PlasmoidItem {
                             text: i18n("Running")
                         }
                         BigNumber {
-                            value: root.running.length
+                            value: root.countedRunning
                             suffix: i18n("of %1", root.slots.jobs || "?")
                         }
                         CellMeter {
                             Layout.fillWidth: true
                             total: root.slots.jobs || 0
-                            used: root.running.length
+                            used: root.countedRunning
                             fill: view.runColor
                         }
                         Small {
                             text: i18n("job slots in use")
+                        }
+                        // Jobs jobd flags idle run beside the slots; it does not count them.
+                        Small {
+                            visible: (root.slots.idle || 0) > 0
+                            text: i18np("+ 1 idle job, not counted", "+ %1 idle jobs, not counted", root.slots.idle || 0)
+                            opacity: 0.75
                         }
                     }
                     Rectangle {
@@ -1773,7 +1811,7 @@ PlasmoidItem {
                 visible: root.queueShown && root.worker === ""
                 title: i18n("Running now")
                 header: Small {
-                    text: i18n("%1 of %2 slots", root.running.length, root.slots.jobs || "?")
+                    text: i18n("%1 of %2 slots", root.countedRunning, root.slots.jobs || "?") + ((root.slots.idle || 0) > 0 ? " " + i18np("+ 1 idle job jobd does not count", "+ %1 idle jobs jobd does not count", root.slots.idle) : "")
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -1782,7 +1820,7 @@ PlasmoidItem {
                         implicitWidth: Kirigami.Units.smallSpacing * 1.8
                     }
                     Head {
-                        text: i18n("Class")
+                        text: i18n("Project")
                         Layout.preferredWidth: view.gu * 5
                     }
                     Head {
@@ -1821,12 +1859,17 @@ PlasmoidItem {
                         Layout.fillWidth: true
                         minHeight: view.rowH
                         spacing: Kirigami.Units.smallSpacing * 1.5
-                        tip: i18n("%1 in %2, %3 priority, running %4", job.cls, job.project, job.prio || "normal", root.dur(job.runtime)) + (own.owner !== undefined ? "\n" + i18n("Owner %1: %2", root.ownerName(own.owner), root.ownerSource(own)) : "") + (job.why ? "\n" + job.why : "") + "\n" + i18n("Queue: %1", job.queue === "jobd" ? "jobd" : "heavy-build") + "\n" + i18n("Runs on %1", root.jobMachine(job)) + (root.routeTip(job) ? "\n" + root.routeTip(job) : "")
+                        // jobd flags it idle: it does not count against the job limit.
+                        opacity: job.idle ? 0.5 : 1
+                        tip: (job.jobProject ? i18n("Project %1", job.jobProject) + "\n" : "") + (job.idle ? i18n("Idle: jobd does not count it against the job limit.") + "\n" : "") + i18n("%1 in %2, %3 priority, running %4", job.cls, job.project, job.prio || "normal", root.dur(job.runtime)) + (own.owner !== undefined ? "\n" + i18n("Owner %1: %2", root.ownerName(own.owner), root.ownerSource(own)) : "") + (job.why ? "\n" + job.why : "") + "\n" + i18n("Queue: %1", job.queue === "jobd" ? "jobd" : "heavy-build") + "\n" + i18n("Runs on %1", root.jobMachine(job)) + (root.routeTip(job) ? "\n" + root.routeTip(job) : "")
                         Dot {
                             color: root.isAppRun(runRow.job) ? view.appColor : view.runColor
                         }
+                        // jobd's compute project; the class (in the tooltip) when it has none.
                         Cell {
-                            text: runRow.job.cls || ""
+                            text: runRow.job.jobProject || runRow.job.cls || ""
+                            font.italic: !runRow.job.jobProject
+                            opacity: runRow.job.jobProject ? 1 : 0.6
                             Layout.preferredWidth: view.gu * 5
                         }
                         Cell {
@@ -1995,6 +2038,17 @@ PlasmoidItem {
                     font.weight: Font.DemiBold
                     text: m ? i18n("%1 is not a jobd worker yet. %2", m.name, m.why || "") + "\n" + i18n("It runs no jobs from this queue. The numbers below come from the fleet sampler.") : ""
                 }
+                // The fleet in one line, as pool-redesign's score.py counts it: CPU weighted by
+                // threads and mean GPU use, without the office, over the last 2 h of samples.
+                Small {
+                    readonly property var s: ((root.localQ.fleet || {}).score) || null
+                    visible: root.worker === "" && !!s
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: Kirigami.Units.smallSpacing
+                    wrapMode: Text.Wrap
+                    text: s ? i18n("Fleet, last %1 h, office left out: CPU %2%, GPU %3%", s.hours, root.num(s.cpuPct), root.num(s.gpuPct)) + " · "
+                        + (s.idle.length ? i18np("1 of %2 hosts under 20% CPU: %3", "%1 of %2 hosts under 20% CPU: %3", s.idle.length, s.hosts, s.idle.join(", ")) : i18n("no host under 20% CPU")) : ""
+                }
                 Repeater {
                     model: root.shownMachines.length
                     delegate: ColumnLayout {
@@ -2006,6 +2060,8 @@ PlasmoidItem {
                         Layout.fillWidth: true
                         Layout.topMargin: index > 0 ? Kirigami.Units.smallSpacing * 1.5 : 0
                         spacing: 2
+                        // A row made only of a stale sample is greyed out.
+                        opacity: (m.notRouted || m.notJobd) && root.sampleStale(m.sampleAt) ? 0.45 : 1
                         HoverRow {
                             Layout.fillWidth: true
                             minHeight: view.rowH
@@ -2090,9 +2146,11 @@ PlasmoidItem {
                                 Layout.preferredWidth: view.gu * 7.5
                             }
                         }
-                        // A not routed worker's GPU: use and memory, or why the sampler has none.
+                        // The GPU from the fleet sampler: use and memory, or why it has none.
+                        // Greyed when the sample is stale.
                         RowLayout {
                             visible: !!mach.m.gpu && !mach.m.booked && (!mach.m.peer || mach.m.fresh)
+                            opacity: root.sampleStale(mach.m.gpuSampleAt) ? 0.45 : 1
                             Layout.fillWidth: true
                             Layout.leftMargin: view.gu * 0.9
                             spacing: Kirigami.Units.smallSpacing * 1.5
@@ -2131,7 +2189,8 @@ PlasmoidItem {
                                 Layout.leftMargin: view.gu * 0.9
                                 minHeight: view.rowH
                                 spacing: Kirigami.Units.smallSpacing * 1.5
-                                tip: i18n("%1 in %2 on %3, running %4", job.cmd, job.project, job.worker, root.dur(job.age)) + (job.owner !== undefined ? "\n" + i18n("Owner %1: %2", root.ownerName(job.owner), root.ownerSource(job)) : "")
+                                tip: i18n("%1 in %2 on %3, running %4", job.cmd, job.project, job.worker, root.dur(job.age))
+                                    + (job.routed === true ? "\n" + i18n("Routed by jobd for session %1", job.session || "?") : job.routed === false ? "\n" + i18n("A job run started by hand: no jobd request matches it") : "") + (job.owner !== undefined ? "\n" + i18n("Owner %1: %2", root.ownerName(job.owner), root.ownerSource(job)) : "")
                                 Dot {
                                     color: view.runColor
                                 }
@@ -2144,11 +2203,15 @@ PlasmoidItem {
                                     Layout.fillWidth: true
                                     opacity: 0.85
                                 }
+                                // The session of the jobd job routed here, or "manual job run" for
+                                // a `job run --on` with no jobd request (its owner is in the tooltip).
                                 Cell {
-                                    text: root.ownerName(remRow.job.owner) + (remRow.job.owner && root.inferred(remRow.job) ? " ≈" : "")
+                                    readonly property bool known: remRow.job.routed !== undefined
+                                    text: !known ? root.ownerName(remRow.job.owner) + (remRow.job.owner && root.inferred(remRow.job) ? " ≈" : "")
+                                        : remRow.job.routed ? (remRow.job.session || i18n("jobd, no session")) : i18n("manual job run")
                                     Layout.preferredWidth: view.gu * 5
-                                    opacity: remRow.job.owner ? 0.85 : 0.5
-                                    font.italic: !remRow.job.owner
+                                    opacity: known ? (remRow.job.routed && remRow.job.session ? 0.85 : 0.6) : remRow.job.owner ? 0.85 : 0.5
+                                    font.italic: known ? !(remRow.job.routed && remRow.job.session) : !remRow.job.owner
                                 }
                                 Cell {
                                     text: root.dur(remRow.job.age)
