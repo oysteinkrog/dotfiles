@@ -1270,15 +1270,15 @@ def read_lease(host, run=None):
 
 
 def watch_leases():
-    """Ask each GPU lease host for its lease state once a minute, from the office only."""
-    if own_name() != LEASE_CLIENT:
-        return
+    """Ask each GPU lease host for its lease state once a minute, from the office only. The
+    name is checked on each round: it can come from a peer's answer, which arrives later."""
     import threading
 
     def loop():
         while True:
-            for host in list(gpu_lease_hosts()):
-                read_lease(host)
+            if own_name() == LEASE_CLIENT:
+                for host in list(gpu_lease_hosts()):
+                    read_lease(host)
             time.sleep(LEASE_EVERY_S)
 
     threading.Thread(target=loop, daemon=True).start()
