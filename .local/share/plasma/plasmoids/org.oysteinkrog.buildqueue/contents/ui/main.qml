@@ -49,7 +49,7 @@ PlasmoidItem {
         const me = (localQ.machine || {}).name;
         const all = ((localQ.remote || {}).workers || []).concat(...servers.map(p => p.fresh ? p.workers || [] : []));
         const out = [];
-        for (const w of all.filter(w => w.state !== "unreachable").concat(all.filter(w => w.state === "unreachable")))
+        for (const w of all.filter(w => !root.lastWorker(w)).concat(all.filter(w => root.lastWorker(w))))
             if (w.host !== me && !servers.some(p => p.host === w.name || (w.host && (p.machine || {}).name === w.host)) && !out.some(o => o.name === w.name))
                 out.push(w);
         return out;
@@ -111,6 +111,17 @@ PlasmoidItem {
     // Remote jobs sent from this machine and from the peers.
     readonly property var allRemoteRunning: peers.reduce((all, p) => all.concat(p.fresh ? p.running || [] : []), remoteRunning.slice())
 
+    // A worker report that loses to any other report of the same name: one this machine cannot
+    // reach, or a coming worker that is not routed yet (only fleet sampler numbers).
+    function lastWorker(w) {
+        return w.state === "unreachable" || !!w.notRouted;
+    }
+
+    // How old a not-routed worker's fleet sampler numbers are, as "8 min".
+    function sampleAge(m) {
+        return typeof m.sampleAt === "number" ? dur(Math.max(0, now / 1000 - m.sampleAt)) : "";
+    }
+
     // This PC first, then the peers, then the job system's workers. A worker that is this PC
     // or a peer (same hostname) adds its worker state to that row instead of a row of its own.
     readonly property var machines: {
@@ -129,7 +140,7 @@ PlasmoidItem {
         const reports = remoteWorkers.concat(...peers.map(p => p.fresh ? (p.workers || []).map(w => Object.assign({}, w, {
                     via: p.host
                 })) : []));
-        const workers = reports.filter(w => w.state !== "unreachable").concat(reports.filter(w => w.state === "unreachable"));
+        const workers = reports.filter(w => !root.lastWorker(w)).concat(reports.filter(w => root.lastWorker(w)));
         for (const w of workers) {
             const same = rows.find(r => r.workerName === w.name || (w.host && r.name === w.host) || (!r.local && !r.peer && r.name === w.name));
             if (!same)
@@ -170,6 +181,8 @@ PlasmoidItem {
             return m.peerAge !== null && m.peerAge !== undefined ? i18n("no update for %1", dur(m.peerAge)) : i18n("no data") + (m.peerError ? ": " + m.peerError : "");
         if (m.state === "unreachable")
             return i18n("%1 cannot reach it", q.name || serverLabel(server));
+        if (m.notRouted)
+            return i18n("not routed yet") + " · " + (m.sampleError ? m.sampleError : i18n("sampled %1 ago", sampleAge(m)));
         if (m.booked)
             return i18n("booked") + (m.bookedNote ? ": " + m.bookedNote : "") + (m.bookedEnd ? ", " + i18n("until %1", m.bookedEnd.substr(11, 5)) : "") + (m.via && !m.peer ? " · " + i18n("via %1", m.via) : "");
         const parts = [];
@@ -185,6 +198,10 @@ PlasmoidItem {
     }
 
     function machineTip(m) {
+        if (m.notRouted)
+            return [i18n("%1 is not a job system worker yet: jobd sends it no jobs.", m.name),
+                m.sampleError ? i18n("Fleet sampler: %1", m.sampleError) : i18n("CPU, GPU and memory from the fleet sampler, which reads every 10 minutes. This reading is %1 old.", sampleAge(m)),
+                i18n("Its live job system state shows here once job status lists it.")].join("\n");
         const lines = [m.local ? (server === "" ? i18n("%1 (%2), this computer: jobd and heavy-build run jobs here.", root.serverLabel(""), m.name) : i18n("%1 (%2), the machine this panel shows: jobd and heavy-build run jobs there.", server, m.name)) : m.peer ? i18n("%1 (%2): read from its own Build Queue over ssh.", m.label, m.name) : i18n("Worker %1, from job status.", m.name)];
         if (m.peer && m.peerError)
             lines.push(i18n("Last read failed: %1", m.peerError));
@@ -203,12 +220,16 @@ PlasmoidItem {
 
     // Cores in use: builds, then the rest. A worker has only its load average.
     function cpuParts(m) {
+        if (m.notRouted && typeof m.cpuBusyPct === "number")
+            return [[Math.min(m.cpus || 0, m.cpuBusyPct / 100 * (m.cpus || 0)), root.tint(0.35)]];
         if (measured(m) && m.coresBusy !== null && m.coresBusy !== undefined)
             return [[Math.min(m.coresBuilds, m.coresBusy), root.muted(Kirigami.Theme.linkColor)], [Math.max(0, m.coresBusy - m.coresBuilds), root.tint(0.35)]];
         return [[Math.min(m.load || 0, m.cpus || 0), root.tint(0.35)]];
     }
 
     function cpuText(m) {
+        if (m.notRouted && typeof m.cpuBusyPct === "number")
+            return i18n("%1% of %2 threads", Math.round(m.cpuBusyPct), m.cpus);
         if (measured(m) && m.coresBusy !== null && m.coresBusy !== undefined)
             return i18n("%1 of %2 cores", num(m.coresBusy), m.cpus);
         return i18n("load %1 of %2", num(m.load), m.cpus);
@@ -1152,7 +1173,7 @@ PlasmoidItem {
                             palette.buttonText: shown ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                             onClicked: root.showWorker(modelData.name)
                             PlasmaComponents.ToolTip.visible: hovered
-                            PlasmaComponents.ToolTip.text: i18n("Job system worker %1, from job status on %2. It runs no Build Queue, so this shows its machine row only.", modelData.name, root.serverLabel(""))
+                            PlasmaComponents.ToolTip.text: modelData.notRouted ? i18n("%1 is not a job system worker yet. This shows its fleet sampler numbers.", modelData.name) : i18n("Job system worker %1, from job status on %2. It runs no Build Queue, so this shows its machine row only.", modelData.name, root.serverLabel(""))
                             PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
                     }
@@ -1798,7 +1819,7 @@ PlasmoidItem {
                             minHeight: view.rowH
                             tip: root.machineTip(mach.m)
                             Dot {
-                                color: mach.away || (mach.m.peer && !mach.m.fresh) ? view.waitColor : (root.measured(mach.m) ? mach.m.running : 0) + mach.jobs.length > 0 ? view.runColor : view.okColor
+                                color: mach.away || mach.m.notRouted || (mach.m.peer && !mach.m.fresh) ? view.waitColor : (root.measured(mach.m) ? mach.m.running : 0) + mach.jobs.length > 0 ? view.runColor : view.okColor
                             }
                             Cell {
                                 text: mach.m.local ? (root.q.name || root.serverLabel(root.server)) : mach.m.label || mach.m.name
@@ -1810,14 +1831,14 @@ PlasmoidItem {
                                 elide: Text.ElideRight
                             }
                             Cell {
-                                visible: !mach.m.booked && mach.m.state !== "unreachable" && (!mach.m.peer || mach.m.fresh)
+                                visible: !mach.m.booked && !mach.m.notRouted && mach.m.state !== "unreachable" && (!mach.m.peer || mach.m.fresh)
                                 text: root.measured(mach.m) ? i18n("%1 running · %2 waiting", mach.m.running, mach.m.waiting) : i18n("%1 running · %2 done this hour", mach.jobs.length, (mach.m.ok || 0) + (mach.m.failed || 0))
                                 font.pointSize: root.fsSmall
                             }
                         }
                         // CPU: cores busy, builds first. A worker reports only its load average.
                         RowLayout {
-                            visible: !!mach.m.cpus && (typeof mach.m.load === "number" || typeof mach.m.coresBusy === "number") && !mach.m.booked && (!mach.m.peer || mach.m.fresh)
+                            visible: !!mach.m.cpus && (typeof mach.m.load === "number" || typeof mach.m.coresBusy === "number" || typeof mach.m.cpuBusyPct === "number") && !mach.m.booked && (!mach.m.peer || mach.m.fresh)
                             Layout.fillWidth: true
                             Layout.leftMargin: view.gu * 0.9
                             spacing: Kirigami.Units.smallSpacing * 1.5
@@ -1854,6 +1875,57 @@ PlasmoidItem {
                                 text: i18n("%1 of %2 GiB", root.num(mach.m.memTotalGib - mach.m.memAvailGib), root.num(mach.m.memTotalGib))
                                 horizontalAlignment: Text.AlignRight
                                 Layout.preferredWidth: view.gu * 7.5
+                            }
+                        }
+                        // A not routed worker: memory in use as a share, from the fleet sampler.
+                        RowLayout {
+                            visible: !!mach.m.notRouted && typeof mach.m.memAvailPct === "number"
+                            Layout.fillWidth: true
+                            Layout.leftMargin: view.gu * 0.9
+                            spacing: Kirigami.Units.smallSpacing * 1.5
+                            Small {
+                                text: i18n("Memory")
+                                Layout.preferredWidth: view.gu * 3.4
+                            }
+                            StackBar {
+                                Layout.fillWidth: true
+                                max: 100
+                                parts: [[Math.max(0, 100 - (mach.m.memAvailPct || 0)), root.tint(0.35)]]
+                            }
+                            Small {
+                                text: i18n("%1% in use", Math.round(100 - (mach.m.memAvailPct || 0)))
+                                horizontalAlignment: Text.AlignRight
+                                Layout.preferredWidth: view.gu * 7.5
+                            }
+                        }
+                        // A not routed worker's GPU: use and memory, or why the sampler has none.
+                        RowLayout {
+                            visible: !!mach.m.notRouted && !!mach.m.gpu
+                            Layout.fillWidth: true
+                            Layout.leftMargin: view.gu * 0.9
+                            spacing: Kirigami.Units.smallSpacing * 1.5
+                            Small {
+                                text: i18n("GPU")
+                                Layout.preferredWidth: view.gu * 3.4
+                            }
+                            StackBar {
+                                visible: typeof mach.m.gpuUtil === "number"
+                                Layout.fillWidth: true
+                                max: 100
+                                parts: [[mach.m.gpuUtil || 0, root.tint(0.35)]]
+                            }
+                            Small {
+                                visible: typeof mach.m.gpuUtil === "number"
+                                text: i18n("%1%", Math.round(mach.m.gpuUtil || 0)) + (typeof mach.m.gpuMemMib === "number" && mach.m.gpuMemTotalMib ? " · " + i18n("%1 of %2 GiB", root.num(mach.m.gpuMemMib / 1024), root.num(mach.m.gpuMemTotalMib / 1024)) : "")
+                                horizontalAlignment: Text.AlignRight
+                                Layout.preferredWidth: view.gu * 7.5
+                            }
+                            Small {
+                                visible: typeof mach.m.gpuUtil !== "number"
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: mach.m.gpu === "restricted" ? i18n("present, but the sampler cannot read it") : i18n("%1, no reading", mach.m.gpu)
+                                opacity: 0.75
                             }
                         }
                         // The jobs running on a worker.
