@@ -405,6 +405,13 @@ These rules hold whether or not a skill is loaded:
   its reset. aiolos sends all Astra calls to one account until it is used up, so a single
   account past 70% is normal while another still has room (Oystein, 2026-11-09).
 
+  **Until 2026-12-28, Claude goes first** (Oystein, 2026-12-21, manager-tokens' plan). Every
+  Claude account has an extra reset that expires on 2026-12-25, so Claude has spare capacity
+  until about 2026-12-28. For reviews and decisions, ask Claude first (Opus 5.6 or Fable),
+  then Astra and Neon as before. The bounded-brief rules still hold, and manager-tokens may
+  send a pause. From 2026-12-29 the order is Astra first again; manager-agentic removes this
+  paragraph then.
+
   Why Neon beside Astra (Oystein, 2026-11-23): the oracles are there for a second view,
   and Neon reasons differently from Astra. Neon is paid per use on Vertex AI (about $0.20
   for a 40k-token call). The "Gemini oracles (Vertex AI)" budget caps it at $250 a month;
