@@ -1073,8 +1073,8 @@ fleet_cache = {"key": None, "data": None}
 
 
 def fleet_sample(path=None):
-    """The fleet sampler's newest line as (epoch seconds, hosts dict), or None. Reads only the
-    end of the file, and again only when the file changed."""
+    """The fleet sampler's newest line as (epoch seconds, hosts dict, whole line), or None.
+    Reads only the end of the file, and again only when the file changed."""
     path = path or FLEET_SAMPLES
     try:
         stat = path.stat()
@@ -1100,7 +1100,7 @@ def fleet_sample(path=None):
         at = parse_ts(str(d.get("t", "")).replace("Z", "+0000"))
         if at is None:
             at = stat.st_mtime
-        data = (at, d["hosts"])
+        data = (at, d["hosts"], d)
         break
     fleet_cache["key"], fleet_cache["data"] = key, data
     return data
@@ -1114,29 +1114,92 @@ def soon_workers(listed, sample):
             continue
         row = {"name": name, "host": name, "state": "not routed", "notRouted": True}
         if sample:
-            at, hosts = sample
-            h = hosts.get(name)
-            row["sampleAt"] = int(at)
-            if not isinstance(h, dict):
-                row["sampleError"] = "not in the fleet sampler"
-            elif h.get("error"):
-                row["sampleError"] = str(h["error"])[:160]
-            else:
-                num = lambda k: h[k] if isinstance(h.get(k), (int, float)) and not isinstance(h.get(k), bool) else None
-                gpu = h.get("gpu")
-                row.update({
-                    "cpus": num("threads"),
-                    "load": num("load1"),
-                    "cpuBusyPct": num("cpu_busy"),
-                    "memAvailPct": num("mem_avail_pct"),
-                    "gpu": gpu if isinstance(gpu, str) else "",
-                    "gpuUtil": num("gpu_util"),
-                    "gpuMemMib": num("gpu_mem_mib"),
-                    "gpuMemTotalMib": num("gpu_mem_total_mib"),
-                })
+            row["sampleAt"] = int(sample[0])
+            h = sample[1].get(name)
+            row.update(fleet_host(h) if isinstance(h, dict) else {"sampleError": "not in the fleet sampler"})
         else:
             row["sampleError"] = "no fleet sampler data"
         out.append(row)
+    return out
+
+
+def fleet_host(h):
+    """One host of a fleet sampler line, in the panel's field names. Missing or wrong-typed
+    fields are None; a failed probe gives only sampleError."""
+    if h.get("error"):
+        return {"sampleError": str(h["error"])[:160]}
+
+    def num(k):
+        v = h.get(k)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    gpu = h.get("gpu")
+    return {
+        "cpus": num("threads"),
+        "load": num("load1"),
+        "cpuBusyPct": num("cpu_busy"),
+        "memAvailPct": num("mem_avail_pct"),
+        "gpu": gpu if isinstance(gpu, str) else "",
+        "gpuUtil": num("gpu_util"),
+        "gpuMemMib": num("gpu_mem_mib"),
+        "gpuMemTotalMib": num("gpu_mem_total_mib"),
+    }
+
+
+GPU_POOL = HOME / ".config/jobd/gpus.toml"
+gpu_pool_cache = {"key": None, "hosts": {}}
+
+
+def gpu_lease_hosts(path=None):
+    """The hosts in the gpu-lease pool list (gpus.toml), each with its GPU models. Read again
+    only when the file changes. The lease state itself lives on each host (gpu-lease v1 keeps
+    it there, read over ssh), so the panel cannot show it without an ssh call per refresh."""
+    path = path or GPU_POOL
+    try:
+        stat = path.stat()
+    except OSError:
+        return {}
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if gpu_pool_cache["key"] != key:
+        import tomllib
+
+        hosts = {}
+        try:
+            for g in tomllib.loads(path.read_text()).get("gpu", []):
+                if isinstance(g, dict) and isinstance(g.get("host"), str):
+                    hosts.setdefault(g["host"], []).append(str(g.get("model", "")))
+        except (OSError, ValueError):
+            hosts = {}
+        gpu_pool_cache["key"], gpu_pool_cache["hosts"] = key, hosts
+    return gpu_pool_cache["hosts"]
+
+
+def rig_leases():
+    """QA rig leases on mizar, by host: not built yet. Returns {} until a source exists; the
+    panel then shows nothing for them."""
+    return {}
+
+
+def fleet_view(sample, leases=None):
+    """Every host in the fleet sampler's newest line, for the machine strip: the panel adds a
+    row for each host that is not already a row (this PC, a peer or a jobd worker), and the
+    GPU numbers to the rows that are. Plus rigel's Slurm counts and the GPU lease hosts."""
+    leases = gpu_lease_hosts() if leases is None else leases
+    out = {"at": 0, "hosts": {}, "slurm": None,
+           "gpuLeases": {h: {"models": m, "state": ""} for h, m in leases.items()},
+           "rigLeases": rig_leases()}
+    if not sample:
+        return out
+    at, hosts, line = sample
+    out["at"] = int(at)
+    for name, h in hosts.items():
+        if isinstance(h, dict):
+            out["hosts"][name] = fleet_host(h)
+    slurm = line.get("slurm")
+    if isinstance(slurm, dict):
+        # The sampler reads Slurm on rigel only.
+        out["slurm"] = {"host": "rigel", **{k: v for k, v in slurm.items()
+                                            if isinstance(v, int) and not isinstance(v, bool)}}
     return out
 
 
@@ -1561,6 +1624,10 @@ def remote_view(r, now, owner):
             "memHigh": lim.get("MemoryHigh", ""),
             "running": len(w.get("running") or []),
             "state": w.get("state", ""),  # available, busy, active, on battery or unreachable
+            "presence": w.get("presence", "") if isinstance(w.get("presence"), str) else "",  # here, remote or away
+            "mode": w.get("mode", "") if isinstance(w.get("mode"), str) else "",  # "slurm" on vega
+            "slurm": {k: v for k, v in w["slurm"].items() if k in ("partition", "cpus", "mem_gib", "time_min")}
+            if isinstance(w.get("slurm"), dict) else None,
         })
     # A coming worker that job status lists only as "not a jobd worker yet" counts as not listed.
     listed = {
@@ -1940,6 +2007,7 @@ def build(st, now, ow):
         "remote": remote_view(update_remote(st, now), now, owner),
         "tried": tried_view(st, db["tries"], jobd, now),
         "mizarLocal": marks_view(st, db["marks"]),
+        "fleet": fleet_view(fleet_sample()),
         "jobdDbError": db["error"],
         "machine": this_machine(st, now, running, len(queue), st["jobd"].get("maxjobs") or as_int("HEAVY_BUILD_MAX_JOBS")),
         "peers": peers_view(now),
