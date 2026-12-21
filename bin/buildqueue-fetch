@@ -1226,6 +1226,81 @@ def gpu_lease_hosts(path=None):
     return gpu_pool_cache["hosts"]
 
 
+# GPU lease state, from each lease host's jobw `lease-state` verb. Only the office asks: castor's
+# forced command for jobd@office (lease-only.sh) takes it. The ssh call is jobd's own
+# (jobd.remote.ssh_base: its key, options and shared connection), built by job-system's code.
+# lease-state also reaps expired or broken leases under the lease lock, so it runs at most once
+# a minute per host, in a background thread, with a 5 s timeout and no retry.
+LEASE_CLIENT = "office"
+LEASE_EVERY_S = 60
+LEASE_TIMEOUT_S = 5
+JOB_SYSTEM = HOME / "projects/job-system"
+lease_cache = {}  # host -> {"at", "ok", "error", "gpus", "busy", "unresolved"}
+LEASE_ARGV = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from jobd import remote
+host = sys.argv[2]
+remote.WORKERS.setdefault(host, {"ssh": host, "host": host, "takes": False, "gpu_pool": True})
+print(json.dumps(remote.ssh_base(host, %d) + ["lease-state"]))
+""" % LEASE_TIMEOUT_S
+
+
+def read_lease(host, run=None):
+    """One lease-state call to HOST. A failure keeps the last answer and records the error."""
+    import subprocess
+
+    run = run or subprocess.run
+    old = lease_cache.get(host, {})
+    try:
+        argv = json.loads(run([sys.executable, "-I", "-c", LEASE_ARGV, str(JOB_SYSTEM), host],
+                              capture_output=True, text=True, timeout=LEASE_TIMEOUT_S).stdout)
+        r = run(argv, capture_output=True, text=True, timeout=LEASE_TIMEOUT_S)
+        d = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
+        if r.returncode != 0 or not isinstance(d, dict):
+            raise ValueError(f"exit {r.returncode}: {r.stderr.strip()[-160:]}")
+        lease_cache[host] = {
+            "at": time.time(), "ok": True, "error": "",
+            "gpus": {g: v for g, v in (d.get("gpus") or {}).items() if isinstance(v, dict)},
+            "busy": [str(x) for x in d.get("busy") or []],
+            "unresolved": [str(x) for x in d.get("unresolved") or []],
+        }
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        lease_cache[host] = dict(old, ok=False, error=f"{type(exc).__name__}: {exc}"[:200], tried=time.time())
+
+
+def watch_leases():
+    """Ask each GPU lease host for its lease state once a minute, from the office only."""
+    if own_name() != LEASE_CLIENT:
+        return
+    import threading
+
+    def loop():
+        while True:
+            for host in list(gpu_lease_hosts()):
+                read_lease(host)
+            time.sleep(LEASE_EVERY_S)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def lease_view(host, now):
+    """What the panel says about HOST's GPU lease: the newest lease-state answer, its age, and
+    whether it is stale (the last call failed, or no answer for 3 minutes)."""
+    c = lease_cache.get(host)
+    if not c:
+        return {"state": ""}
+    out = {"state": "known" if "gpus" in c else "", "at": int(c.get("at", 0)), "error": c.get("error", ""),
+           "stale": not c.get("ok") or now - c.get("at", 0) > 3 * LEASE_EVERY_S,
+           "busy": c.get("busy", []), "unresolved": c.get("unresolved", [])}
+    out["gpus"] = [
+        {"gpu": g, "status": str(v.get("status", "")), "lease": str(v.get("lease", ""))[:8],
+         "until": int(c["at"] + v["left"]) if isinstance(v.get("left"), (int, float)) else None}
+        for g, v in c.get("gpus", {}).items()
+    ]
+    return out
+
+
 def rig_leases():
     """QA rig leases on mizar, by host: not built yet. Returns {} until a source exists; the
     panel then shows nothing for them."""
@@ -1238,7 +1313,7 @@ def fleet_view(sample, leases=None):
     GPU numbers to the rows that are. Plus rigel's Slurm counts and the GPU lease hosts."""
     leases = gpu_lease_hosts() if leases is None else leases
     out = {"at": 0, "hosts": {}, "slurm": None,
-           "gpuLeases": {h: {"models": m, "state": ""} for h, m in leases.items()},
+           "gpuLeases": {h: {"models": m, **lease_view(h, time.time())} for h, m in leases.items()},
            "rigLeases": rig_leases()}
     if not sample:
         return out
@@ -2127,6 +2202,7 @@ def serve(path, every):
     saved = 0.0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     watch_peers()
+    watch_leases()
     try:
         while os.getppid() == parent:
             start = time.time()
