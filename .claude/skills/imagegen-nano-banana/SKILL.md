@@ -122,6 +122,8 @@ clear error if the key is missing.
 
 ## Many images: `nb-bulk` (Vertex AI, live or batch)
 
+**Rule: more than about 50 images means `nb-bulk batch`** (half price, no 429s). Write your own script only if `nb-bulk` cannot do the job, and then call Vertex batch prediction from it, not one live call per image.
+
 For more than a handful of images, use `bin/nb-bulk` instead of the single-image script. It calls Vertex AI with
 Application Default Credentials, so the billing goes to a Google Cloud project, not to an AI Studio key. (The AI Studio
 `GEMINI_API_KEY` on this machine is free tier and has a limit of 0 for image models.)
@@ -145,6 +147,6 @@ What we learned on 2026-12-17 (synthetic-data imagegen lane, 500 golf apparel pi
 | Endpoint | Both exist only on the `global` location. Regional endpoints (us-central1, europe-west1, europe-west4, us-east5) return 404. |
 | Live speed | One image takes 15 to 35 s. The global endpoint shares capacity with every customer and answers `429 RESOURCE_EXHAUSTED` when busy. We got about 1 image a minute; 6 parallel workers gave 3 images in 2 minutes and 62 retries. More workers do not help. |
 | 429 handling | It is a busy signal, not a bill or quota problem: wait and retry the same image. `nb-bulk live` waits `--backoff` seconds, doubles up to 20 min, and stops only after 2 h without a success. Any other error stops it at once. |
-| Batch | Vertex batch prediction accepts these models at half price and has no 429s. A 2-image test job was queued for 4 minutes before it ran. Google promises completion within 24 h. Use batch for anything over about 50 images. |
+| Batch | Vertex batch prediction accepts these models at half price and has no 429s. A 2-image test job was queued for 4 minutes before it ran. Google promises completion within 24 h. Always use batch for more than about 50 images (Oystein, 2026-12-21: critical); live mode only for a smoke test or fewer images. The Initial Force bucket is `gs://nb-batch-gen-lang-client-0138044607`. |
 | Cost | Every image gets a ledger row (`OUTDIR/ledger.jsonl`) with the real token counts. `--cap` is per output folder. The Nano Banana 3 rate is from third-party pages; check the Cloud bill. |
 | Terms | Google's terms forbid using the outputs to build competing models. Show and score Gemini pictures freely, but ask before using them as training targets. |
