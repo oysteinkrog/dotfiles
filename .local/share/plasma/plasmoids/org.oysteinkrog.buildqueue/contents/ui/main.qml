@@ -1984,6 +1984,17 @@ PlasmoidItem {
                         text: i18n("everything else")
                     }
                 ]
+                // A worker tab of a host jobd sends no jobs to: say so first. The reason
+                // comes from the fetcher (SOON_WORKERS); the numbers below are the sampler's.
+                PlasmaComponents.Label {
+                    readonly property var m: root.worker !== "" ? root.shownMachines.find(x => x.notRouted || x.notJobd) || null : null
+                    visible: !!m
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: Kirigami.Units.smallSpacing * 1.5
+                    wrapMode: Text.Wrap
+                    font.weight: Font.DemiBold
+                    text: m ? i18n("%1 is not a jobd worker yet. %2", m.name, m.why || "") + "\n" + i18n("It runs no jobs from this queue. The numbers below come from the fleet sampler.") : ""
+                }
                 Repeater {
                     model: root.shownMachines.length
                     delegate: ColumnLayout {
