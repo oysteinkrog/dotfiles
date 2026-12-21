@@ -22,6 +22,10 @@ Sources:
   ~/.config/jobd/projects.toml                 compute projects for the Projects view, through
                                                `job project list --json` (optional)
   world.toml beside the project file           plots for the Projects tab's World view (optional)
+  /var/tmp/claude/pool-redesign/fleet/samples.jsonl
+                                               the fleet sampler, one line every 10 minutes: CPU, GPU
+                                               and memory for a coming worker (SOON_WORKERS) that
+                                               `job status` does not list yet (optional)
 
 Machine resources (memory, swap, CPU) are left out on purpose: Tasklens shows them beside
 this panel.
@@ -857,6 +861,7 @@ def on_path(cmd):
 # heavy-build does not see them, so they come from the job tool's own log and status.
 REMOTE_LOG = HOME / ".local/state/jobd/remote.log"
 REMOTE_EVERY_S = 60
+REMOTE_KEEP_S = 10 * 60
 REMOTE_RE = re.compile(r"(\w+)=(\S+)")
 
 
@@ -906,7 +911,7 @@ def update_remote(st, now):
         del r["jobs"][attempt]
     if now - r["at"] >= REMOTE_EVERY_S:
         r["at"] = now
-        r["workers"] = []
+        workers = []
         tool = job_tool()
         if tool:
             import subprocess
@@ -918,10 +923,91 @@ def update_remote(st, now):
             for line in out.splitlines():
                 name, _, body = line.partition(" ")
                 try:
-                    r["workers"].append({"name": name, **json.loads(body)})
+                    workers.append({"name": name, **json.loads(body)})
                 except ValueError:
                     pass
+        # `job status` sometimes takes over 8 s and gives nothing. Keep the last list for a
+        # while then, so the workers do not vanish from the panel for a minute.
+        if workers or now - r.get("workersAt", 0) > REMOTE_KEEP_S:
+            r["workers"], r["workersAt"] = workers, now
     return r
+
+
+# Machines that will become job system workers but are not routed yet. While `job status`
+# does not list one, the panel shows it as "not routed" with the fleet sampler's numbers. Once
+# `job status` lists it, that entry is used and this placeholder goes away on its own.
+SOON_WORKERS = ("mizar",)
+FLEET_SAMPLES = pathlib.Path("/var/tmp/claude/pool-redesign/fleet/samples.jsonl")
+FLEET_TAIL_BYTES = 64 << 10
+fleet_cache = {"key": None, "data": None}
+
+
+def fleet_sample(path=None):
+    """The fleet sampler's newest line as (epoch seconds, hosts dict), or None. Reads only the
+    end of the file, and again only when the file changed."""
+    path = path or FLEET_SAMPLES
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if fleet_cache["key"] == key:
+        return fleet_cache["data"]
+    data = None
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, stat.st_size - FLEET_TAIL_BYTES))
+            tail = f.read()
+    except OSError:
+        tail = b""
+    for line in reversed(tail.splitlines()):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue  # a cut first line or a line still being written
+        if not isinstance(d, dict) or not isinstance(d.get("hosts"), dict):
+            continue
+        at = parse_ts(str(d.get("t", "")).replace("Z", "+0000"))
+        if at is None:
+            at = stat.st_mtime
+        data = (at, d["hosts"])
+        break
+    fleet_cache["key"], fleet_cache["data"] = key, data
+    return data
+
+
+def soon_workers(listed, sample):
+    """Placeholder rows for SOON_WORKERS that `job status` does not list as a worker."""
+    out = []
+    for name in SOON_WORKERS:
+        if name in listed:
+            continue
+        row = {"name": name, "host": name, "state": "not routed", "notRouted": True}
+        if sample:
+            at, hosts = sample
+            h = hosts.get(name)
+            row["sampleAt"] = int(at)
+            if not isinstance(h, dict):
+                row["sampleError"] = "not in the fleet sampler"
+            elif h.get("error"):
+                row["sampleError"] = str(h["error"])[:160]
+            else:
+                num = lambda k: h[k] if isinstance(h.get(k), (int, float)) and not isinstance(h.get(k), bool) else None
+                gpu = h.get("gpu")
+                row.update({
+                    "cpus": num("threads"),
+                    "load": num("load1"),
+                    "cpuBusyPct": num("cpu_busy"),
+                    "memAvailPct": num("mem_avail_pct"),
+                    "gpu": gpu if isinstance(gpu, str) else "",
+                    "gpuUtil": num("gpu_util"),
+                    "gpuMemMib": num("gpu_mem_mib"),
+                    "gpuMemTotalMib": num("gpu_mem_total_mib"),
+                })
+        else:
+            row["sampleError"] = "no fleet sampler data"
+        out.append(row)
+    return out
 
 
 def this_machine(st, now, running, waiting, slots):
@@ -1346,6 +1432,13 @@ def remote_view(r, now, owner):
             "running": len(w.get("running") or []),
             "state": w.get("state", ""),  # available, busy, active, on battery or unreachable
         })
+    # A coming worker that job status lists only as "not a jobd worker yet" counts as not listed.
+    listed = {
+        w.get("name", "") for w in r["workers"]
+        if not (w.get("state") == "unreachable" and "not a jobd worker" in str(w.get("error", "")))
+    }
+    workers = [w for w in workers if w["name"] in listed or w["name"] not in SOON_WORKERS]
+    workers += soon_workers(listed, fleet_sample())
     return {
         "workers": workers,
         "target": (remote_target({"remote": r}) or {}).get("name", ""),
