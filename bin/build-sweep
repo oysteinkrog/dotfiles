@@ -339,7 +339,10 @@ def plan_mcbuild(args, now, live, excl):
 # Dumps are written by test runs, not by builds, so the dump walk skips build
 # output dirs: these names, and names starting with DUMP_PRUNE_PREFIX (BUILD_x64,
 # bin_race and the like; perf/PerfHarness alone has over 100 bin_* dirs).
-DUMP_PRUNE = {".git", "node_modules", "bin", "obj", "target", ".venv"}
+# Snapshot copies are skipped too: /var/tmp/claude/btrfs-top is a mount of the whole disk, and
+# .snapshots and .grove/snaps are read-only copies. They made a run take 101 min (2026-12-21).
+DUMP_PRUNE = {".git", "node_modules", "bin", "obj", "target", ".venv",
+              ".snapshots", "snaps", "btrfs-top"}
 DUMP_PRUNE_PREFIX = ("BUILD", "bin_", "obj_")
 DUMP_EXTRA_ROOTS = [Path("/var/tmp/claude")]
 
