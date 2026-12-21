@@ -238,6 +238,25 @@ Rules, all hard:
 - **Load `secret-lookup`** to add, rotate or remove a credential, or to roll back the
   loader if it breaks.
 
+## Paid model calls in bulk
+
+**A series of paid model calls goes through the provider's batch API.** Oystein,
+2026-12-21: this is critical. For more than about 50 calls of the same kind (images,
+captions, labels, classifications, evaluations), use batch mode, not one live call at a
+time:
+
+- Google Gemini on Vertex AI: batch prediction (`nb-bulk batch` in `imagegen-nano-banana`
+  for images). It is half price and has no `429 RESOURCE_EXHAUSTED`.
+- OpenAI: the Batch API. Anthropic: Message Batches. Both are half price.
+
+Live calls are for fewer than about 50 items, interactive work, or a smoke test of the
+prompt before the batch. Batch jobs may take up to 24 hours, so submit early.
+
+Why: on 2026-12-21 the decision 185 Gemini run sent 1,010 pictures one live call at a
+time. Half of the calls got rate-limited, 9 rows were lost to 429s, and every picture
+cost the full rate. Batch would have cost half and had no 429s. The skill already said
+to batch, and the run script was written without reading it.
+
 ## Multi-agent work
 
 **A new session only for work that needs its own loop or goal.** Oystein, 2026-12-04, narrowed

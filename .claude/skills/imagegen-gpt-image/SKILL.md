@@ -163,3 +163,10 @@ The three sizes OpenAI tunes for are 1024x1024, 1536x1024, and 1024x1536.
   but not by this script. It only helps interactive previews.
 - Org Verification may be required for image generation on some accounts. On a
   403, ask the user to verify in their OpenAI dashboard.
+
+## Many images: use the Batch API
+
+For more than about 50 images, do not loop over this script. Use OpenAI's Batch API, which is half price
+(Oystein, 2026-12-21: always batch a bigger series). Before building, check OpenAI's current Batch docs for
+whether `/v1/images/generations` and `/v1/images/edits` are accepted batch endpoints; this skill has not
+tested it yet. If they are not, run live with a back-off on 429 and say so in the run notes.
