@@ -197,6 +197,45 @@ PlasmoidItem {
         return parts.join(" · ");
     }
 
+    // The machine a running job is on: a jobd worker's name, else this machine.
+    function jobMachine(job) {
+        return job.machine || q.name || serverLabel(server);
+    }
+
+    // A time from epoch seconds: "13:05" today, else "Mon 28 Dec 13:05".
+    function clock(s) {
+        const d = new Date(s * 1000);
+        return d.toDateString() === new Date(now).toDateString() ? Qt.formatDateTime(d, "HH:mm") : Qt.formatDateTime(d, "ddd d MMM HH:mm");
+    }
+
+    // One attempt of a job tried on more than one machine: where, when and how it ended.
+    function attemptText(a) {
+        const where = a.machine || q.name || serverLabel(server);
+        if (!a.end)
+            return i18n("%1 since %2", where, clock(a.start));
+        const how = a.reason === "mizar-fail" ? i18n("failed (exit %1), run again on the office", a.exit)
+            : a.reason === "route-not-run" ? i18n("not run there (exit %1), back in line", a.exit)
+            : a.exit === 0 ? i18n("passed") : i18n("%1 (exit %2)", a.reason || i18n("ended"), a.exit);
+        return i18n("%1 at %2: %3", where, clock(a.start), how);
+    }
+
+    // Why jobd put a job where it is, from its last placement line, and its earlier attempts.
+    function routeTip(job) {
+        const lines = [];
+        const p = job.place;
+        if (p) {
+            const scores = (p.scores || []).map(s => s[0] + " " + num(s[1])).join(", ");
+            lines.push(p.mode === "live" ? i18n("Placement: %1 (%2). Load scores, lower is freer: %3", p.pick, p.reason, scores)
+                : i18n("Placement (%1 mode, only a suggestion): pick %2, jobd used %3 (%4). Load scores, lower is freer: %5", p.mode, p.pick, p.was, p.reason, scores));
+        }
+        for (const a of job.tries || [])
+            lines.push(i18n("Earlier try: %1", attemptText(a)));
+        return lines.join("\n");
+    }
+
+    readonly property var tried: q.tried || []
+    readonly property var mizarLocal: q.mizarLocal || []
+
     function machineTip(m) {
         if (m.notRouted)
             return [i18n("%1 is not a job system worker yet: jobd sends it no jobs.", m.name),
@@ -1702,6 +1741,10 @@ PlasmoidItem {
                         Layout.preferredWidth: view.gu * 2.2
                     }
                     Head {
+                        text: i18n("Machine")
+                        Layout.preferredWidth: view.gu * 3.6
+                    }
+                    Head {
                         text: i18n("Worktree")
                         Layout.fillWidth: true
                     }
@@ -1729,7 +1772,7 @@ PlasmoidItem {
                         Layout.fillWidth: true
                         minHeight: view.rowH
                         spacing: Kirigami.Units.smallSpacing * 1.5
-                        tip: i18n("%1 in %2, %3 priority, running %4", job.cls, job.project, job.prio || "normal", root.dur(job.runtime)) + (own.owner !== undefined ? "\n" + i18n("Owner %1: %2", root.ownerName(own.owner), root.ownerSource(own)) : "") + (job.why ? "\n" + job.why : "") + "\n" + i18n("Queue: %1", job.queue === "jobd" ? "jobd" : "heavy-build")
+                        tip: i18n("%1 in %2, %3 priority, running %4", job.cls, job.project, job.prio || "normal", root.dur(job.runtime)) + (own.owner !== undefined ? "\n" + i18n("Owner %1: %2", root.ownerName(own.owner), root.ownerSource(own)) : "") + (job.why ? "\n" + job.why : "") + "\n" + i18n("Queue: %1", job.queue === "jobd" ? "jobd" : "heavy-build") + "\n" + i18n("Runs on %1", root.jobMachine(job)) + (root.routeTip(job) ? "\n" + root.routeTip(job) : "")
                         Dot {
                             color: root.isAppRun(runRow.job) ? view.appColor : view.runColor
                         }
@@ -1742,6 +1785,14 @@ PlasmoidItem {
                             font.pointSize: root.fsSmall
                             opacity: runRow.job.queue === "jobd" ? 0.85 : 0.55
                             Layout.preferredWidth: view.gu * 2.2
+                        }
+                        // Another machine in bold; ↻ when an earlier try ran elsewhere.
+                        Cell {
+                            text: root.jobMachine(runRow.job) + ((runRow.job.tries || []).length > 0 ? " ↻" : "")
+                            font.pointSize: root.fsSmall
+                            font.weight: runRow.job.machine ? Font.DemiBold : Font.Normal
+                            opacity: runRow.job.machine || (runRow.job.tries || []).length > 0 ? 1 : 0.55
+                            Layout.preferredWidth: view.gu * 3.6
                         }
                         Cell {
                             text: runRow.job.project || ""
@@ -1777,6 +1828,87 @@ PlasmoidItem {
                 Small {
                     visible: root.running.length === 0
                     text: i18n("Nothing running")
+                }
+            }
+
+            // Jobs jobd tried on more than one machine in the last day (a test that failed on
+            // mizar and ran again on the office, a routed job the worker did not run), and the
+            // test projects kept off mizar for 7 days. Hidden while both lists are empty.
+            Card {
+                Layout.fillWidth: true
+                visible: root.queueShown && root.worker === "" && (root.tried.length > 0 || root.mizarLocal.length > 0)
+                title: i18n("Tried on more than one machine")
+                header: Small {
+                    text: i18n("last 24 hours")
+                }
+                Repeater {
+                    model: root.tried.length
+                    delegate: ColumnLayout {
+                        id: tryRow
+                        required property int index
+                        readonly property var t: root.tried[index] || ({})
+                        Layout.fillWidth: true
+                        spacing: 0
+                        HoverRow {
+                            Layout.fillWidth: true
+                            minHeight: view.rowH
+                            tip: i18n("jobd request %1", tryRow.t.id)
+                            Dot {
+                                color: tryRow.t.state === "running" ? view.runColor : tryRow.t.state === "waiting" ? view.waitColor : view.okColor
+                            }
+                            Cell {
+                                text: tryRow.t.cmd || ""
+                                Layout.preferredWidth: view.gu * 5
+                            }
+                            Cell {
+                                text: tryRow.t.project || ""
+                                Layout.fillWidth: true
+                                opacity: 0.85
+                            }
+                            Small {
+                                text: tryRow.t.state === "running" ? i18n("running") : tryRow.t.state === "waiting" ? i18n("waiting") : i18n("ended")
+                            }
+                        }
+                        Repeater {
+                            model: (tryRow.t.attempts || []).length
+                            delegate: Small {
+                                required property int index
+                                Layout.leftMargin: view.gu * 0.9
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: (index + 1) + ". " + root.attemptText(tryRow.t.attempts[index])
+                            }
+                        }
+                    }
+                }
+                Small {
+                    visible: root.mizarLocal.length > 0
+                    Layout.topMargin: root.tried.length > 0 ? Kirigami.Units.smallSpacing * 1.5 : 0
+                    text: i18n("Kept off mizar: failed there, passed on the office")
+                    font.weight: Font.DemiBold
+                }
+                Repeater {
+                    model: root.mizarLocal.length
+                    delegate: HoverRow {
+                        id: markRow
+                        required property int index
+                        readonly property var mk: root.mizarLocal[index] || ({})
+                        Layout.fillWidth: true
+                        minHeight: view.rowH
+                        tip: i18n("Repo %1, %2 %3. Its tests run on the office only until %4.", mk.repo, mk.kind, mk.target, root.clock(mk.until))
+                        Cell {
+                            text: markRow.mk.project || i18n("repo %1", markRow.mk.repo)
+                            Layout.preferredWidth: view.gu * 6
+                        }
+                        Cell {
+                            text: markRow.mk.target || ""
+                            Layout.fillWidth: true
+                            opacity: 0.85
+                        }
+                        Small {
+                            text: i18n("until %1", root.clock(markRow.mk.until))
+                        }
+                    }
                 }
             }
 
