@@ -348,13 +348,20 @@ These rules hold whether or not a skill is loaded:
   | Review agents: PR review, security review, plan or bead polish review and verify | Codex/Astra alone at effort `medium`, with the diff and the named files pasted into one prompt of about 60k tokens. Use the bounded command below. Add Neon only where English text or a design is judged (docs, user-facing text, plain-language, plan or PRD reviews), never to a security review. Fall back to `sonnet` (verify) or `fable` (review) when Codex fails |
   | A whole long-running lane on `fable` | Only for frontier-hard work; say why in the spawn |
 
-  **Every Astra call uses the bounded command**, run from an empty folder with the tools off:
+  **Every Astra call uses the bounded command**, run from a folder that holds only the prompt,
+  with the tools off. Use a fixed folder per review, written out in full, never a `mktemp`
+  folder in a variable: dcg blocks a redirect into `$D/prompt.md`
+  (`core.filesystem:redirect-truncate-dynamic-path`). One Bash call per step:
 
   ```sh
-  cd "$(mktemp -d -p /var/tmp/claude)" && timeout 900 codex exec -m gpt-6.3-astra \
+  mkdir -p /var/tmp/claude/astra/<task>-<n>
+  git -C <repo> diff <base>..<head> > /var/tmp/claude/astra/<task>-<n>/prompt.md   # then >> for more
+  cd /var/tmp/claude/astra/<task>-<n> && timeout 900 codex exec -m gpt-6.3-astra \
     -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \
     --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md
   ```
+
+  Give each review a new `<task>-<n>` folder, so Astra never sees an old prompt or answer.
 
   GPT-6.3 Astra since 2026-12-11. If Codex answers that the model "is not supported" for the
   account, run the same command with `gpt-6.2-astra`; the rollout reaches accounts gradually.
