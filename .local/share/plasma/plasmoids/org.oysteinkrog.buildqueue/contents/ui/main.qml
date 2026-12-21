@@ -249,8 +249,21 @@ PlasmoidItem {
         if (m.slurmCounts)
             notes.push(i18n("Slurm: %1 running, %2 held (%3 for a GPU)", m.slurmCounts.running || 0, m.slurmCounts.held || 0, m.slurmCounts.held_gpu || 0));
         if (m.gpuLease)
-            notes.push(m.gpuLease.state ? i18n("GPU lease: %1", m.gpuLease.state) : i18n("GPU lease: state not available yet"));
+            notes.push(leaseText(m.gpuLease));
         return notes;
+    }
+
+    // A GPU lease host's state, from jobw lease-state (the office asks once a minute): held
+    // with the time left and the lease id's first 8 characters, broken, used by another
+    // container, or free. The holder is not recorded on the host.
+    function leaseText(l) {
+        if (l.state !== "known")
+            return l.error ? i18n("GPU lease: state not read (%1)", l.error) : i18n("GPU lease: state not available yet");
+        const parts = (l.gpus || []).map(g => g.status === "held" && typeof g.until === "number"
+            ? i18n("held, %1 left (lease %2, holder not recorded)", dur(Math.max(0, g.until - now / 1000)), g.lease)
+            : g.status === "broken" ? i18n("broken (lease %1)", g.lease) : i18n("%1 (lease %2)", g.status, g.lease));
+        const text = parts.length ? parts.join(", ") : (l.busy || []).length ? i18n("GPU used by another container") : i18n("free");
+        return i18n("GPU lease: %1", text) + (l.stale ? " · " + i18n("stale, read %1 ago", dur(Math.max(0, now / 1000 - l.at))) : "");
     }
 
     // The machine a running job is on: a jobd worker's name, else this machine.
