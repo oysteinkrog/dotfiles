@@ -1066,7 +1066,10 @@ def update_remote(st, now):
 # Machines that will become job system workers but are not routed yet. While `job status`
 # does not list one, the panel shows it as "not routed" with the fleet sampler's numbers. Once
 # `job status` lists it, that entry is used and this placeholder goes away on its own.
-SOON_WORKERS = ("mizar",)
+# Each with the reason it is not routed yet, which its tab shows as a banner.
+SOON_WORKERS = {
+    "mizar": "Routing turns on after the #19950 jobw install. It runs CI runners today.",
+}
 FLEET_SAMPLES = pathlib.Path("/var/tmp/claude/pool-redesign/fleet/samples.jsonl")
 FLEET_TAIL_BYTES = 64 << 10
 fleet_cache = {"key": None, "data": None}
@@ -1112,7 +1115,7 @@ def soon_workers(listed, sample):
     for name in SOON_WORKERS:
         if name in listed:
             continue
-        row = {"name": name, "host": name, "state": "not routed", "notRouted": True}
+        row = {"name": name, "host": name, "state": "not routed", "notRouted": True, "why": SOON_WORKERS[name]}
         if sample:
             row["sampleAt"] = int(sample[0])
             h = sample[1].get(name)
