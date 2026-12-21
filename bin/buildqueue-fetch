@@ -22,6 +22,9 @@ Sources:
   ~/.config/jobd/projects.toml                 compute projects for the Projects view, through
                                                `job project list --json` (optional)
   world.toml beside the project file           plots for the Projects tab's World view (optional)
+  /run/user/<uid>/jobd.state/jobd.db            jobd's database, opened read only once a minute: the
+                                               machine of each attempt, jobs tried on more than one
+                                               machine, and the 7-day mizar local-only marks
   /var/tmp/claude/pool-redesign/fleet/samples.jsonl
                                                the fleet sampler, one line every 10 minutes: CPU, GPU
                                                and memory for a coming worker (SOON_WORKERS) that
@@ -95,6 +98,8 @@ QUEUE_SHOWN = 120
 LINE_RE = re.compile(
     r'^(\S+) mode=\S+ job=(\d+)-(\d+)-([0-9a-f]+) decision=(\S+) reason="([^"]*)"'
 )
+# jobd's placement line (jobd/place.py live_line): the pick, what route_one did, the scores.
+PLACE_RE = re.compile(r'^(\S+) mode=\S+ job=(\d+-\d+-[0-9a-f]+) place=(\S+) pick=(\S+) was=(\S+) scores=(\S*) reason="([^"]*)"')
 KEYS_RE = re.compile(r" keys=(\S+)")
 PRIO_RE = re.compile(r" prio=(\S+)")
 RANK_RE = re.compile(r" rank=(\d+)")
@@ -217,9 +222,13 @@ def update_live(st, now, path=LIVE, key="liveOffset"):
     reasons = st.setdefault("waitReason", {})  # job id -> [kind, text]
     projects = st.setdefault("projectOf", {})  # hash -> [project, seen]
     starts = st.setdefault("starts", [])  # [ts, job id, wait_s, project, prio]
+    places = st.setdefault("placeOf", {})  # job id -> [ts, mode, pick, was, scores, reason]
     for line in lines:
         m = LINE_RE.match(line)
         if not m:
+            pm = PLACE_RE.match(line)
+            if pm:
+                places[pm.group(2)] = [parse_ts(pm.group(1)) or now, *pm.group(3, 4, 5, 6, 7)]
             continue
         ts, sub_ns, pid, h, decision, reason = m.groups()
         job = f"{sub_ns}-{pid}-{h}"
@@ -248,6 +257,8 @@ def update_live(st, now, path=LIVE, key="liveOffset"):
             )
             reasons.pop(job, None)
     st["starts"] = [s for s in starts if s[0] > now - KEEP_S]
+    for job in [j for j, v in places.items() if v[0] < now - DAY]:
+        del places[job]
     for h in [h for h, (_, seen) in projects.items() if seen < now - 24 * 3600]:
         del projects[h]
 
@@ -347,9 +358,13 @@ def update_jobd(st, now):
         elif ev == "start" and req in reqs:
             reqs[req]["attempt"] = f.get("attempt", "")
             reqs[req]["started"] = parse_ts(head) or now
-        elif ev == "start-failed" and req in reqs:
-            reqs[req].pop("attempt", None)
-            reqs[req].pop("started", None)
+            # A routed start names its worker; a start here names none.
+            reqs[req]["worker"] = f.get("worker", "")
+        elif ev in ("start-failed", "mizar-rerun", "route-failed") and req in reqs:
+            # Back in line: a start that failed, a test that failed on mizar and runs again
+            # on the office, or a routed job the worker did not run.
+            for k in ("attempt", "started", "worker"):
+                reqs[req].pop(k, None)
         elif ev == "prio-change" and req in reqs:
             reqs[req]["prio"] = f.get("prio_to", reqs[req].get("prio", ""))
         elif ev == "end":
@@ -394,11 +409,119 @@ def update_jobd(st, now):
                     if x.get("state") == "running" and x.get("attempt"):
                         if r.get("attempt") != str(x["attempt"]):
                             r["started"] = now  # an attempt this log did not show starting
+                            r.pop("worker", None)  # its machine then comes from jobd's database
                         r["attempt"] = str(x["attempt"])
                     elif x.get("state") == "waiting":
                         r.pop("attempt", None)
                         r.pop("started", None)
+                        r.pop("worker", None)
     return reqs
+
+
+JOBD_DB = RUNTIME / "jobd.state/jobd.db"
+JOBD_DB_EVERY_S = 60
+# The newest read of jobd's database: when, each live attempt's worker, the jobs tried on more
+# than one machine in the last day, and the mizar local-only marks. Not saved: it is read again
+# within a minute of a restart.
+jobd_db_cache = {"at": 0.0, "workers": {}, "tries": {}, "marks": [], "error": ""}
+
+
+def jobd_db(now, path=None):
+    """Read jobd's database, read only, at most once a minute. jobd keeps it in WAL mode, so a
+    reader never blocks its writes. A failed read keeps the last result and notes the error."""
+    c = jobd_db_cache
+    if now - c["at"] < JOBD_DB_EVERY_S:
+        return c
+    c["at"] = now
+    import sqlite3
+
+    try:
+        db = sqlite3.connect(f"file:{path or JOBD_DB}?mode=ro", uri=True, timeout=0.5)
+    except sqlite3.Error as exc:
+        c["error"] = f"jobd.db: {exc}"[:160]
+        return c
+    try:
+        workers = dict(db.execute(
+            "select request, worker from attempts where ended is null and started > ?", (now - 2 * DAY,)).fetchall())
+        tries = {}
+        # A job with more than one attempt in the last day, one of them on another machine.
+        for req, worker, started, ended, code, reason, cwd, argv in db.execute(
+                "select a.request, a.worker, a.started, a.ended, a.exit, a.reason, r.cwd, r.argv "
+                "from attempts a join requests r on r.id = a.request where a.request in ("
+                "  select request from attempts where started > ? group by request"
+                "  having count(*) > 1 and sum(coalesce(worker, 'local') != 'local') > 0) "
+                "order by a.started", (now - DAY,)):
+            t = tries.setdefault(req, {"cwd": cwd or "", "argv0": "", "attempts": []})
+            if not t["argv0"]:
+                try:
+                    t["argv0"] = os.path.basename((json.loads(argv) or [""])[0])
+                except (ValueError, TypeError, IndexError):
+                    pass
+            t["attempts"].append({"worker": worker or "local", "start": int(started or 0),
+                                  "end": int(ended) if ended else None, "exit": code, "reason": reason or ""})
+        try:
+            marks = db.execute("select project, until, job from mizar_local where until > ? order by until",
+                               (now,)).fetchall()
+        except sqlite3.OperationalError:  # a jobd from before the mizar rerun has no such table
+            marks = []
+        c.update(workers=workers, tries=tries, marks=marks, error="")
+    except sqlite3.Error as exc:
+        c["error"] = f"jobd.db: {exc}"[:160]
+    finally:
+        db.close()
+    return c
+
+
+def place_info(st, req):
+    """jobd's last placement line for a job, for the panel, or None."""
+    p = st.get("placeOf", {}).get(req)
+    if not p:
+        return None
+    scores = []
+    for part in p[4].split(","):
+        name, _, val = part.partition(":")
+        try:
+            scores.append([name, float(val)])
+        except ValueError:
+            pass
+    return {"at": int(p[0]), "mode": p[1], "pick": p[2], "was": p[3], "scores": scores, "reason": p[5]}
+
+
+def machine_of(worker):
+    """The panel's name for a jobd worker: "" for this machine."""
+    return "" if worker in ("", "local", None) else worker
+
+
+def tried_view(st, tries, reqs, now):
+    """Jobs tried on more than one machine in the last day, newest first: each attempt with its
+    machine and result, and whether the job runs, waits or ended."""
+    out = []
+    for req, t in tries.items():
+        r = reqs.get(req)
+        project = jobd_project(st, req, r, now) if r else project_of_dir(t["cwd"])
+        out.append({
+            "id": req,
+            "project": project or os.path.basename(t["cwd"]) or "(none)",
+            "cmd": t["argv0"],
+            "state": "running" if r and r.get("attempt") else "waiting" if r else "ended",
+            "attempts": [dict(a, machine=machine_of(a["worker"])) for a in t["attempts"]],
+        })
+    out.sort(key=lambda x: -max(a["start"] for a in x["attempts"]))
+    return out[:12]
+
+
+def marks_view(st, marks):
+    """The mizar local-only marks: a test project that failed on mizar and passed on the
+    office runs its tests on the office only until the mark ends (jobd daemon.mizar_rerun_end).
+    The key is <repo id>:<kind>:<test project>."""
+    out = []
+    for key, until, job in marks:
+        repo, _, rest = str(key).partition(":")
+        kind, _, target = rest.partition(":")
+        h = str(job or "").split("-")[-1]
+        out.append({"repo": repo, "kind": kind, "target": target, "until": int(until or 0),
+                    "project": st.get("projectOf", {}).get(h, [""])[0]})
+    return out
 
 
 def jobd_project(st, req, r, now):
@@ -430,15 +553,22 @@ def jobd_waiting(st, reqs, now):
     return jobs
 
 
-def jobd_running(st, reqs, now):
+def jobd_running(st, reqs, now, db=None):
     """jobd's running jobs, in the form running_builds returns. Their units are
-    job-<attempt>.service in builds.slice."""
+    job-<attempt>.service in builds.slice. machine is the worker a routed job runs on ("" here),
+    from its start event, else from jobd's database."""
+    db = db or {"workers": {}, "tries": {}}
     found = []
     for req, r in reqs.items():
         if not r.get("attempt"):
             continue
         unit = f"job-{r['attempt']}.service"
+        tries = db["tries"].get(req, {}).get("attempts", [])
         found.append({
+            "id": req,
+            "machine": machine_of(r["worker"] if "worker" in r else db["workers"].get(req, "")),
+            "place": place_info(st, req),
+            "tries": [dict(a, machine=machine_of(a["worker"])) for a in tries if a.get("end")],
             "cls": r.get("class", ""),
             "prio": r.get("prio", ""),
             "why": "",
@@ -1621,6 +1751,7 @@ def build(st, now, ow):
     update_mentions(ow)
 
     jobd = update_jobd(st, now)
+    db = jobd_db(now)
     waiting = [j + ("",) for j in waiting_jobs(st, now)] + jobd_waiting(st, jobd, now)
     ids = {j[0] for j in waiting}
     reasons = st["waitReason"]
@@ -1656,7 +1787,7 @@ def build(st, now, ow):
     arrived = {s[1] for s in st["starts"] if int(s[1].split("-")[0]) / 1e9 > now - HOUR}
     arrived |= {j[0] for j in waiting if j[1] > now - HOUR}
 
-    running = running_builds(st, now) + jobd_running(st, jobd, now)
+    running = running_builds(st, now) + jobd_running(st, jobd, now, db)
     running.sort(key=lambda b: -b["runtime"])
     conf = read_conf()
 
@@ -1807,6 +1938,9 @@ def build(st, now, ow):
         "theme": theme(st, now),
         "panelTheme": panel_theme(st),
         "remote": remote_view(update_remote(st, now), now, owner),
+        "tried": tried_view(st, db["tries"], jobd, now),
+        "mizarLocal": marks_view(st, db["marks"]),
+        "jobdDbError": db["error"],
         "machine": this_machine(st, now, running, len(queue), st["jobd"].get("maxjobs") or as_int("HEAVY_BUILD_MAX_JOBS")),
         "peers": peers_view(now),
         "name": own_name(),
