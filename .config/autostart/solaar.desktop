@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Solaar
+Comment=Logitech device manager; keeps the MX Vertical at 4000 DPI
+Exec=solaar --window=hide
+Icon=solaar
+X-KDE-autostart-after=panel
