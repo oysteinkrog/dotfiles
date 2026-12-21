@@ -156,9 +156,34 @@ PlasmoidItem {
                     ok: w.ok,
                     failed: w.failed,
                     threads: w.threads,
-                    memHigh: w.memHigh
+                    memHigh: w.memHigh,
+                    state: w.state,
+                    presence: w.presence,
+                    mode: w.mode,
+                    slurm: w.slurm
                 });
         }
+        // The fleet sampler (this PC's file, whichever tab is shown): GPU numbers for the rows
+        // above, and a row for each sampled host jobd does not run on.
+        const fleet = (localQ.fleet && localQ.fleet.at ? localQ.fleet : q.fleet) || {};
+        const hosts = fleet.hosts || {};
+        const leases = fleet.gpuLeases || {};
+        const slurm = fleet.slurm || null;
+        const used = {};
+        const extra = name => Object.assign(leases[name] ? {gpuLease: leases[name]} : {}, slurm && slurm.host === name ? {slurmCounts: slurm} : {});
+        for (const r of rows) {
+            const key = [r.local ? q.name : "", r.label, r.workerName, r.name].find(k => k && hosts[k]);
+            if (!key)
+                continue;
+            used[key] = true;
+            const h = hosts[key];
+            if (!r.gpu && h.gpu)
+                Object.assign(r, {gpu: h.gpu, gpuUtil: h.gpuUtil, gpuMemMib: h.gpuMemMib, gpuMemTotalMib: h.gpuMemTotalMib, gpuSampleAt: fleet.at});
+            Object.assign(r, extra(key));
+        }
+        for (const name of Object.keys(hosts).sort())
+            if (!used[name])
+                rows.push(Object.assign({}, hosts[name], {name: name, label: name, notJobd: true, sampleAt: fleet.at}, extra(name)));
         return rows;
     }
     // The Machines card's rows: all of them, or only the worker whose tab is shown.
@@ -181,20 +206,36 @@ PlasmoidItem {
             return m.peerAge !== null && m.peerAge !== undefined ? i18n("no update for %1", dur(m.peerAge)) : i18n("no data") + (m.peerError ? ": " + m.peerError : "");
         if (m.state === "unreachable")
             return i18n("%1 cannot reach it", q.name || serverLabel(server));
-        if (m.notRouted)
-            return i18n("not routed yet") + " · " + (m.sampleError ? m.sampleError : i18n("sampled %1 ago", sampleAge(m)));
+        if (m.notRouted || m.notJobd)
+            return [m.notRouted ? i18n("not routed yet") : i18n("not a jobd worker"), m.sampleError ? m.sampleError : i18n("sampled %1 ago", sampleAge(m))].concat(fleetNotes(m)).join(" · ");
         if (m.booked)
             return i18n("booked") + (m.bookedNote ? ": " + m.bookedNote : "") + (m.bookedEnd ? ", " + i18n("until %1", m.bookedEnd.substr(11, 5)) : "") + (m.via && !m.peer ? " · " + i18n("via %1", m.via) : "");
         const parts = [];
         if (m.local)
             parts.push(i18n("builds here"));
+        if (m.workerName && (m.state === "available" || m.state === "busy") && !m.frozen)
+            parts.push(m.state === "busy" ? i18n("busy") : i18n("available"));
         if (m.workerName)
-            parts.push(m.frozen ? i18n("frozen") : m.active ? i18n("owner at it") : i18n("owner away"));
+            parts.push(m.frozen ? i18n("frozen") : m.presence === "here" ? i18n("owner here") : m.presence === "remote" ? i18n("owner on remote")
+                : m.presence === "away" ? i18n("owner away") : m.active ? i18n("owner at it") : i18n("owner away"));
         if (m.workerName && targets.indexOf(m.workerName) >= 0)
             parts.push(i18n("takes marked jobs"));
         if (m.via && !m.peer)
             parts.push(i18n("via %1", m.via));
-        return parts.join(" · ");
+        return parts.concat(fleetNotes(m)).join(" · ");
+    }
+
+    // Slurm and GPU lease notes for a machine row: vega's Slurm mode (job status), rigel's
+    // Slurm counts and the gpu-lease hosts (fleet sampler and gpus.toml).
+    function fleetNotes(m) {
+        const notes = [];
+        if (m.mode === "slurm")
+            notes.push(m.slurm ? i18n("Slurm mode, %1 partition", m.slurm.partition || "?") : i18n("Slurm mode"));
+        if (m.slurmCounts)
+            notes.push(i18n("Slurm: %1 running, %2 held (%3 for a GPU)", m.slurmCounts.running || 0, m.slurmCounts.held || 0, m.slurmCounts.held_gpu || 0));
+        if (m.gpuLease)
+            notes.push(m.gpuLease.state ? i18n("GPU lease: %1", m.gpuLease.state) : i18n("GPU lease: state not available yet"));
+        return notes;
     }
 
     // The machine a running job is on: a jobd worker's name, else this machine.
@@ -241,6 +282,9 @@ PlasmoidItem {
             return [i18n("%1 is not a job system worker yet: jobd sends it no jobs.", m.name),
                 m.sampleError ? i18n("Fleet sampler: %1", m.sampleError) : i18n("CPU, GPU and memory from the fleet sampler, which reads every 10 minutes. This reading is %1 old.", sampleAge(m)),
                 i18n("Its live job system state shows here once job status lists it.")].join("\n");
+        if (m.notJobd)
+            return [i18n("%1 is not a jobd worker: jobd sends it no jobs.", m.name),
+                m.sampleError ? i18n("Fleet sampler: %1", m.sampleError) : i18n("CPU, GPU and memory from the fleet sampler, which reads every 10 minutes. This reading is %1 old.", sampleAge(m))].concat(fleetNotes(m)).join("\n");
         const lines = [m.local ? (server === "" ? i18n("%1 (%2), this computer: jobd and heavy-build run jobs here.", root.serverLabel(""), m.name) : i18n("%1 (%2), the machine this panel shows: jobd and heavy-build run jobs there.", server, m.name)) : m.peer ? i18n("%1 (%2): read from its own Build Queue over ssh.", m.label, m.name) : i18n("Worker %1, from job status.", m.name)];
         if (m.peer && m.peerError)
             lines.push(i18n("Last read failed: %1", m.peerError));
@@ -254,12 +298,17 @@ PlasmoidItem {
             lines.push(i18n("Jobs capped at %1 threads and %2 memory", m.threads, m.memHigh));
         if (m.workerName)
             lines.push(i18n("As job system worker %1, last hour: %2 ok, %3 failed", m.workerName, m.ok || 0, m.failed || 0));
+        if (typeof m.gpuSampleAt === "number")
+            lines.push(i18n("GPU from the fleet sampler, %1 old", sampleAge({sampleAt: m.gpuSampleAt})));
+        if (m.slurm)
+            lines.push(i18n("Slurm job defaults: partition %1, %2 cores, %3 GiB, %4 min", m.slurm.partition || "?", m.slurm.cpus || "?", m.slurm.mem_gib || "?", m.slurm.time_min || "?"));
+        lines.push(...fleetNotes(m).filter(n => !n.startsWith(i18n("Slurm mode"))));
         return lines.join("\n");
     }
 
     // Cores in use: builds, then the rest. A worker has only its load average.
     function cpuParts(m) {
-        if (m.notRouted && typeof m.cpuBusyPct === "number")
+        if ((m.notRouted || m.notJobd) && typeof m.cpuBusyPct === "number")
             return [[Math.min(m.cpus || 0, m.cpuBusyPct / 100 * (m.cpus || 0)), root.tint(0.35)]];
         if (measured(m) && m.coresBusy !== null && m.coresBusy !== undefined)
             return [[Math.min(m.coresBuilds, m.coresBusy), root.muted(Kirigami.Theme.linkColor)], [Math.max(0, m.coresBusy - m.coresBuilds), root.tint(0.35)]];
@@ -267,7 +316,7 @@ PlasmoidItem {
     }
 
     function cpuText(m) {
-        if (m.notRouted && typeof m.cpuBusyPct === "number")
+        if ((m.notRouted || m.notJobd) && typeof m.cpuBusyPct === "number")
             return i18n("%1% of %2 threads", Math.round(m.cpuBusyPct), m.cpus);
         if (measured(m) && m.coresBusy !== null && m.coresBusy !== undefined)
             return i18n("%1 of %2 cores", num(m.coresBusy), m.cpus);
@@ -1951,7 +2000,7 @@ PlasmoidItem {
                             minHeight: view.rowH
                             tip: root.machineTip(mach.m)
                             Dot {
-                                color: mach.away || mach.m.notRouted || (mach.m.peer && !mach.m.fresh) ? view.waitColor : (root.measured(mach.m) ? mach.m.running : 0) + mach.jobs.length > 0 ? view.runColor : view.okColor
+                                color: mach.m.notJobd ? root.tint(0.35) : mach.away || mach.m.notRouted || (mach.m.peer && !mach.m.fresh) ? view.waitColor : (root.measured(mach.m) ? mach.m.running : 0) + mach.jobs.length > 0 ? view.runColor : view.okColor
                             }
                             Cell {
                                 text: mach.m.local ? (root.q.name || root.serverLabel(root.server)) : mach.m.label || mach.m.name
@@ -1963,7 +2012,7 @@ PlasmoidItem {
                                 elide: Text.ElideRight
                             }
                             Cell {
-                                visible: !mach.m.booked && !mach.m.notRouted && mach.m.state !== "unreachable" && (!mach.m.peer || mach.m.fresh)
+                                visible: !mach.m.booked && !mach.m.notRouted && !mach.m.notJobd && mach.m.state !== "unreachable" && (!mach.m.peer || mach.m.fresh)
                                 text: root.measured(mach.m) ? i18n("%1 running · %2 waiting", mach.m.running, mach.m.waiting) : i18n("%1 running · %2 done this hour", mach.jobs.length, (mach.m.ok || 0) + (mach.m.failed || 0))
                                 font.pointSize: root.fsSmall
                             }
@@ -2011,7 +2060,7 @@ PlasmoidItem {
                         }
                         // A not routed worker: memory in use as a share, from the fleet sampler.
                         RowLayout {
-                            visible: !!mach.m.notRouted && typeof mach.m.memAvailPct === "number"
+                            visible: (!!mach.m.notRouted || !!mach.m.notJobd) && typeof mach.m.memAvailPct === "number"
                             Layout.fillWidth: true
                             Layout.leftMargin: view.gu * 0.9
                             spacing: Kirigami.Units.smallSpacing * 1.5
@@ -2032,7 +2081,7 @@ PlasmoidItem {
                         }
                         // A not routed worker's GPU: use and memory, or why the sampler has none.
                         RowLayout {
-                            visible: !!mach.m.notRouted && !!mach.m.gpu
+                            visible: !!mach.m.gpu && !mach.m.booked && (!mach.m.peer || mach.m.fresh)
                             Layout.fillWidth: true
                             Layout.leftMargin: view.gu * 0.9
                             spacing: Kirigami.Units.smallSpacing * 1.5
