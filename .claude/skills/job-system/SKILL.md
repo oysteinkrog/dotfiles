@@ -234,19 +234,25 @@ minutes, needs 8 GiB or less, uses only public or self-generated data, and nobod
 waits for it:
 
 ```bash
-job submit --detach --est 0.3,1,5700 -- job run --on home --when-away --when-away-timeout 1800 \
-  --mem 4 --cores 4 --wall 3600 --artifact out -- ./run.sh
+d=/var/tmp/claude/<task>; mkdir -p "$d"; rm -f "$d/home.exit"
+systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
+  --slice=background.slice -p MemoryMax=1G -E PATH -E HOME -E HEAVY_BUILD_SESSION=<your session> \
+  bash -c 'job run --on home --when-away --when-away-timeout 1800 --mem 4 --cores 4 --wall 3600 \
+    --artifact out -- ./run.sh > "$0.log" 2>&1; echo $? > "$0.exit"' "$d/home"
+# then wait until $d/home.exit exists
 ```
 
+- **Why its own unit:** the sender only waits and copies files, so it must not stand in the office line. Under
+  `job submit` one stood 60th there while home had free memory (2026-12-22). This form is only for
+  `job run --on home --when-away`: home itself checks that Oystein is away, its memory and its own queue.
+  Never start the work itself this way.
+- **At most 2 senders at a time per session.** To stop one: `systemctl --user stop home-send-<task>`.
 - **Folder:** it must be a git repo with at least one commit. For a loose scratch folder, make a small one with
   only the files the job needs. Files that git ignores are not sent.
 - **Paths:** the job sees only that folder. An absolute path to another folder on the
   office desktop does not exist on home. Tools and Python packages must be on home too.
 - **Results:** only the log and each `--artifact PATH` come back.
 - **Estimates:** give `--mem`, `--cores` and `--wall` as you expect them on home.
-- **Always give `--est` to `job submit` too.** It is for the small sender process on the office desktop
-  (GiB, cores, seconds), which waits in the office line first. Seconds = the away timeout plus `--wall`.
-  Without it, jobd guessed 2.1 GiB for a sender that needs about 0.3, and it stood 61st in line (2026-12-22).
 - **When Oystein comes back, or a job of home's own waits,** the job stops and later starts
   again from the beginning. Split long work into parts, or save checkpoints.
 - **Exit 75 or 77:** nothing ran. 75 means home refused the job, for example for too
