@@ -452,6 +452,29 @@ class Coordinator:
                 worst, pct = f"{sl}:{cur / GIB:.1f}/{int(mx) / GIB:.1f}GiB", p
         return worst, pct
 
+    def swap_split(self, slice_swap: str) -> str:
+        """" (live units X GiB, left over Y GiB)" for the slice that slice_swap()
+        named, for the pause reason only. Left over is swap charged to the
+        slice but to none of its live units, such as tmpfs files written by
+        jobs that have ended (2026-12-22: 18 of 18.7 GiB). A unit that ends
+        during the read can make it a little too high. "" when unreadable."""
+        d = self.usvc / slice_swap.split(":")[0]
+        try:
+            cur = int((d / "memory.swap.current").read_text())
+            kids = [k for k in d.iterdir() if k.is_dir()]
+        except (OSError, ValueError):
+            return ""
+        live = 0
+        for kid in kids:
+            try:
+                live += int((kid / "memory.swap.current").read_text())
+            except (OSError, ValueError):
+                continue
+        return (
+            f" (live units {live / GIB:.1f} GiB,"
+            f" left over {max(0, cur - live) / GIB:.1f} GiB)"
+        )
+
     def sample(self, mono: float, now: float | None = None) -> dict[str, float | str]:
         cfg = self.cfg
         _, mem_full = psi(self.proc / "pressure/memory")
@@ -481,6 +504,11 @@ class Coordinator:
             time.time() if now is None else now
         )
         sl_name, sl_pct = self.slice_swap()
+        # Read per unit only where a pause reason can name the slice: at 90% of
+        # the trigger, the level that keeps a pause going.
+        th = cfg["slice_swap_pct"]
+        near = th > 0 and sl_pct >= th * 0.9
+        sl_split = self.swap_split(sl_name) if near else ""
         desk_some, _ = psi(self.usvc / "session.slice" / "memory.pressure")
         _, app_full = psi(self.usvc / "app.slice" / "memory.pressure")
         (r_some, r_slice, r_name), r_second = self.some_rank
@@ -514,6 +542,7 @@ class Coordinator:
             "swap_room_gib": (0.9 * sw_total - sw_used) / GIB if sw_total else 1e9,
             "slice_swap": sl_name,
             "slice_swap_pct": sl_pct,
+            "slice_swap_split": sl_split,
         }
 
     # ------------------------------------------------------------ levels
@@ -531,6 +560,7 @@ class Coordinator:
         if th > 0 and float(s["slice_swap_pct"]) >= th:
             out.append(
                 f"{s['slice_swap']} swap {float(s['slice_swap_pct']):.0f}% of its max"
+                f"{s['slice_swap_split']}"
             )
         return out
 
@@ -661,6 +691,7 @@ class Coordinator:
             if lvl == 2 and th > 0 and float(s["slice_swap_pct"]) >= th * 0.9:
                 out.append(
                     f"{s['slice_swap']} swap {float(s['slice_swap_pct']):.0f}% of its max"
+                    f"{s['slice_swap_split']}"
                 )
         elif room < c[f"{p}_swap_room_gib"]:
             out.append(f"swap room {room:.1f} GiB")
@@ -1411,7 +1442,34 @@ def self_test() -> int:
             lvl(co) == "pause" and "builds.slice" in co.reason,
             co.reason,
         )
+        # The reason splits the slice's swap into live units and the rest.
+        for unit, gib in (("a.scope", 1.5), ("b.scope", 2), ("gone.scope", None)):
+            (bs / unit).mkdir(exist_ok=True)
+            if gib is not None:
+                (bs / unit / "memory.swap.current").write_text(f"{int(gib * GIB)}\n")
+        co = fresh()
+        t = run_for(co, 14100.0, 5)
+        check(
+            "pause reason: live units 3.5 GiB, left over 26.0 GiB",
+            lvl(co) == "pause"
+            and "92% of its max (live units 3.5 GiB, left over 26.0 GiB)" in co.reason,
+            co.reason,
+        )
+        (bs / "memory.swap.current").write_text(f"{int(26.5 * GIB)}\n")
+        run_for(co, t, 10)
+        check(
+            "swap 26.5 of 32 GiB (83%): the pause goes on and its reason keeps the split",
+            lvl(co) == "pause" and "left over 23.0 GiB" in co.reason,
+            co.reason,
+        )
         (bs / "memory.swap.current").write_text(f"{20 * GIB}\n")
+        check(
+            "swap 20 of 32 GiB: no read per unit",
+            co.sample(14200.0, 14200.0)["slice_swap_split"] == "",
+        )
+        for unit in ("a.scope", "b.scope", "gone.scope"):
+            (bs / unit / "memory.swap.current").unlink(missing_ok=True)
+            (bs / unit).rmdir()
         co = fresh()
         run_for(co, 15000.0, 30)
         check(
