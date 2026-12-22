@@ -10,12 +10,21 @@
 #                                message with agent-inbox, tell a live session in its terminal,
 #                                then remove the delivered files on TARGET.
 #
-# Messages are data: a name that is not a plain agent name, or a text over 20000 characters,
-# is moved to outbox-rejected/ and not delivered.
+# Messages are data: a name that is neither a plain agent name nor a Claude session name
+# (letters, digits, spaces and , . _ ( ) -), or a text over 20000 characters, is moved to
+# outbox-rejected/ and not delivered. Session names got rejected until 2026-12-22, so 469
+# messages to lanes such as "Pose lane synthetic golf data" were lost without an error.
+#
+# ~/.config/agents/session-names "OLD NAME = SESSION NAME": other names that senders use.
+# A message whose name matches no live session stays on TARGET, and its sender is told once.
 set -uo pipefail
 BIN=$(dirname "$(readlink -f "$0")")
 A=$HOME/.local/share/agents
 ok_name() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]]; }
+# A Claude session name, as ListAgents shows it. Never a path: no slash, and no leading dot.
+ok_session() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9\ ,._\(\)-]{0,99}$ ]]; }
+slug() { tr '[:upper:]' '[:lower:]' <<<"$1" | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//'; }
+alias_of() { [ -f ~/.config/agents/session-names ] && awk -F' *= *' -v n="$1" '!/^#/ && $1 == n {print $2; exit}' ~/.config/agents/session-names; }
 log() { echo "$(date '+%F %T') $*" >> "$A/outbox.log"; }
 mkdir -p "$A"
 
@@ -47,9 +56,9 @@ dispatch)
       j=$(sudo -n -u "$u" -H -- cat "$f" | head -c 65536)
       j=$(jq -c --arg u "$u" '.user=$u' <<<"$j" 2>/dev/null) || j=
       name=$(jq -r '.name // ""' <<<"$j" 2>/dev/null)
-      if [ -z "$j" ] || ! ok_name "$name"; then
+      if [ -z "$j" ] || ! { ok_name "$name" || ok_session "$name"; }; then
         sudo -n -u "$u" -H -- cat "$f" > "$A/outbox-rejected/$u-$b"; r=rejected
-      elif grep -qx "$name" <<<"$here"; then
+      elif grep -qxF -- "$name" <<<"$here"; then
         deliver "$j" && r="delivered here" || { printf '%s\n' "$j" > "$A/outbox-rejected/$u-$b"; r=rejected; }
       else
         printf '%s\n' "$j" > "$A/outbox-relay/$u-$b.tmp" && mv "$A/outbox-relay/$u-$b.tmp" "$A/outbox-relay/$u-$b"; r=relay
@@ -68,21 +77,30 @@ pull)
   done_files=()
   while IFS= read -r j; do
     f=$(jq -r .file <<<"$j"); [[ $f =~ ^[a-z0-9-]+-[0-9]+-[0-9]+\.json$ ]] || continue
-    name=$(jq -r .name <<<"$j")
+    name=$(jq -r .name <<<"$j"); dir=$name
+    a=$(alias_of "$name"); [ -z "$a" ] || name=$a
+    ok_name "$name" || { ok_session "$name" && dir=$(slug "$name") && [ -n "$dir" ]; } || continue
     t=$(term_for "$name")
-    if deliver "$j"; then
+    # Text typed into a session with an open question would answer that question: wait.
+    [ -z "$t" ] || [ "$(hc ls --json 2>/dev/null | jq -r --arg t "$t" '.terminals[] | select(.address == $t) | .status // empty')" != blocked ] || continue
+    if ok_name "$name" && deliver "$j" 2>/dev/null; then
       done_files+=("$f"); log "pull $T $f -> $name: delivered"
-    elif [ -n "$t" ] && ok_name "$name" && mkdir -p "$A/$name" && printf -- '- %s from %s: %s\n' "$(date '+%F %H:%M')" \
-        "$(jq -r '"\(.from[0:120]) (\(.user)@\(.host))"' <<<"$j")" "$(jq -r .text <<<"$j" | tr '\n' ' ')" >> "$A/$name/inbox.md"; then
+    elif [ -n "$t" ] && mkdir -p "$A/$dir" && printf -- '- %s from %s: %s\n' "$(date '+%F %H:%M')" \
+        "$(jq -r '"\(.from[0:120]) (\(.user)@\(.host))"' <<<"$j")" "$(jq -r .text <<<"$j" | tr '\n' ' ')" >> "$A/$dir/inbox.md"; then
       # No agent definition (a plain lane such as kpp), but a live Claude session by that name:
       # the full text is now in its inbox file; the session is told below.
       done_files+=("$f"); log "pull $T $f -> $name: delivered to live terminal $t"
     else
-      grep -qF "$f -> $name: NOT delivered" "$A/outbox.log" 2>/dev/null || log "pull $T $f -> $name: NOT delivered (left on $T)"
+      if ! grep -qF "$f -> $name: NOT delivered" "$A/outbox.log" 2>/dev/null; then
+        log "pull $T $f -> $name: NOT delivered (left on $T)"
+        # Only the office desktop tells the sender: the other desktop never has the session.
+        s=$(jq -r .from <<<"$j")
+        [ ! -f ~/.config/agents/outbox-bounce ] || ! ok_name "$s" || "$BIN/agent-inbox" "$s" "NOT DELIVERED: no live session on the office desktop is named '$name'. It is sent if one appears. Your text began: $(jq -r '.text[0:120]' <<<"$j")" --from agent-outbox >/dev/null 2>&1
+      fi
       continue
     fi
     # A live session does not read its inbox file between starts: tell it in its terminal.
-    [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j"): $(jq -r '.text[0:600]' <<<"$j") [full text: ~/.local/share/agents/$name/inbox.md]" >/dev/null 2>&1
+    [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j"): $(jq -r '.text[0:600]' <<<"$j") [full text: ~/.local/share/agents/$dir/inbox.md]" >/dev/null 2>&1
   done <<<"$batch"
   [ ${#done_files[@]} -gt 0 ] && ssh -o BatchMode=yes "$T" "cd ~/.local/share/agents/outbox-relay && rm -f -- ${done_files[*]}"
   ;;
