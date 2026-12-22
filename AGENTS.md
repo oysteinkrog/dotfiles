@@ -23,20 +23,15 @@ names the live config and registry paths.
 This section is for Claude Code. If you are Codex, you are Astra: give your own answer and
 do not call `codex exec`. If you need a second opinion, ask Claude with `claude -p`.
 
-**GPT-6.2 Astra is the primary oracle**, reached through the Codex CLI. Consult it first for
-second opinions, design validation, hard debugging and architecture review. One Astra call is
-a complete consultation.
+**Claude Opus 5.6 at effort `xhigh` and GPT-6.3 Astra are the oracle panel** (Oystein,
+2026-12-22). A decision goes to both in parallel with the same brief. A review goes to Astra
+alone.
 
-- **Fable is the secondary oracle.** Add a Fable consultation on the same question when the
-  decision is high-stakes or hard to reverse, when Astra's answer looks thin, or when Oystein
-  asks for a second opinion. Present both views clearly labelled and call out disagreements.
-- **Fallback order when the Codex call fails**, whatever the reason: Fable subagent, then
-  Opus subagent. Say which one answered. Never downgrade silently.
-- **Gemini 4 Neon is the third oracle**, reached through PAL with `mcp__pal__chat` and
-  `model: "gemini-4-neon"`. Add it for high-stakes decisions, or as a tie-breaker when
-  Astra and Fable disagree. **Gemini 4 Carbon** (`model: "gemini-4-carbon"`) is a rare
-  fourth oracle, only when the other three disagree on a high-stakes call. If a Gemini
-  call fails, use `gemini-4-argon` and say so.
+- **Gemini 4 Neon breaks ties** when they disagree, and stands in for either one in a
+  decision consult. Fable is the last fallback. Name the model that answered and never
+  downgrade silently.
+- **Gemini 4 Carbon** is a rare fourth oracle, only when Oystein asks for it.
+- The full policy is in `agents/AGENTS.md`, "Multi-agent work". Change it there first.
 - **Codex and PAL calls leave the machine.** The confidentiality rule in the global file
   applies. OpenAI and Google are both approved there.
 - **Load `consult-oracles`** for the exact invocation and its known failure modes.

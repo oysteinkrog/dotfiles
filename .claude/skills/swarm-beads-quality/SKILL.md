@@ -311,7 +311,7 @@ For large bead sets (>20), parallelize the review:
 
 Review and verify lanes are bounded Astra runs at effort `medium` (see `/consult-oracles`):
 paste the `br show` output, plan excerpts and path-check results into each prompt, keep
-it under about 60k tokens, and run at most 4 at once. If Codex fails, use Fable, then
-Opus, and say so. The leader applies review and verify findings. Harden lanes use
+it under about 60k tokens, and run at most 4 at once. If Codex fails, use Opus 5.6
+at effort `xhigh`, then Fable, and say so. The leader applies review and verify findings. Harden lanes use
 parallel `Agent` tool calls from a single leader message (distinct `name`, shared
 `team_name`, `run_in_background: true`); each commits fixes atomically after each bead.

@@ -127,11 +127,16 @@ In other harnesses, run `pl` yourself before you send. The
   reliably render as a prompt, so the turn just stalls. Use the tool for every yes/no,
   multiple-choice or clarifying question, and for open questions too, so there is a clear
   input affordance.
-- **Ask the oracles before you ask Oystein, and never stall on him.** Oystein, 2026-11-07:
-  when you are unsure about a decision, ask the oracle panel first (Astra and Neon in
-  parallel, with Fable to break a tie, as in "Multi-agent work" below). If they agree, act
+- **Work as autonomously as possible.** Oystein, 2026-12-22, to all sessions and projects:
+  decide things yourself, use Opus 5.6 and Astra as the oracle panel when you are unsure, and
+  go on to the next piece of work without waiting for him. This widens no permission: the
+  safety, data, dcg and approval rules in this file still hold.
+- **Ask the oracles before you ask Oystein, and never stall on him.** Oystein, 2026-11-07,
+  panel changed 2026-12-22: when you are unsure about a decision, ask the oracle panel first
+  (Opus 5.6 at effort `xhigh` and Astra in parallel, with Neon to break a tie, as in
+  "Multi-agent work" below). If they agree, act
   on that answer, say what you decided and why, and do not ask him. Ask him only when the
-  oracles still disagree after Fable's tiebreak, when the choice is his by nature (product
+  oracles still disagree after the tiebreak, when the choice is his by nature (product
   direction, spending beyond a task's normal cost, anything irreversible or outward-facing that the rules above do not
   already allow), or when he asked to decide it himself. While a question to him is open,
   keep every other line of work moving; never stop all progress to wait for his answer.
@@ -378,8 +383,8 @@ These rules hold whether or not a skill is loaded:
   | Lookup, classify, list files, check one fact, format output | `haiku` |
   | Search, read and summarise, explore, mechanical edits, builds, tests, UI checks, log scraping | `sonnet` |
   | Writing real code, normal debugging, coordinating lanes, the session's own main thread | `opus` |
-  | Decision points: design choices, root cause of a tricky bug, risky changes, "which approach?", plans, research questions | Ask two oracles in parallel with the same short, self-contained brief: Astra (`codex exec -m gpt-6.3-astra`, effort `medium`) and Gemini 4 Neon (PAL `chat`, `gemini-4-neon`, Vertex AI). If they agree, act. If they disagree on something that matters, a short `fable` consult with both answers breaks the tie. `fable` is also the fallback when Astra or Neon is unavailable. Gemini 4 Carbon is the rare fourth ("ultra") oracle, only on request. The answer comes back as text; the lane carries on on its own model |
-  | Review agents: PR review, security review, plan or bead polish review and verify | Codex/Astra alone at effort `medium`, with the diff and the named files pasted into one prompt of about 60k tokens. Use the bounded command below. Add Neon only where English text or a design is judged (docs, user-facing text, plain-language, plan or PRD reviews), never to a security review. Fall back to `sonnet` (verify) or `fable` (review) when Codex fails |
+  | Decision points: design choices, root cause of a tricky bug, risky changes, "which approach?", plans, research questions | Ask two oracles in parallel with the same short, self-contained brief: Opus 5.6 at effort `xhigh` (the `claude -p` command below) and Astra (`codex exec -m gpt-6.3-astra`, effort `medium`). If they agree, act. If they disagree on something that matters, one Gemini 4 Neon call (PAL `chat`, `gemini-4-neon`, Vertex AI) with both answers breaks the tie. Neon also stands in when Opus or Astra is unavailable. `fable` is the last fallback. Gemini 4 Carbon is the rare fourth ("ultra") oracle, only on request. The answer comes back as text; the lane carries on on its own model |
+  | Review agents: PR review, security review, plan or bead polish review and verify | Codex/Astra alone at effort `medium`, with the diff and the named files pasted into one prompt of about 60k tokens. Use the bounded command below. Add Neon only where English text or a design is judged (docs, user-facing text, plain-language, plan or PRD reviews), never to a security review. Fall back to `sonnet` (verify) or `opus` at effort `xhigh` (review) when Codex fails |
   | A whole long-running lane on `fable` | Only for frontier-hard work; say why in the spawn |
 
   **Every Astra call uses the bounded command**, run from a folder that holds only the prompt,
@@ -406,8 +411,10 @@ These rules hold whether or not a skill is loaded:
   tokens instead of about 60k.
 
   **A `claude -p` oracle or review call runs with its tools off**, from an empty folder:
-  `claude -p --model claude-fable-5-2 --tools "" --strict-mcp-config < prompt.md`. A
-  Claude subagent (`Agent` tool) is the other safe form. On 2026-12-15 a Fable review run
+  `claude -p --model claude-opus-5-6 --effort xhigh --tools "" --strict-mcp-config < prompt.md`.
+  Keep `--strict-mcp-config`: a `claude -p` call without it loaded 437k tokens of connector
+  text on 2026-12-22. A Claude subagent (`Agent` tool with `model: "opus"` and
+  `effort: "xhigh"`) is the other safe form. This file asks for that effort, so pass it. On 2026-12-15 a Fable review run
   with `claude -p` from manager-ci's account had every tool, and it acted as manager-ci:
   it posted a CI clear, sent messages and emptied the inbox. The identity hook now skips
   print mode, but the tools are still the account's.
@@ -415,23 +422,24 @@ These rules hold whether or not a skill is loaded:
   Why Astra first (Oystein, 2026-10-24): the Claude accounts were near their weekly limits
   while the three OpenAI accounts sat at 0% to 21% with reset credits unused. Astra never
   runs above `medium` effort without a reason, and never on the whole tree: on 2026-10-22
-  high-effort Astra reviews used up all three OpenAI accounts in about 90 minutes. Go back
-  to Fable first only when every routable OpenAI account is past 70% of its week before
-  its reset. aiolos sends all Astra calls to one account until it is used up, so a single
+  high-effort Astra reviews used up all three OpenAI accounts in about 90 minutes. Drop
+  Astra only when every routable OpenAI account is past 70% of its week before its reset;
+  Neon then takes its place in the panel. aiolos sends all Astra calls to one account until it is used up, so a single
   account past 70% is normal while another still has room (Oystein, 2026-11-09).
 
   **Until 2026-12-28, Claude goes first** (Oystein, 2026-12-21, manager-tokens' plan). Every
   Claude account has an extra reset that expires on 2026-12-25, so Claude has spare capacity
-  until about 2026-12-28. For reviews and decisions, ask Claude first (Opus 5.6 or Fable),
-  then Astra and Neon as before. The bounded-brief rules still hold, and manager-tokens may
+  until about 2026-12-28. For reviews and decisions, ask Claude first (Opus 5.6 at
+  `xhigh`), then Astra. The bounded-brief rules still hold, and manager-tokens may
   send a pause. From 2026-12-29 the order is Astra first again; manager-agentic removes this
   paragraph then.
 
-  Why Neon beside Astra (Oystein, 2026-11-23): the oracles are there for a second view,
-  and Neon reasons differently from Astra. Neon is paid per use on Vertex AI (about $0.20
+  Why Opus 5.6 and Astra (Oystein, 2026-12-22): Opus 5.6 with very high thinking effort is
+  preferred over Fable. Opus and Astra come from different providers, so they give two
+  views. Neon comes from a third, so it breaks ties. Neon is paid per use on Vertex AI (about $0.20
   for a 40k-token call). The "Gemini oracles (Vertex AI)" budget caps it at $250 a month;
-  at the cap `gemini-budget-stop` turns off billing and Neon calls fail, so use Astra plus
-  Fable. Bound Neon briefs like Astra's (about 60k tokens, never a whole repo) and never
+  at the cap `gemini-budget-stop` turns off billing and Neon calls fail, so let
+  Fable break the tie. Bound Neon briefs like Astra's (about 60k tokens, never a whole repo) and never
   loop Neon calls in an automated pipeline.
 
   Pull the strongest model in for the decision, not for the whole job, and keep its brief
