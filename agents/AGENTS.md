@@ -439,7 +439,8 @@ These rules hold whether or not a skill is loaded:
   views. Neon comes from a third, so it breaks ties. Neon is paid per use on Vertex AI (about $0.20
   for a 40k-token call). The "Gemini oracles (Vertex AI)" budget caps it at $250 a month;
   at the cap `gemini-budget-stop` turns off billing and Neon calls fail, so let
-  Fable break the tie. Bound Neon briefs like Astra's (about 60k tokens, never a whole repo) and never
+  Fable break the tie. That is the case now (HTTP 403 on 2026-12-22, expected back in
+  January 2027). Bound Neon briefs like Astra's (about 60k tokens, never a whole repo) and never
   loop Neon calls in an automated pipeline.
 
   Pull the strongest model in for the decision, not for the whole job, and keep its brief
