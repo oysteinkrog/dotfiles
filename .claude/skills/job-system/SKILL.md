@@ -234,7 +234,7 @@ minutes, needs 8 GiB or less, uses only public or self-generated data, and nobod
 waits for it:
 
 ```bash
-job submit --detach -- job run --on home --when-away --when-away-timeout 1800 \
+job submit --detach --est 0.3,1,5700 -- job run --on home --when-away --when-away-timeout 1800 \
   --mem 4 --cores 4 --wall 3600 --artifact out -- ./run.sh
 ```
 
@@ -244,6 +244,9 @@ job submit --detach -- job run --on home --when-away --when-away-timeout 1800 \
   office desktop does not exist on home. Tools and Python packages must be on home too.
 - **Results:** only the log and each `--artifact PATH` come back.
 - **Estimates:** give `--mem`, `--cores` and `--wall` as you expect them on home.
+- **Always give `--est` to `job submit` too.** It is for the small sender process on the office desktop
+  (GiB, cores, seconds), which waits in the office line first. Seconds = the away timeout plus `--wall`.
+  Without it, jobd guessed 2.1 GiB for a sender that needs about 0.3, and it stood 61st in line (2026-12-22).
 - **When Oystein comes back, or a job of home's own waits,** the job stops and later starts
   again from the beginning. Split long work into parts, or save checkpoints.
 - **Exit 75 or 77:** nothing ran. 75 means home refused the job, for example for too
