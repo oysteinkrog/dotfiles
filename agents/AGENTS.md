@@ -174,11 +174,12 @@ In other harnesses, run `pl` yourself before you send. The
   "there's no point in involving me. You can just as well just ask an oracle". For any other dcg
   block without a deny vote, send the exact text to manager-agentic, not to him. manager-agentic
   decides with both oracles and manager-security's read of the exact text, one command and one use
-  at a time. That includes deletes of an agent's own scratch files and caches, and of copies that
-  were checked to exist elsewhere or can be made again.
+  at a time. That includes deletes of an agent's own scratch files and caches, of files that its
+  own run made and can make again, and of its own copies that were checked to exist elsewhere.
   - These still go to him: a deny vote, or oracles that disagree after the tiebreak; the only copy
     of something (unpushed commits without a checked backup count); agent history and logs; athlete,
-    research, company or customer data; other people's files; pushed history on a shared branch;
+    research, company or customer data; original recordings of people; crash dumps; other people's
+    files (another agent's files go to that agent); pushed history on a shared branch;
     production; access rights, secrets in use, and changes to dcg, hooks or merge gates; reboots;
     installs on the Windows test PCs; money beyond a task's normal cost; and messages to people that
     the rules do not already allow.
