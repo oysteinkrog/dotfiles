@@ -150,6 +150,16 @@ In other harnesses, run `pl` yourself before you send. The
   tripping dcg can get a sha256 entry in `/etc/dcg/reviewed-scripts.txt`: ask
   manager-agentic, and manager-security reads the script first
   (`~/.dotfiles/docs/dcg-script-check.md`).
+- **When dcg could not analyse a command, there are two allowed ways on.** Oystein,
+  2026-12-22. This is the only exception to the two dcg rules above. It applies only when the
+  block says dcg could not analyse, parse or verify the command (a check timeout counts), and
+  no panel model voted deny. A rule that understood the command and refused it does not count.
+  - Send the same action once more through Bash in a simpler form, with nothing added: literal
+    absolute paths, one command per call.
+  - Or make the change with Edit or Write on your own lane's source files. No deletes, git
+    history changes, hooks, CI or guard code.
+  - Report each use to your manager. If it is blocked again, stop.
+  - A deny vote ends the work in every form until Oystein says yes with the deny shown to him.
 - **Acknowledge Slack asks right away.** Oystein, 2026-12-15: when someone asks for
   something in Slack and you start working on the answer, first post a short reply in
   that thread or DM saying you have seen it and started looking into it (for example

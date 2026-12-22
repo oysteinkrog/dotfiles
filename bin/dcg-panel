@@ -145,9 +145,13 @@ AGENT_ADVICE = (
     "change another way: no Edit or Write of the same content, no new file or script, no wrapper, "
     "rename, copy, sudo or PATH folder. Stop, and report the block to your manager (manager-agentic "
     "gives one-off allows after manager-security has read the case), or ask Oystein with the "
-    "question tool. Do not ask him to run `dcg allow-once`. This also holds "
-    "when the block says dcg could not analyse the command: do not send it again in another form, "
-    "and do not reach the same result another way."
+    "question tool. Do not ask him to run `dcg allow-once`. If any panel "
+    "vote is deny, the work stops in every form until Oystein says yes with the deny shown. "
+    "Only when the block says dcg could not analyse, parse or verify the command, and no vote is "
+    "deny (Oystein, 2026-12-22): you may send the same action once more through Bash in a simpler "
+    "form with nothing added (literal absolute paths, one command per call), or make the change "
+    "with Edit or Write on your own lane's source files (no deletes, git history, hooks, CI or "
+    "guard code). Report each use to your manager. If it is blocked again, stop."
 )
 
 
