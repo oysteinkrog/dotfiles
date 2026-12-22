@@ -257,8 +257,9 @@ job submit --detach -- job run --on home --when-away --when-away-timeout 1800 \
 - Workers: `home` and `office` (the desktops, each the other's worker) and
   `trd-lab-pc` (the lab PC, renamed from Hawk on 2026-11-05; `hawk` still works as
   an alias for now). rigel and vega are not approved.
-- Golf takes: jobs on the test PCs (`trd-lab-pc`, `trd-lab-pc2`) may read the `.take`
-  test files that are committed in the monorepo (Oystein, 2026-12-14). Takes from
+- Golf takes: jobs on the test PCs (`trd-lab-pc`, `trd-lab-pc2`) may read
+  everything committed under the monorepo's `testdata/`, takes and pictures included
+  (Oystein, 2026-12-14 and 2026-12-22). Takes from
   anywhere else, such as the STORAGE disk or `/var/tmp/sc-analysis-corpus`, and athlete
   data stay off every worker. The one exception is a few takes for a speed run on a
   test PC, under `C:\LabQa\<task>`, deleted when the runs end (Oystein, 2026-12-03).
