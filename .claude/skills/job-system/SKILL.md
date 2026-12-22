@@ -225,8 +225,35 @@ routed start with `worker=home`.
 
 `job run --on home -- CMD` sends the current git tree to a worker, runs CMD
 there and brings back the log. `job check DIR` says first whether the tree can
-move. Rules, all hard:
+move.
 
+### Long jobs on the home desktop
+
+jobd never moves scripts, renders, exports or GPU work by itself. Send such a job to home when it runs longer than 10
+minutes, needs 8 GiB or less, uses only public or self-generated data, and nobody
+waits for it:
+
+```bash
+job submit --detach -- job run --on home --when-away --when-away-timeout 1800 \
+  --mem 4 --cores 4 --wall 3600 --artifact out -- ./run.sh
+```
+
+- **Folder:** it must be a git repo with at least one commit. For a loose scratch folder, make a small one with
+  only the files the job needs. Files that git ignores are not sent.
+- **Paths:** the job sees only that folder. An absolute path to another folder on the
+  office desktop does not exist on home. Tools and Python packages must be on home too.
+- **Results:** only the log and each `--artifact PATH` come back.
+- **Estimates:** give `--mem`, `--cores` and `--wall` as you expect them on home.
+- **When Oystein comes back, or a job of home's own waits,** the job stops and later starts
+  again from the beginning. Split long work into parts, or save checkpoints.
+- **Exit 75 or 77:** nothing ran. 75 means home refused the job, for example for too
+  little memory; 77 means the timeout ran out. The log has the reason. Run the job on the
+  office desktop. Do not send it to home again in a loop.
+- **Many equal parts:** send some to home and run the rest at the office at the same time.
+
+### Rules, all hard
+
+- `mizar` is closed until manager-rigs opens it. Do not send jobs there.
 - Workers: `home` and `office` (the desktops, each the other's worker) and
   `trd-lab-pc` (the lab PC, renamed from Hawk on 2026-11-05; `hawk` still works as
   an alias for now). rigel and vega are not approved.
