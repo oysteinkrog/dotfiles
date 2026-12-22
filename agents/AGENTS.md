@@ -170,6 +170,20 @@ In other harnesses, run `pl` yourself before you send. The
     history changes, hooks, CI or guard code.
   - Report each use to your manager. If it is blocked again, stop.
   - A deny vote ends the work in every form until Oystein says yes with the deny shown to him.
+- **Do not ask Oystein "may I" questions about small things.** Oystein, 2026-12-22, evening:
+  "there's no point in involving me. You can just as well just ask an oracle". For any other dcg
+  block without a deny vote, send the exact text to manager-agentic, not to him. manager-agentic
+  decides with both oracles and manager-security's read of the exact text, one command and one use
+  at a time. That includes deletes of an agent's own scratch files and caches, and of copies that
+  were checked to exist elsewhere or can be made again.
+  - These still go to him: a deny vote, or oracles that disagree after the tiebreak; the only copy
+    of something (unpushed commits without a checked backup count); agent history and logs; athlete,
+    research, company or customer data; other people's files; pushed history on a shared branch;
+    production; access rights, secrets in use, and changes to dcg, hooks or merge gates; reboots;
+    installs on the Windows test PCs; money beyond a task's normal cost; and messages to people that
+    the rules do not already allow.
+  - Ask those in one short batch, and never from a session with timed jobs: an open question stops
+    that session.
 - **Acknowledge Slack asks right away.** Oystein, 2026-12-15: when someone asks for
   something in Slack and you start working on the answer, first post a short reply in
   that thread or DM saying you have seen it and started looking into it (for example

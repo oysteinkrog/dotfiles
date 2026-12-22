@@ -38,8 +38,11 @@ deliver() {  # json -> agent-inbox here; returns 0 when delivered
 }
 
 term_for() {  # live Claude terminal on this desktop: named NAME, or the first one in space NAME
-  hc ls --json 2>/dev/null | jq -r --arg n "$1" '(.terminals // .)[] | select(.agent // "" | test("claude"))
-    | select(.name == $n or ((.where // "") | startswith($n + " /"))) | .address' | grep -v / | head -1 | grep . && return
+  # The exact name goes first: a second session in the same space, with an open question, held back
+  # 55 messages to manager-cto on 2026-12-22.
+  hc ls --json 2>/dev/null | jq -r --arg n "$1" '[(.terminals // .)[] | select(.agent // "" | test("claude"))
+    | select(.address | contains("/") | not)]
+    | (map(select(.name == $n)) + map(select((.where // "") | startswith($n + " /")))) | .[0].address // empty' | grep . && return
   # A Claude session name (the one SendMessage and ListAgents show) is not an hc name.
   # claude-persist maps it to the terminal.
   jq -r --arg n "$1" 'select(.name == $n) | .hc.terminal // empty' ~/.local/state/claude-persist/sessions/*.json 2>/dev/null | grep -v / | head -1
@@ -102,7 +105,7 @@ pull)
     # A live session does not read its inbox file between starts: tell it in its terminal.
     [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j"): $(jq -r '.text[0:600]' <<<"$j") [full text: ~/.local/share/agents/$dir/inbox.md]" >/dev/null 2>&1
   done <<<"$batch"
-  [ ${#done_files[@]} -gt 0 ] && ssh -o BatchMode=yes "$T" "cd ~/.local/share/agents/outbox-relay && rm -f -- ${done_files[*]}"
+  [ ${#done_files[@]} -eq 0 ] || ssh -o BatchMode=yes "$T" "cd ~/.local/share/agents/outbox-relay && rm -f -- ${done_files[*]}"
   ;;
 *) echo "usage: agent-outbox dispatch | pull SSH-TARGET" >&2; exit 2;;
 esac
