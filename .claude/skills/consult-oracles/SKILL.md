@@ -23,6 +23,10 @@ Gemini 4 Neon (`gemini-4-neon`, PAL on Vertex AI) is the **tiebreaker**: ask it 
 and Astra disagree on something that matters. In a decision consult it also stands in when
 one of them is unavailable. Fable 5.2 is the last fallback.
 
+**Neon is off for now** (checked 2026-12-22: HTTP 403, billing disabled at the budget cap;
+manager-tokens expects it back in January 2027). Until a Neon call works again, go straight
+to Fable for a tiebreak or a stand-in.
+
 Why Opus 5.6 and Astra (Oystein, 2026-12-22): Opus 5.6 with very high thinking effort is
 preferred over Fable. The two come from different providers and reason differently, so
 together they find more than one does.
