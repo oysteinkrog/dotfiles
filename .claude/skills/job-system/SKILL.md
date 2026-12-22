@@ -140,6 +140,7 @@ job stops at the machine's `HEAVY_BUILD_WINE_TIMEOUT`, 3600 s here, and a higher
 `--timeout` flag, so split a long Wine source build into its own job), 130 cancelled. jobd adds 78
 replaced: your session submitted the same argv with the same lock key while
 this job still waited, so the newer request runs it. Do not retry on 78.
+A caller that retries on exit 75 must cap its own retries and wait between them: the rerun guard is not there to stop it.
 
 A job estimated at 10 s or less (`wall=` in its submit line) is interactive:
 it skips the line and starts at once while fewer than 3 such jobs run, its
