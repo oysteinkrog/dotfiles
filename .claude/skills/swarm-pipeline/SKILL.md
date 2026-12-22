@@ -150,9 +150,9 @@ Use Astra oracles (`codex exec` on `gpt-6.3-astra` via `/swarm-oracle`, effort `
 one bounded prompt per run) for adversarial review at decision points. Every review
 and verify stage also runs as bounded Astra runs (see `/consult-oracles`, Bounded Astra
 run; at most 4 at once). An oracle round on a design or plan also gets one neutral
-Gemini 4 Neon run (PAL) for a second view; review, verify, bead and security stages
-stay Astra alone. Fable (fresh `Agent` subagents) breaks ties when Astra and Neon
-disagree, and is the fallback when Codex or Neon fails; Opus is the last fallback. Implementation and fix-applying agents stay on Claude. Oracles challenge
+Claude Opus 5.6 run at effort `xhigh` for a second view; review, verify, bead and security
+stages stay Astra alone. Gemini 4 Neon (PAL) breaks ties when Astra and Opus disagree. Opus
+at `xhigh` replaces Astra when Codex fails; Fable is the last fallback. Implementation and fix-applying agents stay on Claude. Oracles challenge
 assumptions; review lanes cover breadth.
 
 ### Oracles vs More Agents
@@ -171,7 +171,7 @@ assumptions; review lanes cover breadth.
 ALWAYS use FOR + AGAINST stances. Never two neutrals (produces bland agreement).
 
 Use `/swarm-oracle`. It runs the FOR and AGAINST stances as two Astra runs (Codex CLI),
-and holds the stance prompts, the Fable cross-provider check and the
+and holds the stance prompts, the Opus cross-provider check and the
 optional PAL route.
 
 ### Oracle Placement
@@ -189,8 +189,8 @@ below 7 means a fundamental rethink. A 9+ with no challenge to the work is suspi
 check that the oracle actually pushed back.
 
 **CRITICAL pre-flight:** Before an oracle or review phase, confirm `codex` is on PATH
-and logged in. The Fable check needs only the
-`Agent` tool. If a call fails, use the documented fallback,
+and logged in. The Opus run needs only the
+`claude` CLI, and the Neon tiebreaker needs PAL. If a call fails, use the documented fallback,
 name the model that answered, and report the validation as not done if no oracle answered.
 
 ---
@@ -319,7 +319,7 @@ wizard flow, data model, integration, terminology, a11y, VM architecture.
 **Output:** Synthesize designs into plan → `foundation/product/features/`.
 
 ## Phase 4: Oracle Validation
-**Use:** `/swarm-oracle` | **Team:** 2 GPT-6.3 Astra (FOR + AGAINST) plus 1 Gemini 4 Neon (neutral); 1 Fable if Astra and Neon disagree
+**Use:** `/swarm-oracle` | **Team:** 2 GPT-6.3 Astra (FOR + AGAINST) plus 1 Opus 5.6 at `xhigh` (neutral); 1 Gemini 4 Neon if Astra and Opus disagree
 
 Two rounds: (1) UX + interaction design, (2) architecture + data model.
 Apply corrections before proceeding.
@@ -483,12 +483,12 @@ Never auto-advance without confirmation.
 |-------|--------|-------|
 | Research (2 rounds) | 20 | Opus |
 | Design | 10 | Opus |
-| Oracle (2 rounds) | 6 | Astra + Neon (+ Fable tiebreak) |
+| Oracle (2 rounds) | 6 | Astra + Opus at xhigh (+ Neon tiebreak) |
 | Planning | 20 | Opus |
 | Review (2 rounds) | 16 | Astra |
 | Bead creation | 6 | Opus |
 | Hardening (4 rounds) | 30 | Astra (review, verify) + Sonnet (fixes) |
-| Oracle (2 rounds) | 4 | Astra (bead check, no Neon) |
+| Oracle (2 rounds) | 4 | Astra (bead check, no Opus) |
 | Final pass | 4 + 1 | Astra |
 | **Total** | **~115** | |
 

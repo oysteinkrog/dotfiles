@@ -1,6 +1,6 @@
 ---
 name: swarm-oracle
-description: Run oracle sessions with FOR + AGAINST stances to validate design decisions, plans, or bead readiness. Default = two GPT-6.3 Astra runs via Codex CLI (one per stance, one bounded prompt each), plus one neutral Gemini 4 Neon run (PAL) for a design or plan. Bead and security checks stay Astra alone. Fable breaks ties when Astra and Neon disagree, and is the fallback when Codex or Neon fails. Use after design rounds, before implementation, or to challenge architecture decisions.
+description: Run oracle sessions with FOR + AGAINST stances to validate design decisions, plans, or bead readiness. Default = two GPT-6.3 Astra runs via Codex CLI (one per stance, one bounded prompt each), plus one neutral Claude Opus 5.6 run (effort xhigh) for a design or plan. Bead and security checks stay Astra alone. Gemini 4 Neon breaks ties when Astra and Opus disagree. Opus at xhigh replaces Astra when Codex fails; Fable is the last fallback. Use after design rounds, before implementation, or to challenge architecture decisions.
 argument-hint: "<topic or file to evaluate> [--rounds N]"
 ---
 
@@ -12,20 +12,19 @@ argument-hint: "<topic or file to evaluate> [--rounds N]"
 > and the needed excerpts pasted in, run from an empty directory with the shell tools
 > off (see `/consult-oracles`, Bounded Astra run).
 >
-> **Neon beside Astra (Oystein, 2026-11-23):** a design or plan validation also gets
-> one neutral **Gemini 4 Neon** run (PAL `chat`, `gemini-4-neon`) with the same
-> evaluation prompt and excerpts. Neon gives a second view from a different provider.
-> Bead readiness and security validations stay Astra alone; do not add Neon to them.
-> Neon costs about $0.20 per 40k-token call and is capped at $250 a month (see
-> `/consult-oracles`, Neon budget). Never loop Neon calls in an automated pipeline.
+> **Opus beside Astra (Oystein, 2026-12-22):** a design or plan validation also gets
+> one neutral **Claude Opus 5.6** run at effort `xhigh` with the same evaluation prompt
+> and excerpts (see `/consult-oracles`, Opus run). Opus at very high effort is preferred
+> over Fable. Bead readiness and security validations stay Astra alone.
 >
-> Fable is the **tiebreaker** (fresh `Agent` subagent, `model: "fable"`). Consult it
-> when Astra and Neon disagree on something that matters: scores more than 2 points
-> apart, or a correction one of them calls critical and the other rejects. It is no
-> longer added just because a validation is high-stakes.
+> **Gemini 4 Neon** (PAL `chat`, `gemini-4-neon`) is the **tiebreaker**. Consult it when
+> Astra and Opus disagree on something that matters: scores more than 2 points apart, or
+> a correction one of them calls critical and the other rejects. Neon costs about $0.20
+> per 40k-token call and is capped at $250 a month (see `/consult-oracles`, Neon
+> budget). Never loop Neon calls in an automated pipeline.
 >
-> Why: the three OpenAI accounts ended last week at about 26% to 31% with reset
-> credits unused, while four Claude accounts hit 100%. Go back to Fable first only when
+> Why Astra leads: the three OpenAI accounts ended that week at about 26% to 31% with
+> reset credits unused, while four Claude accounts hit 100%. Drop Astra only when
 > every routable OpenAI account is past 70% of its week (Oystein, 2026-11-09: aiolos
 > fills one account before the next).
 >
@@ -35,17 +34,16 @@ argument-hint: "<topic or file to evaluate> [--rounds N]"
 > effort are required. At most 4 Astra runs at once.
 >
 > **Availability fallback:** if Codex fails (auth error, rate limit, empty output), run
-> the same FOR/AGAINST debate as two Fable subagents and state the substitution in the
-> verdict. If Neon fails (auth, budget cap reached), run its neutral assessment on
-> Fable instead and say so. If Fable also fails, use Opus subagents (`model: "opus"`)
-> and say so. Do not silently downgrade.
+> the same FOR/AGAINST debate as two Opus 5.6 runs at `xhigh` and state the substitution
+> in the verdict. If the neutral Opus run fails, give its assessment to Neon, then to
+> Fable, and say so. If Neon fails as tiebreaker, use Fable. Do not silently downgrade.
 >
 > **Gemini 4 Carbon** (`gemini-4-carbon`) is the rare fourth, "ultra" oracle, only
 > when Oystein asks for it. Neon and Carbon run through Vertex AI via PAL (set up
 > 2026-11-20).
 >
 > **Sensitive code:** Anthropic, OpenAI and Google are approved providers. Proprietary
-> material can go to Astra, Fable and the Gemini 4 models without asking first.
+> material can go to Astra, Opus, Fable and the Gemini 4 models without asking first.
 >
 > **Cost rules:** short self-contained briefs, the needed excerpts pasted in, the
 > change delta rather than the whole module, and one validation per change.
@@ -62,7 +60,7 @@ Run a structured FOR/AGAINST debate between two high-capability oracle sessions 
 
 ## Prerequisites
 
-The default Astra tier needs Codex: confirm `codex` is on PATH and logged in. The Neon run needs PAL (see below). The Fable tiebreaker needs nothing beyond the `Agent` tool. For the PAL route: verify PAL MCP is running before launching those oracles. If `mcp__pal__listmodels` fails or returns empty, alert the user, because agents silently fall back to self-analysis without PAL, producing unreliable results.
+The default Astra tier needs Codex: confirm `codex` is on PATH and logged in. The Opus run needs only the `claude` CLI. The Neon tiebreaker needs PAL (see below). For the PAL route: verify PAL MCP is running before launching those oracles. If `mcp__pal__listmodels` fails or returns empty, alert the user, because agents silently fall back to self-analysis without PAL, producing unreliable results.
 
 ## Workflow
 
@@ -117,29 +115,29 @@ forever. The shell tools are off, so Astra answers from the pasted text only. `-
 A stance answer that cites none of the pasted excerpts was given too little: add the
 excerpt and rerun.
 
-**Neon (design and plan validations):** in the same message as the two Astra runs,
-make one `mcp__pal__chat` call with `model: "gemini-4-neon"`, `thinking_mode: "max"`
-and the same evaluation prompt and pasted excerpts, plus this stance: "Provide an
-independent assessment. Score honestly and name the risks, corrections and
-alternatives the other evaluators may miss." Do not ask Neon to read files. Skip
-Neon for bead readiness and security validations.
+**Opus (design and plan validations):** in the same message as the two Astra runs,
+make one Opus 5.6 run at `xhigh` (`/consult-oracles`, Opus run) with the same
+evaluation prompt and pasted excerpts, plus this stance: "Provide an independent
+assessment. Score honestly and name the risks, corrections and alternatives the other
+evaluators may miss." Skip it for bead readiness and security validations.
 
 Then skip to Step 4 and synthesize the responses yourself.
 
-**Fable tiebreaker:** when Astra and Neon disagree on something that matters (scores
+**Neon tiebreaker:** when Astra and Opus disagree on something that matters (scores
 more than 2 points apart, or a critical correction one accepts and the other
-rejects), spawn one fresh Fable subagent with the evaluation prompt, all the oracle
-answers and the disputed points, and ask it to rule on each one.
+rejects), make one `mcp__pal__chat` call with `model: "gemini-4-neon"`,
+`thinking_mode: "max"`, the evaluation prompt, all the oracle answers and the disputed
+points, and ask it to rule on each one. Do not ask Neon to read files.
 
-**Fable fallback:** when Codex fails (auth error, rate limit, empty output), spawn two
-fresh Fable subagents in one message, one FOR and one AGAINST. Each prompt is
+**Opus fallback for Astra:** when Codex fails (auth error, rate limit, empty output),
+spawn two fresh Opus subagents in one message, one FOR and one AGAINST. Each prompt is
 self-contained; the two subagents share no context.
 
 ```
-Agent({ subagent_type: "general-purpose", model: "fable",
+Agent({ subagent_type: "general-purpose", model: "opus", effort: "xhigh",
   prompt: "<evaluation prompt>\n\nStance: Advocate for this design. Identify its strengths, explain why the decisions are sound, and argue that it should be approved. Be specific, cite exact decisions and explain their merit. Score honestly; 'for' does not mean blindly positive." })
 
-Agent({ subagent_type: "general-purpose", model: "fable",
+Agent({ subagent_type: "general-purpose", model: "opus", effort: "xhigh",
   prompt: "<evaluation prompt>\n\nStance: Challenge this design. Find weaknesses, missing considerations, contradictions, and risks. Propose specific corrections for each issue found. Score honestly; 'against' does not mean blindly negative." })
 ```
 
