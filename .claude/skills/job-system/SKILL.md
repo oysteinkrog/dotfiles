@@ -230,7 +230,11 @@ move. Rules, all hard:
 - Workers: `home` and `office` (the desktops, each the other's worker) and
   `trd-lab-pc` (the lab PC, renamed from Hawk on 2026-11-05; `hawk` still works as
   an alias for now). rigel and vega are not approved.
-- No job may read golf take files or athlete data on a worker.
+- Golf takes: jobs on the test PCs (`trd-lab-pc`, `trd-lab-pc2`) may read the `.take`
+  test files that are committed in the monorepo (Oystein, 2026-12-14). Takes from
+  anywhere else, such as the STORAGE disk or `/var/tmp/sc-analysis-corpus`, and athlete
+  data stay off every worker. The one exception is a few takes for a speed run on a
+  test PC, under `C:\LabQa\<task>`, deleted when the runs end (Oystein, 2026-12-03).
 - Test PCs (`trd-lab-pc` and `trd-lab-pc2`): use them as soon as you need them, at
   any hour, without asking Oystein (Oystein, 2026-12-02). Book the slot in Laben
   first. Never run during someone else's Laben booking (`job status trd-lab-pc`
