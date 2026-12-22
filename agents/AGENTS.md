@@ -620,16 +620,22 @@ before running a job on the other desktop or the lab PC (`job run --on`).
 GPU work, training, renders, data passes). Spread the work over them instead of queueing it
 all on one desktop.
 
-- **The office desktop and mizar are the main workhorses.** Use both, any time.
-  - Office: RTX 5070 Ti.
-  - mizar: RTX 4060, 16 threads, 31 GB. Closed to R&D until it is a jobd worker: that waits
-    on manager-security's checks from the 2026-12-19 GPU swap and manager-rigs' go.
-    manager-agentic tells the sessions when `job run --on mizar` works. Until then, never
-    run R&D work on mizar in any other way.
-- **The home desktop when Oystein is not using it.** Run there with
-  `job run --on home --when-away`, which starts only while he is away and gives the machine
-  back when he returns. Never run R&D work there while he uses it.
-  - Home: RTX 3060 Ti.
+- **Choose the machine before you submit.** jobd moves only some waiting builds and tests by
+  itself. It never moves scripts, renders, exports, GPU work or data passes: they run on the
+  office desktop unless you send them somewhere else. In the week to 2026-12-22 the office
+  desktop ran about 9,200 jobs and home about 500, and jobs at the office waited about 1,500
+  hours in total.
+- **Send a job to the home desktop first** when all of this is true: it runs longer than 10
+  minutes, needs 8 GiB of memory or less, uses only public or self-generated data, and nobody
+  waits for it right now. Home has an RTX 3060 Ti (8 GB).
+  - Use `job run --on home --when-away` with a `--when-away-timeout`. It runs only while Oystein
+    is away, and gives the machine back when he returns. If home has no room in that time, run
+    the job on the office desktop. The recipe is in the `job-system` skill, section 7.
+  - Never run R&D work there in any other way.
+- **The office desktop** (RTX 5070 Ti) is for the rest: short jobs, work someone waits for, big
+  GPU jobs, and data that may not leave it.
+- **mizar** (RTX 4060, 16 threads, 31 GB) is closed to R&D until manager-rigs opens it.
+  manager-agentic tells the sessions when. Until then, never run R&D work there in any way.
 - **Always through the job system** (`job submit`, `job run --on <worker>`; load
   `job-system`). Never start R&D work on these machines over plain ssh or as a background
   shell. jobd checks memory, GPU slots and priority, and it keeps the logs.
