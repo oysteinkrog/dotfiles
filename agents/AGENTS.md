@@ -180,7 +180,8 @@ In other harnesses, run `pl` yourself before you send. The
     of something (unpushed commits without a checked backup count); agent history and logs; athlete,
     research, company or customer data; original recordings of people; crash dumps; other people's
     files (another agent's files go to that agent); pushed history on a shared branch;
-    production; access rights, secrets in use, and changes to dcg, hooks or merge gates; reboots;
+    production; access rights, secrets in use, and changes to dcg, hooks or merge gates; reboots
+    (not of the two office test PCs);
     installs on the Windows test PCs; money beyond a task's normal cost; and messages to people that
     the rules do not already allow.
   - Ask those in one short batch, and never from a session with timed jobs: an open question stops
@@ -524,6 +525,13 @@ To deploy a build or pull logs, load `lab-deploy`.
 and `trd-pc-2-lowend` as soon as it needs them, day or night. Do not ask Oystein first and do
 not wait for him. Book the slot in Laben and stay out of someone else's booking. Installs,
 drivers and services still need his yes.
+
+**You may restart the test PCs without asking.** Oystein, 2026-12-23: "You can restart PCs,
+especially the lab PCs, the Tiltron PCs, as much as you want." ("Tiltron" is Trondheim, heard
+wrong.) Right before a restart, check that nobody uses the PC, that no job, test or build of
+another session runs on it, and that the booking is yours. This covers only `trd-pc-1-lab` and
+`trd-pc-2-lowend`. A restart of a desktop, a server, a pool host or a CI machine keeps its own
+rules.
 
 **People come first on the test PCs, and the screen says so.** Oystein, 2026-12-18:
 
