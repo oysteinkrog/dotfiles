@@ -154,6 +154,11 @@ In other harnesses, run `pl` yourself before you send. The
   2026-12-22. This is the only exception to the two dcg rules above. It applies only when the
   block says dcg could not analyse, parse or verify the command (a check timeout counts), and
   no panel model voted deny. A rule that understood the command and refused it does not count.
+  - These rules count as "could not analyse": every rule that ends in `-unverified`,
+    `process-substitution`, `eval-dynamic`, `pipeline-consumer`, `incomplete-analysis`,
+    `mv-dynamic-path`, `redirect-truncate-dynamic-path`, `branch-dynamic-token`, and a check
+    timeout. No other rule counts, for example `redirect-truncate-root-home`,
+    `rm-rf-general`, `reset-hard`, `restore-worktree` and `show-redirect-overwrite-source`.
   - Send the same action once more through Bash in a simpler form, with nothing added: literal
     absolute paths, one command per call.
   - Or make the change with Edit or Write on your own lane's source files. No deletes, git
