@@ -151,6 +151,7 @@ VOICE_RUN_STATES = {
     "ytring.service": ("here", "remote", "away"),
 }
 YTRING_PAUSE_FILE = STATE_DIR / "ytring-paused"
+YTRING_RACE_S = 5  # a pause this close to a ytring start is checked with ytring itself
 YTRING_BINS = (HOME / ".local/bin/ytring", Path("/opt/ytring/current/bin/ytring"))
 LOG = STATE_DIR / "log"
 OVERRIDE = STATE_DIR / "heavy-build.override"
@@ -888,7 +889,13 @@ class LockPause:
         return YTRING_PAUSE_FILE.exists()
 
     def stale(self) -> bool:
-        """True when the marker was written before ytring.service last started."""
+        """True when the marker was written before ytring.service last started.
+
+        Both times are whole seconds, and a restart can come right after the pause: on
+        2026-12-23 at 05:39:22 ytring restarted in the second it was paused, and then
+        stayed unpaused behind the lock. So when the two are within YTRING_RACE_S, ask
+        ytring itself, and write the marker again once it says it is paused.
+        """
         out = run("systemctl", "--user", "show", "ytring.service", "-p",
                   "ActiveEnterTimestamp", "--timestamp=unix")
         try:
@@ -896,7 +903,12 @@ class LockPause:
             marked = float(YTRING_PAUSE_FILE.read_text().split()[0])
         except (IndexError, ValueError, OSError):
             return False
-        return marked < started
+        if abs(marked - started) > YTRING_RACE_S:
+            return marked < started
+        paused = ytring_paused()
+        if paused and time.time() > started + YTRING_RACE_S:
+            self.mark(True)
+        return paused is False
 
     def mark(self, ours: bool) -> None:
         if not ours:

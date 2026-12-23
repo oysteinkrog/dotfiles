@@ -10,6 +10,7 @@ import importlib.util
 import os
 import shutil
 import tempfile
+import time
 import json
 import unittest
 from pathlib import Path
@@ -413,6 +414,38 @@ class LockPauseRule(unittest.TestCase):
 
         pd.ytring_cmd = cmd
         pd.unit_active = lambda u: self.active
+        self.started = 1  # when ytring.service last started, in whole seconds
+        orig = pd.run
+        self.addCleanup(lambda: setattr(pd, "run", orig))
+        pd.run = lambda *a, **k: f"ActiveEnterTimestamp=@{self.started}\n"
+
+    def test_a_restart_in_the_same_second_as_the_pause_is_paused_again(self):
+        lp = pd.LockPause()
+        lp.tick({"locked": True}, True)
+        self.started = int(pd.YTRING_PAUSE_FILE.read_text())
+        self.paused = False  # the new daemon is not paused
+        lp.tick({"locked": True}, True)
+        self.assertTrue(self.paused)
+        lp.tick({"locked": False}, True)
+        self.assertFalse(self.paused)  # still ours to resume
+
+    def test_a_pause_just_after_a_start_is_kept_and_checked_only_for_a_while(self):
+        self.started = int(time.time()) - 60
+        self.paused = True
+        pd.YTRING_PAUSE_FILE.write_text(f"{self.started}\n")
+        lp = pd.LockPause()
+        lp.tick({"locked": True}, True)
+        self.assertEqual(self.cmds, [("status", "--json")])
+        lp.tick({"locked": True}, True)
+        self.assertEqual(len(self.cmds), 1)  # the marker was written again
+        lp.tick({"locked": False}, True)
+        self.assertFalse(self.paused)
+
+    def test_a_restart_long_after_the_pause_is_paused_again(self):
+        self.started = int(time.time()) - 60
+        pd.YTRING_PAUSE_FILE.write_text(f"{self.started - 600}\n")
+        pd.LockPause().tick({"locked": True}, True)
+        self.assertTrue(self.paused)
 
     def test_lock_pauses_and_unlock_resumes(self):
         lp = pd.LockPause()
