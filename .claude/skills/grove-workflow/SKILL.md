@@ -144,9 +144,10 @@ Use this form for `grove done` and for any other lane delete. Never run a bare
 
 ### A removed lane has no way back
 
-On the Linux desktops each lane is a btrfs subvolume of its own, and `artifacts/`,
+On the Linux desktops each newer lane is a btrfs subvolume of its own (older ones are plain
+folders), and `artifacts/`,
 `BUILD` and `rust/target` can be more subvolumes inside it. Snapshots of `/home` hold
-only an empty folder in their place. `grove done` checks changed, untracked and
+only an empty folder in place of a subvolume. `grove done` checks changed, untracked and
 unpushed files, but not files that git ignores. So before you remove a lane, look in
 `artifacts/` for anything that exists only there (dumps, recordings, captures, test
 results) and copy it out. "It is in the snapshot" is never a reason to delete
