@@ -180,6 +180,8 @@ In other harnesses, run `pl` yourself before you send. The
   - Do not loop over a split variable (`for f in ${(f)VAR}`) and do not pass an array of paths
     (`"${F[@]}"`). For many files, use one command that takes them itself (`rg`, `fd`), or a short
     script made with the Write tool.
+  - Keep every command under 6,000 characters. Put longer text in a file with the Write tool, and
+    name the file with its full path and its sha256 in the command or its description.
   - Keep a delete, a move or a git commit in a call of its own, with full literal paths.
   - Put these lines in the prompt of every subagent that uses the shell.
   - This is for new commands only. It is not a way past a block or an open permission question:
