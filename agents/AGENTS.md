@@ -170,6 +170,20 @@ In other harnesses, run `pl` yourself before you send. The
     history changes, hooks, CI or guard code.
   - Report each use to your manager. If it is blocked again, stop.
   - A deny vote ends the work in every form until Oystein says yes with the deny shown to him.
+- **Write simple shell commands from the start.** manager-agentic, 2026-12-23. When a permission
+  check cannot read a command with certainty, it stops the agent, also in bypass mode, and the
+  agent then waits until a person answers. On the night of 2026-12-23 that held six sessions, most
+  of them over commands that only read files. So:
+  - Make and change text files with the Write and Edit tools, not with `cat > file <<EOF`, a
+    redirect into a variable path, or `sed -i` in a longer command.
+  - Read files with the Read tool, or name them in full: `head -n 20 /full/path/a /full/path/b`.
+  - Do not loop over a split variable (`for f in ${(f)VAR}`) and do not pass an array of paths
+    (`"${F[@]}"`). For many files, use one command that takes them itself (`rg`, `fd`), or a short
+    script made with the Write tool.
+  - Keep a delete, a move or a git commit in a call of its own, with full literal paths.
+  - Put these lines in the prompt of every subagent that uses the shell.
+  - This is for new commands only. It is not a way past a block or an open permission question:
+    never send a stopped command again in another form because of this rule.
 - **Do not ask Oystein "may I" questions about small things.** Oystein, 2026-12-22, evening:
   "there's no point in involving me. You can just as well just ask an oracle". For any other dcg
   block without a deny vote, send the exact text to manager-agentic, not to him. manager-agentic
