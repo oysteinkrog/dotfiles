@@ -165,6 +165,19 @@ desktop. Tell jobd what your job needs:
   CPU-only marker in the environment you submit from. The job's `vram-floor`
   wait reason lists the marker's variables; the full rules are in
   `lavapipe_only()` in `jobd/estimate.py`.
+  To run Wine tests that need no real GPU while ComfyUI or another program holds
+  the card, submit them like this:
+
+  ```sh
+  env VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+    __GLX_VENDOR_LIBRARY_NAME=mesa \
+    __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
+    job submit --est-vram 0 -- tools/wine/run-tests.sh <args>
+  ```
+
+  All 1,432 recorded runs with this marker used 0 MiB of VRAM (2026-12-23).
+  Without it, 1,776 of 2,332 opened the NVIDIA driver. Do not use it for tests
+  of CUDA, of GPU speed or of what the NVIDIA driver draws.
 - **MotionCatalyst under Wine: never set `CUDA_VISIBLE_DEVICES=-1`.** MC
   crashes at startup with it (vkCreateDevice exception 0xc0000005, seen
   2026-11-06). For an MC run that does no GPU work, use `--est-vram 0`.
