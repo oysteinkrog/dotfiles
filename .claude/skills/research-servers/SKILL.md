@@ -19,7 +19,10 @@ The rules that cause the most trouble when missed:
   servers hold batches for a limited time and are never the only copy. Results go back to
   the lake within 7 days.
 - Slurm is the only GPU scheduler (`batch` opened 2026-12-09). Run GPU work only through
-  `sbatch` or `srun`, never through Ray or by hand over ssh.
+  `sbatch` or `srun`, never through Ray or by hand over ssh. Never ask Ray for a GPU
+  (`--entrypoint-num-gpus`, `num_gpus` in a task or actor).
+- Stop only jobs that your own session started. Never stop, hold or change a job of
+  somebody else, also when your account or a web page would let you. Ask its owner.
 - Ray runs every job as the `ray` user in a container that cannot see `/data/research`.
   Never put athlete data in `/data/ray-scratch`.
 - IPN study data may be processed on rigel or vega, only through Slurm as yourself, never
