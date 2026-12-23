@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# lane-holds-dump DIR: may this worktree be removed, or does it hold a memory dump?
+#
+#   exit 0   a *.dmp or *.mdmp file lies somewhere below DIR: keep it (prints the first path)
+#   exit 1   no dump: this check has nothing against a removal
+#   exit 2   the search failed or timed out: unknown, so keep it
+#
+# Callers must treat everything except exit 1 as "keep", also 127 (this file is missing).
+# Used by grove-autoreap and by `space-kill drain`, so that the two cannot differ.
+#
+# SEC-510 (2026-12-23): lanes with memory dumps stay until Oystein has decided about them
+# (asked on 2026-12-28). Reads names only and never opens a dump. Links are not followed.
+# Do not add -xdev: some lanes have their artifacts/ on a btrfs subvolume of its own, and
+# -xdev misses the dumps there.
+set -uo pipefail
+dir=${1:-}
+[[ -n $dir && -d $dir && ! -L $dir ]] || exit 2
+out=$(timeout "${LANE_DUMP_TIMEOUT:-120}" find -P "$dir" -type f \( -iname '*.dmp' -o -iname '*.mdmp' \) -print -quit 2>/dev/null)
+rc=$?
+if [[ -n $out ]]; then printf '%s\n' "$out"; exit 0; fi
+[[ $rc -eq 0 ]] && exit 1
+exit 2

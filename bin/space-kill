@@ -476,6 +476,16 @@ cmd_drain() {
       history drain-skip "$space" "$(jq -cn --arg r "$root" --arg y "$why" '{root:$r, why:$y}')"
       continue
     fi
+    # SEC-510: a worktree with a memory dump stays, and stays in the queue, until Oystein has
+    # decided about the dumps. Only exit 1 means "no dump"; a failed search also keeps it.
+    local drc=0
+    "$(dirname "$(readlink -f "$0")")/lane-holds-dump" "$root" >/dev/null 2>&1 </dev/null || drc=$?
+    if [ "$drc" -ne 1 ]; then
+      if [ "$drc" -eq 0 ]; then why="holds a memory dump, SEC-510"; else why="search for memory dumps failed (exit $drc)"; fi
+      note "kept in the queue: $root ($why)"
+      history drain-keep "$space" "$(jq -cn --arg r "$root" --arg y "$why" '{root:$r, why:$y}')"
+      continue
+    fi
     # Force only where the snapshot and the kept branch hold everything (Oystein, 2026-11-25).
     local force=(); { [ -n "$(jq -r '.snapshot // empty' <<<"$w")" ] || [ "$(jq .unpushed <<<"$w")" -gt 0 ]; } && force=(--force)
     local rc

@@ -17,9 +17,9 @@
 #   dirty        `git status --porcelain` prints anything (untracked included)
 #   unpushed     HEAD or the lane's branch is not reachable from a remote ref
 #   git-error    git failed or timed out, so the lane's state is unknown
-#   dump         a memory dump (*.dmp) lies below artifacts/, or the search for
-#                one failed. SEC-510: such lanes stay until Oystein has decided
-#                about the dumps (asked on 2026-12-28).
+#   dump         the lane holds a memory dump (*.dmp, *.mdmp), or the search for
+#                one failed; see lane-holds-dump. SEC-510: such lanes stay until
+#                Oystein has decided about the dumps (asked on 2026-12-28).
 # A lane that passes every check and whose owner session is alive (`grove who`)
 # gets a notice first, and is removed on a run at least GRACE_HOURS later.
 # Removal is `grove done <tag> --keep-remote`, never --force: grove checks
@@ -137,13 +137,13 @@ git_reason() {
   [[ -n $out ]] && echo unpushed
 }
 
-# True when a memory dump lies below the lane's artifacts/, or when the search
-# fails, so an unreadable lane is kept. Names only: no dump is opened.
+# True when the lane holds a memory dump, or when that is unknown (the search
+# failed, or the helper is missing). Only exit 1 means "no dump".
+HOLDS_DUMP=$(dirname "$(readlink -f "$0")")/lane-holds-dump
 holds_dump() {
-  local dir=$1/artifacts out
-  [[ -d $dir ]] || return 1
-  out=$(timeout "$GIT_TIMEOUT" find "$dir" -type f -name '*.dmp' -print -quit 2>/dev/null) || return 0
-  [[ -n $out ]]
+  local rc=0
+  "$HOLDS_DUMP" "$1" >/dev/null 2>&1 </dev/null || rc=$?
+  [[ $rc -ne 1 ]]
 }
 
 # Exclusive bytes on btrfs; apparent size elsewhere.
