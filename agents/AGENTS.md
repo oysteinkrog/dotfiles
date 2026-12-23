@@ -423,14 +423,15 @@ These rules hold whether or not a skill is loaded:
   (`core.filesystem:redirect-truncate-dynamic-path`). One Bash call per step:
 
   ```sh
-  mkdir -p /var/tmp/claude/astra/<task>-<n>
-  git -C <repo> diff <base>..<head> > /var/tmp/claude/astra/<task>-<n>/prompt.md   # then >> for more
-  cd /var/tmp/claude/astra/<task>-<n> && timeout 900 codex exec -m gpt-6.3-astra \
+  mkdir /var/tmp/claude/astra/<session>-<task>-<n>   # without -p: it must fail when the name is in use
+  git -C <repo> diff <base>..<head> > /var/tmp/claude/astra/<session>-<task>-<n>/prompt.md   # then >> for more
+  cd /var/tmp/claude/astra/<session>-<task>-<n> && timeout 900 codex exec -m gpt-6.3-astra \
     -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \
     --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md
   ```
 
-  Give each review a new `<task>-<n>` folder, so Astra never sees an old prompt or answer.
+  Give each review a new `<session>-<task>-<n>` folder, so Astra never sees an old prompt or answer
+  and no session writes over another one's (that happened on 2026-12-23).
 
   GPT-6.3 Astra since 2026-12-11. If Codex answers that the model "is not supported" for the
   account, run the same command with `gpt-6.2-astra`; the rollout reaches accounts gradually.
