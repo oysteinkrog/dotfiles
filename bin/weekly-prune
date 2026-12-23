@@ -35,7 +35,7 @@ STATE = Path(os.environ.get("WEEKLY_PRUNE_STATE", HOME / ".local/state/weekly-pr
 HOME_CACHE = Path(os.environ.get("WEEKLY_PRUNE_HOME", HOME))  # test hook
 DAY = 86400
 NOW = time.time()
-ITEMS = ["uv", "nuget", "paru", "cdu", "debug", "trash", "docker"]
+ITEMS = ["uv", "nuget", "paru", "cdu", "debug", "docker"]
 
 
 def du(path):
