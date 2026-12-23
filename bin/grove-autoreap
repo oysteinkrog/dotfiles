@@ -17,6 +17,9 @@
 #   dirty        `git status --porcelain` prints anything (untracked included)
 #   unpushed     HEAD or the lane's branch is not reachable from a remote ref
 #   git-error    git failed or timed out, so the lane's state is unknown
+#   dump         a memory dump (*.dmp) lies below artifacts/, or the search for
+#                one failed. SEC-510: such lanes stay until Oystein has decided
+#                about the dumps (asked on 2026-12-28).
 # A lane that passes every check and whose owner session is alive (`grove who`)
 # gets a notice first, and is removed on a run at least GRACE_HOURS later.
 # Removal is `grove done <tag> --keep-remote`, never --force: grove checks
@@ -134,6 +137,15 @@ git_reason() {
   [[ -n $out ]] && echo unpushed
 }
 
+# True when a memory dump lies below the lane's artifacts/, or when the search
+# fails, so an unreadable lane is kept. Names only: no dump is opened.
+holds_dump() {
+  local dir=$1/artifacts out
+  [[ -d $dir ]] || return 1
+  out=$(timeout "$GIT_TIMEOUT" find "$dir" -type f -name '*.dmp' -print -quit 2>/dev/null) || return 0
+  [[ -n $out ]]
+}
+
 # Exclusive bytes on btrfs; apparent size elsewhere.
 lane_bytes() {
   local b
@@ -169,7 +181,9 @@ while IFS=$'\t' read -r tag path branch expires frozen; do
   if [[ $frozen == true ]]; then reason=frozen
   elif lane_in_use "$used" "$path"; then reason=in-use
   elif heavy_build_on "$path"; then reason=heavy-build
-  else reason=$(git_reason "$path" "$branch")
+  else
+    reason=$(git_reason "$path" "$branch")
+    [[ -z $reason ]] && holds_dump "$path" && reason=dump
   fi
   IFS=$'\t' read -r o_status o_session o_agent < <(owner_of "$tag")
   bytes=$(lane_bytes "$path")
