@@ -142,6 +142,16 @@ Reason: back-to-back deletes stall disk IO and froze the desktop on 2026-11-11.
 Use this form for `grove done` and for any other lane delete. Never run a bare
 `grove done`, and never pass `--force` (see above).
 
+### A removed lane has no way back
+
+On the Linux desktops each lane is a btrfs subvolume of its own, and `artifacts/`,
+`BUILD` and `rust/target` can be more subvolumes inside it. Snapshots of `/home` hold
+only an empty folder in their place. `grove done` checks changed, untracked and
+unpushed files, but not files that git ignores. So before you remove a lane, look in
+`artifacts/` for anything that exists only there (dumps, recordings, captures, test
+results) and copy it out. "It is in the snapshot" is never a reason to delete
+something in a lane.
+
 ### `grove list`: do not run it in agent context
 
 Do not run `grove list`. Use `grove path <tag>` for one project, or
