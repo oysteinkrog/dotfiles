@@ -66,7 +66,7 @@ echo "Started: $(date -Iseconds)" >> {artifact_dir}/hardening-log.md
 
 ### Step 1: Multi-Lens Review
 
-Run `/swarm-review` on the target. Use the full 10-lens set for first pass.
+Run `/swarm-review` on the target. Use its default 6 lenses for the first pass.
 
 **Input:** Draft artifact
 **Output:** `{artifact_dir}/round1-findings.json`

@@ -75,8 +75,8 @@ N times M agents at once.
 | "2x6 opus research session" | 2 parallel Opus agents per round, 6 rounds, 12 agent-runs |
 | "3x1", or just "3 agents" | 3 parallel agents, one round |
 
-Running rounds: spawn all N of a round in a single message so they run at once, wait for
-them all, then synthesize. Round K+1 must be informed by rounds 1 to K, so pass forward what
+Running rounds: spawn all N of a round in a single message so they run at once (bounded Astra
+runs: at most 4 at once), wait for them all, then synthesize. Round K+1 must be informed by rounds 1 to K, so pass forward what
 was found, drop ground already covered, and aim the next round at the gaps. Breadth-first
 work gives each round a new lane; depth-first work escalates from the previous round's
 output. The **leader** writes each round's findings to a shared directory, because a
@@ -314,7 +314,7 @@ Your assigned facet: [FACET]
 | Plan review | 6+6 | Review |
 | Implementation planning | 20 | Planning |
 | Bead creation | 6 | Bead creation |
-| Bead hardening | 8 | Review |
+| Fresh-eyes bead hardening | 8 | Sonnet agents that apply fixes |
 | Final correctness pass | 4+1 | Review |
 | Doc updates | 6-8 | Varies |
 
@@ -327,7 +327,8 @@ Your assigned facet: [FACET]
 4. **Synthesis is mandatory** — raw reports are not the deliverable
 5. **User approves facets** before spawning agents
 6. **Spawn all teammates in a single leader message** (one `Agent` call each, in the
-   same response) so they run concurrently, not serially
+   same response) so they run concurrently, not serially. Bounded Astra runs are the
+   exception: at most 4 at once
 
 ## Related Skills
 - `/swarm-exec` — Launch an implementation swarm (teammates execute beads autonomously, post-planning)
