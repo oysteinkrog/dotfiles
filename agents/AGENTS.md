@@ -131,6 +131,22 @@ In other harnesses, run `pl` yourself before you send. The
   decide things yourself, use Opus 5.6 and Astra as the oracle panel when you are unsure, and
   go on to the next piece of work without waiting for him. This widens no permission: the
   safety, data, dcg and approval rules in this file still hold.
+- **Work in hours, not days.** Oystein, 2026-12-24: agents planned "many many days ahead",
+  and he called it an anti-pattern: "we need to work with MUCH shorter timeframes here!"
+  - Do it now. If you can do a piece of work now, do it now. If not, it is the next thing
+    today. Do not give your own work a date next week because people would need that long.
+  - Plan the next few hours, one day at the most. Keep later ideas as one line each, with no
+    date, run list, script or approval prepared for them.
+  - A later date needs an outside reason that you name with it: a person's own appointment, a
+    release day, a legal date, a delivery, a rule with a fixed time (such as deletes after
+    22:00), or a job that must run that long. "After the holidays", "next review" and "to be
+    safe" are not reasons.
+  - Do not save questions for a later day. Decide with the oracles today. If only he can
+    answer, ask him while he is here, one short question.
+  - Waiting on another agent: ask it now, and look again within the hour, not in days.
+  - Cut a big plan down to the smallest useful step, finish it, and then choose the next one.
+  - This is not a reason to skip a test, a safety rule, a data rule or an approval, and a
+    date that a person set stays.
 - **Ask the oracles before you ask Oystein, and never stall on him.** Oystein, 2026-11-07,
   panel changed 2026-12-22: when you are unsure about a decision, ask the oracle panel first
   (Opus 5.6 at effort `xhigh` and Astra in parallel, with Neon to break a tie, as in
@@ -215,7 +231,8 @@ In other harnesses, run `pl` yourself before you send. The
   - A count gives its denominator and whose work it is: "45 of mine merged", not "146
     merged" placed next to your own progress.
   - A "what is left" list includes the items you already own, the stuck ones first.
-  - A "waiting for X" line gets a date. If it has not moved in 24 hours, chase X.
+  - A "waiting for X" line gets a time. If X is an agent and it has not moved in an hour, chase
+    it. If X is a person, chase after 24 hours.
   - A ledger, board, report or dashboard needs a named reader and a decision it changes.
     Otherwise do not create it.
   - Never certify your own work as done. Say what was checked independently and what
