@@ -139,7 +139,12 @@ worked while the screen was locked. Lane report: `/var/tmp/claude/impl-licmock-r
   instance's prefix, display, bus and private `XDG_RUNTIME_DIR`, plus `MC_BUILD_DIR`
   and `MC_BROKER_DIR`. The instance must be running. kpp checked that
   `import-takes` wrote into the instance prefix only.
-- For a plain call without `heavy-build`, run `eval "$(headless-mc.sh env <name>)"` before any CLI or Wine call
+- In an agent shell, do not use the `eval` line: dcg cannot check an `eval` and stops the command. Run
+  `headless-mc.sh env <name>` alone, read the values it prints, and put them in front of the call as
+  plain text: `env WINEPREFIX=/full/path DISPLAY=:91 ... wine reg add ...`. Take all the variables
+  it prints, or the call runs in the shared prefix. After a block, follow the dcg rules in
+  `AGENTS.md`; this line is for new commands only.
+- In your own terminal, for a plain call without `heavy-build`, run `eval "$(headless-mc.sh env <name>)"` before any CLI or Wine call
   (`MotionCatalyst-cli.exe install-license`, `import-takes`, `wine reg add`). It
   exports `MC_UI_URL`, `XDG_RUNTIME_DIR`, `WINEPREFIX`, `DISPLAY`,
   `WAYLAND_DISPLAY=no-such-wl`, `XAUTHORITY=/dev/null` and the D-Bus address.
