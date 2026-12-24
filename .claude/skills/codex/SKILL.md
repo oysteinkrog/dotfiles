@@ -1,6 +1,6 @@
 ---
 name: codex
-description: Use the local Codex CLI as an independent second agent. Two branches — (1) proactively run `codex review` for a second opinion after completing a substantive change, before presenting it as done or committing; (2) delegate a well-defined implementation task via `codex exec`, ONLY when the user explicitly asks for Codex to do it. Also covers how to prompt Codex.
+description: Use the local Codex CLI as an independent second agent. Two branches — (1) proactively run one bounded Astra review for a second opinion after completing a substantive change, before presenting it as done or committing; (2) delegate a well-defined implementation task via `codex exec`, ONLY when the user explicitly asks for Codex to do it. Also covers how to prompt Codex.
 ---
 
 # Codex
@@ -26,7 +26,8 @@ raising the reasoning effort.
 
 - **One task per run.** Split unrelated asks (review, then fix, then docs) into
   separate runs; a mixed prompt gets a mixed result.
-- **Name skills instead of restating them.** Codex reads the same skills your
+- **Name skills instead of restating them** (implementation runs only; a review run has no
+  tools, so paste the rules it needs into the prompt). Codex reads the same skills your
   repo carries — say "follow write-docs for the doc", "obey refactor-clean: no
   compatibility wrappers." Don't re-explain what a skill already carries.
 - **Blocks, added only where the task needs them:**
@@ -88,14 +89,20 @@ of eyes on — a refactor, a tricky algorithm, renderer work, a security-sensiti
 change — before declaring it done or committing. Skip it for trivial edits
 (typos, comments, doc-only).
 
-1. Pick the diff scope: `codex review --uncommitted` for working-tree changes,
-   `--base <branch>` for a branch diff, `--commit <sha>` for a landed commit.
-   Scope flags and custom instructions are mutually exclusive (despite what
-   `--help` implies): `codex review "<instructions>"` reviews the default
-   scope with your framing, a scope flag takes no prompt. When you do write
-   instructions, scope the risk area — never state the answer you expect
-   (unprimed, same discipline as
-   [screenshot-critique](../screenshot-critique/SKILL.md)).
+1. Use the bounded Astra command from `~/.dotfiles/agents/AGENTS.md`: a new folder
+   that holds only `prompt.md`, tools off, effort `medium`. Do not run `codex review`
+   in any form. It runs in the repo with tools on, and reviews run that way have read
+   264k and 342k tokens instead of about 60k. Put in `prompt.md`:
+   - what the change should do and what to check. Name the risk area, never the answer
+     you expect (same discipline as
+     [screenshot-critique](../screenshot-critique/SKILL.md));
+   - the diff of your own files: `git diff HEAD -- <files>`, `git diff <base>...HEAD`
+     or `git show <sha>`;
+   - the full text of new untracked files, which `git diff` leaves out;
+   - the other files needed to judge the diff, such as callers and tests.
+
+   Keep it to about 60k tokens. One run per change; only a change that does not fit is
+   split by area, with one run per area.
 2. Triage every finding: confirm it against the code before acting. Preserve
    Codex's evidence boundaries — an inference it labelled is not a fact.
    Overlap with your own doubts is high-priority evidence; a finding you
@@ -164,7 +171,8 @@ changes. "Process running" is NOT "working."
   bypass flags stay forbidden here.
 - **Don't launch two execs in the same instant,** and kill your own hung execs
   before starting a new one.
-- **Launch from the repo/worktree ROOT.** The writable sandbox root is the
+- **Launch implementation runs from the repo/worktree ROOT** (a review runs from its own
+  prompt folder). The writable sandbox root is the
   CWD at launch: exec'd from a subdirectory (e.g. `web/`), every edit outside
   it is rejected as "writing outside of the project" and a `never` approval
   policy can't recover — the run burns with zero files changed. Pass
@@ -181,6 +189,7 @@ changes. "Process running" is NOT "working."
   aliased workspace-write) — don't reach for it.
 - Reasoning effort and model are config/flag overrides — `-c
   model_reasoning_effort=high`, `-m <model>` (the old `--effort` flag is gone
-  in current Codex). Leave both at their defaults unless the user asks or the
+  in current Codex). The bounded review command sets both itself. For an
+  implementation run, leave both at their defaults unless the user asks or the
   task clearly fits a cheaper tier (see Models above) — tighten the prompt
   first. When overriding, use full model IDs, never a bare version alias.

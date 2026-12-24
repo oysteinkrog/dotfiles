@@ -23,7 +23,7 @@ Orchestrate the full review-fix-validate-verify loop that takes artifacts from "
 Draft Artifact
      |
      v
-[Round 1] Multi-Lens Review (6 Astra runs) --> Fix issues
+[Round 1] Multi-Lens Review (10 lenses in 6 Astra runs) --> Fix issues
      |
      v
 [Round 2] Oracle Consensus (2x Astra) --> Fix corrections
@@ -66,7 +66,23 @@ echo "Started: $(date -Iseconds)" >> {artifact_dir}/hardening-log.md
 
 ### Step 1: Multi-Lens Review
 
-Run `/swarm-review` on the target. Use the full 10-lens set for first pass.
+Run `/swarm-review` on the target. The first pass covers the 10 lenses of the
+standard table in `/swarm-review` (not the Phase 6 list in `/swarm-pipeline`) in 6 grouped runs:
+
+1. Correctness
+2. Security
+3. Safety and testability
+4. Performance
+5. Feasibility and dependencies, including contradictions between beads or specs, and whether
+   each bead can be built from its own text
+6. Accessibility, localization and UX consistency
+
+Ask for separate findings per lens. A lens may answer "not applicable" with a reason, for
+example accessibility when the work has no user interface.
+This grouping replaces the team sizes in `/swarm-review` for this pass. When the material
+does not fit in one prompt of about 60k tokens, split it and repeat the runs for each part.
+Then give run 5 one more prompt with the dependency list and a short summary of every part, so
+it can find contradictions between parts.
 
 **Input:** Draft artifact
 **Output:** `{artifact_dir}/round1-findings.json`
