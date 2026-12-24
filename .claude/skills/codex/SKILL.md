@@ -162,7 +162,7 @@ changes. "Process running" is NOT "working."
   `[projects."<worktree-path>"]\ntrust_level = "trusted"` to
   `~/.codex/config.toml` before exec'ing in one. This is the safe fix; the
   bypass flags stay forbidden here.
-- **Don't launch two execs in the same instant,** and kill stale hung execs
+- **Don't launch two execs in the same instant,** and kill your own hung execs
   before starting a new one.
 - **Launch from the repo/worktree ROOT.** The writable sandbox root is the
   CWD at launch: exec'd from a subdirectory (e.g. `web/`), every edit outside

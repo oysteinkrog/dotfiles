@@ -147,7 +147,7 @@ Build your app with vanilla patterns first:
 
 ### Step 2: Run Analysis
 
-Use the TanStack analysis prompt with Claude Code or Codex (High reasoning effort).
+Use the TanStack analysis prompt with Claude Code (Opus), or with Codex at medium reasoning effort.
 
 ### Step 3: Evaluate Suggestions
 
@@ -173,8 +173,8 @@ Run the analysis again after changes. New opportunities may emerge.
 
 | Model | Configuration |
 |-------|---------------|
-| **Claude Code** | Use ultrathink |
-| **Codex** | High or Extra-High reasoning effort |
+| **Claude Code (Opus)** | Use ultrathink |
+| **Codex** | Medium reasoning effort |
 
 ---
 

@@ -139,7 +139,7 @@ Recommended aspects:
 
 ### Review Swarm
 **Purpose:** Review plans/beads through multiple lenses
-**Typical size:** 10 agents (technical) + 6 agents (general)
+**Typical size:** 6 Astra runs (technical) + 6 Astra runs (general), at most 4 at once
 **Each lane:** Independently reviews with one lens, as one bounded Astra run (see `/swarm-review`)
 
 Technical lenses:
@@ -211,7 +211,8 @@ Write shared context to a temp file agents can read.
 
 ### Step 3: Spawn Agents
 
-Use the built-in `Agent` tool. Send ONE message with N `Agent` tool calls so they run
+Review and verify work is bounded Astra runs, at most 4 at once: follow `/swarm-review`.
+For other work, use the built-in `Agent` tool. Send ONE message with N `Agent` tool calls so they run
 concurrently. Each call has its own self-contained prompt (teammates don't share the
 leader's context).
 
@@ -310,11 +311,11 @@ Your assigned facet: [FACET]
 | Full system research | 10 | Research |
 | Multi-system landscape | 10 | Research |
 | Feature design | 10 | Design |
-| Plan review | 10+6 | Review |
+| Plan review | 6+6 | Review |
 | Implementation planning | 20 | Planning |
 | Bead creation | 6 | Bead creation |
 | Bead hardening | 8 | Review |
-| Final correctness pass | 10 | Review |
+| Final correctness pass | 4+1 | Review |
 | Doc updates | 6-8 | Varies |
 
 ## Key Rules
