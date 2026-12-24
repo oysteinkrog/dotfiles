@@ -120,9 +120,9 @@ PlasmoidItem {
     readonly property var allRemoteRunning: peers.reduce((all, p) => all.concat(p.fresh ? p.running || [] : []), remoteRunning.slice())
 
     // A worker report that loses to any other report of the same name: one this machine cannot
-    // reach, or a coming worker that is not routed yet (only fleet sampler numbers).
+    // reach, one that is closed or gives no answer (only fleet sampler numbers), or an old one.
     function lastWorker(w) {
-        return w.state === "unreachable" || !!w.notRouted;
+        return w.state === "unreachable" || !!w.notRouted || !!w.stale;
     }
 
     // A fleet sample older than 25 min is stale: the sampler runs every 10, so it has missed two.
@@ -216,12 +216,17 @@ PlasmoidItem {
     }
 
     function machineState(m) {
+        const age = oldStatus(m) ? i18n("status from %1 ago", dur(Math.max(0, now / 1000 - m.listedAt))) + " · " : "";
+        return age + currentState(m);
+    }
+
+    function currentState(m) {
         if (m.peer && !m.fresh)
             return m.peerAge !== null && m.peerAge !== undefined ? i18n("no update for %1", dur(m.peerAge)) : i18n("no data") + (m.peerError ? ": " + m.peerError : "");
         if (m.state === "unreachable")
             return i18n("%1 cannot reach it", q.name || serverLabel(server));
         if (m.notRouted || m.notJobd)
-            return [m.notRouted ? i18n("not routed yet") : i18n("not a jobd worker"), m.sampleError ? m.sampleError
+            return [m.closed ? i18n("closed to jobs") : m.state === "not listed" ? i18n("not in job status") : m.notRouted ? i18n("no answer from job status") : i18n("not a jobd worker"), m.sampleError ? m.sampleError
                 : sampleStale(m.sampleAt) ? i18n("stale: sampled %1 ago", sampleAge(m)) : i18n("sampled %1 ago", sampleAge(m))].concat(fleetNotes(m)).join(" · ");
         if (m.booked)
             return i18n("booked") + (m.bookedNote ? ": " + m.bookedNote : "") + (m.bookedEnd ? ", " + i18n("until %1", m.bookedEnd.substr(11, 5)) : "") + (m.via && !m.peer ? " · " + i18n("via %1", m.via) : "");
@@ -238,6 +243,11 @@ PlasmoidItem {
         if (m.via && !m.peer)
             parts.push(i18n("via %1", m.via));
         return parts.concat(fleetNotes(m)).join(" · ");
+    }
+
+    // A worker row that rests only on a job status answer older than 5 minutes.
+    function oldStatus(m) {
+        return !!m.stale && !m.local && !m.peer && !m.notRouted;
     }
 
     // Slurm and GPU lease notes for a machine row: vega's Slurm mode (job status), rigel's
@@ -307,9 +317,9 @@ PlasmoidItem {
 
     function machineTip(m) {
         if (m.notRouted)
-            return [i18n("%1 is not a job system worker yet: jobd sends it no jobs.", m.name),
+            return [m.why || "",
                 m.sampleError ? i18n("Fleet sampler: %1", m.sampleError) : i18n("CPU, GPU and memory from the fleet sampler, which reads every 10 minutes. This reading is %1 old.", sampleAge(m)),
-                i18n("Its live job system state shows here once job status lists it.")].join("\n");
+                i18n("Its live state shows here once job status lists it.")].join("\n");
         if (m.notJobd)
             return [i18n("%1 is not a jobd worker: jobd sends it no jobs.", m.name),
                 m.sampleError ? i18n("Fleet sampler: %1", m.sampleError) : i18n("CPU, GPU and memory from the fleet sampler, which reads every 10 minutes. This reading is %1 old.", sampleAge(m))].concat(fleetNotes(m)).join("\n");
@@ -379,6 +389,16 @@ PlasmoidItem {
     readonly property var board: localQ.projectBoard || ({})
     readonly property var boardProjects: board.projects || []
     readonly property var boardMachines: board.machines || []
+
+    // Project P's level on MACHINE. A machine whose ranking is off does not use the level, and
+    // one with another revision of the list may use a different one.
+    function boardLevel(p, machine) {
+        const info = (board.machineInfo || {})[machine] || {};
+        if (info.mode === "off")
+            return i18n("off");
+        const level = (p.levels || {})[machine] || "-";
+        return info.sameRev === false ? i18n("%1 (other list)", level) : level;
+    }
     readonly property var rankedProjects: boardProjects.filter(p => p.ranked).sort((a, b) => a.rank - b.rank)
     readonly property var unrankedProjects: boardProjects.filter(p => !p.ranked)
     // A project change in flight: {id, what: "rank" | "column" | "unrank", value, at}. It
@@ -1304,7 +1324,7 @@ PlasmoidItem {
                             palette.buttonText: shown ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                             onClicked: root.showWorker(modelData.name)
                             PlasmaComponents.ToolTip.visible: hovered
-                            PlasmaComponents.ToolTip.text: modelData.notRouted ? i18n("%1 is not a job system worker yet. This shows its fleet sampler numbers.", modelData.name) : i18n("Job system worker %1, from job status on %2. It runs no Build Queue, so this shows its machine row only.", modelData.name, root.serverLabel(""))
+                            PlasmaComponents.ToolTip.text: modelData.notRouted ? i18n("%1: %2 This shows its fleet sampler numbers.", modelData.name, modelData.why || "") : i18n("Job system worker %1, from job status on %2. It runs no Build Queue, so this shows its machine row only.", modelData.name, root.serverLabel(""))
                             PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
                     }
@@ -2041,7 +2061,7 @@ PlasmoidItem {
                     }
                 ]
                 // A worker tab of a host jobd sends no jobs to: say so first. The reason
-                // comes from the fetcher (SOON_WORKERS); the numbers below are the sampler's.
+                // comes from the fetcher (gated_rows); the numbers below are the sampler's.
                 PlasmaComponents.Label {
                     readonly property var m: root.worker !== "" ? root.shownMachines.find(x => x.notRouted || x.notJobd) || null : null
                     visible: !!m
@@ -2049,7 +2069,18 @@ PlasmoidItem {
                     Layout.bottomMargin: Kirigami.Units.smallSpacing * 1.5
                     wrapMode: Text.Wrap
                     font.weight: Font.DemiBold
-                    text: m ? i18n("%1 is not a jobd worker yet. %2", m.name, m.why || "") + "\n" + i18n("It runs no jobs from this queue. The numbers below come from the fleet sampler.") : ""
+                    text: m ? (m.notRouted ? m.name + ": " + (m.why || "") : i18n("%1 is not a jobd worker.", m.name)) + "\n" + i18n("The numbers below come from the fleet sampler.") : ""
+                }
+                // job status has not answered for a while: say it, and why the last call failed.
+                Small {
+                    readonly property var r: root.q.remote || ({})
+                    visible: !!r.workersStale
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: Kirigami.Units.smallSpacing
+                    wrapMode: Text.Wrap
+                    color: view.waitColor
+                    opacity: 1
+                    text: (r.workersAt > 0 ? i18n("No answer from job status for %1.", root.dur(Math.max(0, root.now / 1000 - r.workersAt))) : i18n("No answer from job status yet.")) + (r.workersError ? " " + i18n("Last error: %1", r.workersError) : "")
                 }
                 // The fleet in one line, as pool-redesign's score.py counts it: CPU weighted by
                 // threads and mean GPU use, without the office, over the last 2 h of samples.
@@ -2074,7 +2105,7 @@ PlasmoidItem {
                         Layout.topMargin: index > 0 ? Kirigami.Units.smallSpacing * 1.5 : 0
                         spacing: 2
                         // A row made only of a stale sample is greyed out.
-                        opacity: (m.notRouted || m.notJobd) && root.sampleStale(m.sampleAt) ? 0.45 : 1
+                        opacity: root.oldStatus(m) || (m.notRouted || m.notJobd) && root.sampleStale(m.sampleAt) ? 0.45 : 1
                         HoverRow {
                             Layout.fillWidth: true
                             minHeight: view.rowH
@@ -2871,7 +2902,7 @@ PlasmoidItem {
                                 Layout.preferredWidth: view.gu * 2.8
                             }
                             Small {
-                                text: root.boardMachines.map(m => m + " " + ((rankRow.p.levels || {})[m] || "-")).join("  ")
+                                text: root.boardMachines.map(m => m + " " + root.boardLevel(rankRow.p, m)).join("  ")
                                 Layout.preferredWidth: view.gu * 8
                                 elide: Text.ElideRight
                             }
@@ -3049,7 +3080,7 @@ PlasmoidItem {
                                                         running: 0,
                                                         waiting: 0
                                                     })
-                                                readonly property string level: (projCard.p.levels || {})[modelData] || "-"
+                                                readonly property string level: root.boardLevel(projCard.p, modelData)
                                                 Layout.fillWidth: true
                                                 wrapMode: Text.Wrap
                                                 font.pointSize: root.fsSmall
