@@ -375,7 +375,7 @@ A: Every agent is fungible. Start a new session, read AGENTS.md, check bead stat
 A: Depends on project complexity. Start with 3-6. More agents = faster but more coordination overhead.
 
 **Q: What model mix works best?**
-A: Mix recommended. Try 3 Claude Code (Opus), 2 Codex (GPT 5.2), 1 Gemini. They have different strengths.
+A: Mix recommended. Try 3 Claude Code (Opus), 2 Codex, 1 Gemini. They have different strengths.
 
 **Q: Do agents need individual areas of expertise?**
 A: No, every agent is fungible and a generalist. Simply telling one it's a frontend agent doesn't make it better at frontend.

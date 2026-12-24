@@ -121,7 +121,7 @@ Phase 9:  10→2→8→10 (hardening — VARIES per round)
 ```
 
 **Key insight:** Team size VARIES by phase. 20 is the planning maximum, not the default.
-Review rounds use 10 (one per lens). Creation/application uses 6-8.
+Review rounds use 6 Astra runs by default (one per lens). Creation/application uses 6-8.
 
 ### Spawning
 
@@ -131,7 +131,8 @@ give each a distinct `name` + shared `team_name`.
 
 ```
 Agent({ subagent_type: "general-purpose", name: "<facet-slug>",
-        team_name: "<feature>", run_in_background: true,
+        team_name: "<feature>", model: "<haiku|sonnet|opus>",
+        run_in_background: true,
         prompt: "<self-contained prompt>" })
 ```
 
@@ -168,7 +169,7 @@ assumptions; review lanes cover breadth.
 
 ### Oracle Session Structure
 
-ALWAYS use FOR + AGAINST stances. Never two neutrals (produces bland agreement).
+Use FOR + AGAINST stances. Two neutral prompts tend to agree blandly with the proposal.
 
 Use `/swarm-oracle`. It runs the FOR and AGAINST stances as two Astra runs (Codex CLI),
 and holds the stance prompts, the Opus cross-provider check and the
@@ -188,7 +189,7 @@ supported findings, including zero, and to say why zero would be surprising. A s
 below 7 means a fundamental rethink. A 9+ with no challenge to the work is suspicious:
 check that the oracle actually pushed back.
 
-**CRITICAL pre-flight:** Before an oracle or review phase, confirm `codex` is on PATH
+**Pre-flight:** Before an oracle or review phase, confirm `codex` is on PATH
 and logged in. The Opus run needs only the
 `claude` CLI, and the Neon tiebreaker needs PAL. If a call fails, use the documented fallback,
 name the model that answered, and report the validation as not done if no oracle answered.
