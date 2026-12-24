@@ -22,6 +22,10 @@ with a registry of named projects, each identified by a short **tag** (e.g. `pho
 `ci-flakes`). Each project is its own worktree directory, letting the user (and agents)
 work on multiple branches of the same repo simultaneously.
 
+Paths below that start with `/c/work` are from the WSL1 machine. On the office Linux
+desktop the same folders are `~/work/grove` and `~/work/desktop`. The Windows scheduled
+task under "Garbage collection" is also WSL1 only.
+
 This is the **rust rewrite** (source: `/c/work/grove`, binary `grove 0.1.x`). It
 replaced an older Python script that lived at `~/.dotfiles/bin/grove` — that binary,
 its `~/.config/grove/config.json`, and the `dt-`-prefixed directory layout are all
