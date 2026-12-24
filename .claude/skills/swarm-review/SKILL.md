@@ -1,6 +1,6 @@
 ---
 name: swarm-review
-description: Run 6 parallel review lanes by default (bounded GPT-6.2 Astra runs), each with a different quality lens (correctness, safety, perf, a11y, etc.), against plans, beads, code, or architecture decisions. Use when a thorough multi-perspective review is needed before shipping.
+description: Run 6 parallel review lanes by default (bounded GPT-6.3 Astra runs), each with a different quality lens (correctness, safety, perf, a11y, etc.), against plans, beads, code, or architecture decisions. Use when a thorough multi-perspective review is needed before shipping.
 argument-hint: "<target: plan file, bead list, or code path> [--lenses L1,L2,...] [--team-size N]"
 ---
 

@@ -324,4 +324,4 @@ If Astra's reasoning looks wrong, send the same brief to Opus as a cross-check.
 - `/codex`: Codex CLI mechanics: prompting, models, exec liveness, sandbox rules
 - `/swarm-oracle`: FOR/AGAINST oracle consensus (pipeline-integrated version)
 - `/swarm-oracle-review`: Iterative oracle + agent hardening loop
-- `/swarm-review`: Multi-lens review with 10 parallel agents (different from oracle consultation)
+- `/swarm-review`: Multi-lens review, 6 Astra lanes by default (different from oracle consultation)

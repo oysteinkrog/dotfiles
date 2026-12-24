@@ -321,10 +321,11 @@ started. Pick by how the work is steered, not by its size:
   runners. That rewrite runs for weeks under its own goal, so it got its own session
   (linux-first-ci). A large project may have several such sessions when each has its own loop
   (the synthetic-data sessions).
-- **Subagents in your session:** a defined piece of work with a clear end (a fix, a review, an
-  investigation, a migration with a known list), even a large one. Run it with your
-  harness's subagent tool (`Agent` or a workflow in Claude Code) and keep the result in your
-  session. Do not start a session for it.
+- **Work in your session:** a defined piece of work with a clear end, even a large one. Do small
+  work yourself (a fix, a lookup, a handful of tool calls). Use your harness's subagent tool
+  (`Agent` or a workflow in Claude Code) for large, independent pieces, such as an investigation
+  across many files or a migration with a known list, and keep the result in your session. Do not
+  start a session for either.
 - **Long jobs go to jobd, not background shells.** A build, render, training run or long
   watch goes through `job submit --detach` (load `job-system`). A background shell or `tail` keeps
   the session alive and blocks freeze and session-reaper.

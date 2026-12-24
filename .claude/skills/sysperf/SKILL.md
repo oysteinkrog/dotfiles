@@ -40,7 +40,7 @@ Calculate whether the system is overloaded: compare load average to core count. 
 
 ### Step 2: Map tmux sessions and their processes
 
-**CRITICAL:** Always map tmux topology BEFORE identifying kill targets. Tmux sessions share a single server process — killing the server PID kills ALL sessions.
+Map the tmux topology before you identify kill targets. All tmux sessions share one server process, so killing that PID ends every session. To end one session, use `tmux kill-session -t <name>`, never `kill` on a tmux PID.
 
 ```bash
 # List tmux sessions
@@ -52,8 +52,6 @@ for sess in $(tmux list-sessions -F '#{session_name}' 2>/dev/null); do
   tmux list-panes -s -t "$sess" -F '#{window_index}.#{pane_index} pid=#{pane_pid} cmd=#{pane_current_command}'
 done
 ```
-
-To kill a tmux session, **ALWAYS use `tmux kill-session -t <name>`** — NEVER `kill` raw tmux PIDs.
 
 ### Step 3: Find stuck and suspicious processes
 
