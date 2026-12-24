@@ -257,8 +257,8 @@ Use `sonnet` only for a mechanical bead: the spec names the files and the exact 
 the agent writes no new logic (a rename, a moved file, the same edit across a given list).
 A clear spec alone does not make a bead mechanical. Security fixes always use `opus`.
 For every `sonnet` teammate, replacements included, name the bead in its prompt and pre-set
-`owner` on that task (Targeted assignment, below) before you spawn any teammate, so no other
-teammate claims it. A `sonnet` teammate hands the bead back when it needs new logic or a design choice, or is a
+`owner` on that task (Targeted assignment, below) before you spawn anyone in that batch, so no
+other teammate claims it. A `sonnet` teammate hands the bead back when it needs new logic or a design choice, or is a
 security fix.
 Then check the files it changed, set the task's `owner` to a new `opus` teammate with status
 `pending` (skip this without a task list), and spawn that teammate with the bead named in its
@@ -270,7 +270,7 @@ chained same-file beads, so no two claimable tasks share a file. Without a task 
 the leader names the bead in each prompt and picks beads with disjoint files.
 
 **Targeted assignment** (if you want a specific bead to go to a specific teammate):
-pre-set `owner` on the task before spawning:
+name the bead in its prompt, and pre-set `owner` on the task before spawning:
 `TaskUpdate({ taskId, owner: "swarm-1" })`. Execution teammates are still
 fungible — do not use `SendMessage` to redirect them mid-task.
 
