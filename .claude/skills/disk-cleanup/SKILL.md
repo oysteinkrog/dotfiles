@@ -2,8 +2,9 @@
 name: disk-cleanup
 version: 1.0.0
 description: |
-  Diagnose and clean up disk space and disk mess on this machine (WSL1 desktop,
-  C: drive). Finds and safely removes worktree sprawl, stale agent scratchpads,
+  Diagnose and clean up disk space and disk mess on a Windows machine with WSL1
+  (C: drive). Its paths and commands do not fit the Linux desktops.
+  Finds and safely removes worktree sprawl, stale agent scratchpads,
   dead logs, orphaned WSL distros, package-cache bloat, and session litter.
   Use when the user says "disk full", "low on disk space", "free up space",
   "clean up disk", "what's using my disk", "C: drive full", "disk mess",
@@ -12,9 +13,9 @@ description: |
 allowed-tools: [Bash, Read, AskUserQuestion]
 ---
 
-# Disk Cleanup (WSL1 / C: drive)
+# Disk Cleanup (Windows with WSL1, C: drive)
 
-Scope: **bytes on disk, this machine**. Process cleanup → `sysperf`. Remote
+Scope: **bytes on disk, on a Windows machine with WSL1**. Process cleanup → `sysperf`. Remote
 fleet disk → `system-performance-remediation` (its Disk Cleanup section has the
 generic technique; this skill owns the local WSL1 ground). If a directory grows
 because a process is still writing (stuck build, log-spamming daemon), fix the
