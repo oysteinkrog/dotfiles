@@ -443,7 +443,7 @@ Output: decisions + rationale + new beads needed.
 | 3 | Redundant reviewer roles | Assign distinct lenses, zero overlap |
 | 4 | Stale context in fresh-eyes round | Only current state + original reqs, no history |
 | 5 | Beads before oracle validation | Oracle after design, before beads |
-| 6 | No convergence tracking | Track issue count per round, stop at zero CRITICAL/HIGH |
+| 6 | No convergence tracking | Track issue count per round, stop at zero logic/correctness and zero CRITICAL/HIGH issues |
 | 7 | Monolithic beads (5+ files) | Split to 1-3 files during creation |
 | 8 | All beads same priority | Two-track labeling after Phase 8 |
 | 9 | Round findings never committed | The leader commits each round's findings |
@@ -514,7 +514,7 @@ foundation/product/features/
 | `/swarm-prd` | Pre-pipeline | Generate PRD from feature description |
 | `/swarm-pipeline` | Orchestrator | Full research→design→beads pipeline |
 | `/swarm-agents` | Any phase | Spin up N parallel research/design/review agents |
-| `/swarm-review` | Review | 10-lens multi-perspective review |
+| `/swarm-review` | Review | 6 review lenses by default, chosen from 10 |
 | `/swarm-oracle` | Validation | FOR/AGAINST Astra oracle consensus |
 | `/swarm-oracle-review` | Validation | Combined oracle + hardening loop |
 | `/swarm-hardening` | Quality | 4-round iterative hardening |
