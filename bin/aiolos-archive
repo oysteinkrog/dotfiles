@@ -235,13 +235,15 @@ run_weekly() {
   stamp=$(date -u +%F)
   log "weekly $stamp: aiolos.db backup + observe unpruned snapshot on VPS"
   out=$(vps bash -s -- "$stamp" "$VPS_TMP" "$WEEKLY_LEVEL" <<<"$REMOTE_WEEKLY") || die "weekly: VPS step failed"
-  while read -r line; do
+  # The list comes in on fd 3: the ssh calls in the loop read stdin, and took the
+  # rest of the list with them, so only the first file ever reached the NAS.
+  while read -r line <&3; do
     case $line in file=*) ;; *) continue ;; esac
     read -r f size sha <<<"${line#file=}"
     stream_to_nas "$VPS_TMP/$f" "$ARCH/weekly/$f" "$size" "$sha" || die "weekly: transfer of $f failed"
     vps "rm -f '$VPS_TMP/$f'"
     log "weekly: stored $f ($size bytes)"
-  done <<<"$out"
+  done 3<<<"$out"
   log "weekly $stamp: $(grep -v '^file=' <<<"$out" | tr '\n' ' ')"
   printf 'weekly-%s\t%s\n' "$stamp" "$(tr '\n' ' ' <<<"$out")" | ssh -o BatchMode=yes "$NAS_SSH" "cat >> '$ARCH/weekly/manifest.tsv'"
 }
