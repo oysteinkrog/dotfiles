@@ -1,5 +1,5 @@
 [Unit]
-Description=Clean old scratch files and folders in /var/tmp/claude
+Description=List big old folders in /var/tmp/claude (deletes nothing)
 
 [Service]
 Type=oneshot
@@ -8,4 +8,4 @@ Nice=10
 IOSchedulingClass=idle
 CPUSchedulingPolicy=idle
 TimeoutStartSec=4h
-ExecStart=%h/.dotfiles/bin/tmp-janitor --apply
+ExecStart=%h/.dotfiles/bin/tmp-janitor
