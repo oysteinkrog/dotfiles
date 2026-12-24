@@ -1,5 +1,9 @@
 ## Script check in dcg-panel
 
+**Status 2026-12-24: not in use.** The check was rolled back on 2026-12-19 (commit 618d956a),
+because it stopped too many normal commands. Until it is back, dcg reads only the command line,
+and no list of reviewed scripts is read. The rest of this page describes the check as it was built.
+
 dcg reads only the command line. Before this check, a delete that dcg denied inline ran
 unchecked once it was put in a file: `bash /var/tmp/claude/x.sh`, `ssh host 'bash -s' < x.sh`,
 `cat x.sh | bash`. dcg-panel now finds every local shell script a Bash command runs, runs dcg
