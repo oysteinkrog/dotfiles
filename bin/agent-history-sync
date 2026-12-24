@@ -155,6 +155,7 @@ STORES=(
   "ytring|$HOME/.local/state/ytring/|"
   "voxtype-history|$HOME/.local/share/voxtype/history/|"
   "claude-throttle|$HOME/.local/state/claude-throttle/|"
+  "sheepdog|$HOME/.local/share/sheepdog/|"
   "var-tmp-claude|/var/tmp/claude/claude-$(id -u)/|scratch"
   "claude-desktop|$HOME/.config/Claude/|"
 )
@@ -211,6 +212,16 @@ EOF
 + /corrections.jsonl
 + /trace/***
 + /words-learned.toml
+- *
+EOF
+    ;;
+    # sheepdog: the event log, transcripts and logs only, never tls/ or devices.json.
+    sheepdog) cat <<'EOF'
++ /events/***
++ /brain/***
++ /logs/***
++ /cards.jsonl
++ /notes.jsonl
 - *
 EOF
     ;;
