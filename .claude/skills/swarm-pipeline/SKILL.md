@@ -115,7 +115,7 @@ Phase 1:  10 agents (map code)
 Phase 2:  10 agents (map landscape — same size, different abstraction)
 Phase 3:  10 agents (design — same size, now proposing solutions)
 Phase 4:   2 rounds of 2 Astra + 1 Opus (oracle validation), plus 8 optional doc agents
-Phase 5:  20 agents (maximum — deepest planning, most facets)
+Phase 5:  20 agents (maximum — deepest planning, most facets), then 2 Astra + 1 Opus (plan oracle)
 Phase 6:  6 Astra runs (review, one lens each)
 Phase 7:   6 Astra runs (general review, broader roles)
 Phase 8:   6 agents (bead creation — 1-2 epics each)
@@ -279,7 +279,7 @@ Fix every issue you find. Do NOT assume prior reviewers caught anything.
 ### When in the Pipeline
 
 Fresh-eyes is Round 3 of the hardening loop (Phase 9):
-1. Round 1: Review (6 Astra runs, one lens each)
+1. Round 1: Review (10 lenses in 6 Astra runs)
 2. Round 2: Oracle validation (Astra, adversarial)
 3. **Round 3: Fresh-eyes hardening (NEW agents, no history)**
 4. Round 4: Final correctness (4 Astra verifiers + 1 Astra oracle)
@@ -289,7 +289,7 @@ Fresh-eyes is Round 3 of the hardening loop (Phase 9):
 # PIPELINE PHASES (Detailed)
 
 ## Phase 1: Research — Code Building Blocks
-**Team:** 10 Opus via `/swarm-agents` | **Goal:** Map existing code
+**Team:** 10 Sonnet via `/swarm-agents` | **Goal:** Map existing code
 
 Prompt per agent (assign one facet):
 ```
@@ -302,16 +302,17 @@ Do NOT propose solutions — just map the territory.
 Facets: data model, VM layer, UI/XAML, hardware, config, errors, tests,
 subsystem interactions, user journeys, performance.
 
-**Output:** Synthesize 10 reports into one research summary.
+**Output:** The leader merges the 10 reports into one research summary, and checks a claim
+against the source when two reports disagree or a later phase depends on it.
 
 ## Phase 2: Research — System Landscape
-**Team:** 10 Opus | **Goal:** Map surrounding architecture + user needs
+**Team:** 10 Sonnet | **Goal:** Map surrounding architecture + user needs
 
 Same structure as Phase 1 but one abstraction level up. Facets: user journeys,
 settings arch, readiness, hardware discovery, data pipeline, error system,
 surrounding UI, cognitive load, platform concerns, external integrations.
 
-**Output:** Landscape document → `foundation/product/features/`.
+**Output:** Landscape document, checked like Phase 1 → `foundation/product/features/`.
 
 ## Phase 3: Holistic Design
 **Team:** 10 Opus | **Goal:** Design every aspect to world-class quality
@@ -336,7 +337,8 @@ Optionally: 8 Opus agents update foundry docs with design decisions.
 Allocation: 10 per-phase + 5 cross-cutting + 3 integration + 2 risk.
 Each agent reads actual source files they reference.
 
-**Output:** 20 implementation plan documents.
+**Output:** 20 implementation plan documents. Then one oracle round on the plan (2 Astra +
+1 Opus at `xhigh`): spec completeness and conflicts.
 
 ## Phase 6: Multi-Lens Review
 **Use:** `/swarm-review` | **Team:** 6 bounded Astra runs, at most 4 at once
@@ -360,17 +362,17 @@ Use `br create` + `br dep add`. Target 1-3 files per bead.
 **Use:** `/swarm-beads-quality` or `/swarm-hardening`
 
 Four rounds with convergence tracking (see Pattern 4):
-1. 6 Astra runs: per-epic + deps + tests + self-containment
+1. 6 Astra runs: all 10 lenses, grouped as in `/swarm-hardening` Step 1
 2. 2 Astra: oracle challenge on readiness
 3. 8 Sonnet: **fresh eyes** (see Pattern 5) — fix specs, embed cross-cutting, GWT
 4. 4 Astra verifier runs + 1 Astra oracle: final correctness
 
 ## Phase 10: Architecture Audit (Optional)
 **Team:** 10 Opus | Read actual source, decide: rewrite | refactor | keep.
-Creates new beads for gaps found. Oracle validates rewrite scope.
+Creates new beads for gaps found. Phase 11's oracles validate the rewrite scope.
 
 ## Phase 11: Apply + Two-Track Labeling
-Apply audit findings → 6 Opus rewrite beads → 2 Astra oracles validate scope.
+Without Phase 10, do only the labels here. Apply audit findings → 6 Opus rewrite beads → 2 Astra oracles validate scope.
 Apply two-track labels (Pattern 1) to all beads.
 
 ## Phase 12: Final Correctness
@@ -453,14 +455,32 @@ Output: decisions + rationale + new beads needed.
 
 # EXECUTION CHECKLIST
 
-Between every phase, pause and present findings. User decides: proceed, repeat, skip, abort.
-Never auto-advance without confirmation.
+Before the first phase you run, ask the user for one approval. Show the goal, the planned
+phases, the phases you will skip, the number of runs per model and a maximum total. If they already approved
+this scope and this maximum, do not ask again.
+
+After that, do not wait between phases. Post a short summary of each phase and go on. Repeat a
+phase yourself within the approved maximum, and record why. Skip only an optional phase or one
+that the approval left out. In Phase 9, the convergence rules of
+the skill you run there decide its rounds, before Pattern 4 above.
+Stop and ask only when:
+
+- the work would pass the approved maximum
+- a finding changes the goal, the scope or what the product does
+- the oracles still disagree after the tiebreak
+- a skill you use says to escalate, such as `/swarm-hardening` after 3 full pipeline iterations
+  with no convergence
+- the next step is irreversible or outward-facing, and the global rules do not already allow it
+- the user is still editing the plan or the beads, and the next step is implementation
+
+These stops add to the safety rules in `~/.dotfiles/agents/AGENTS.md` and replace none of them.
+While a question is open, continue the work that does not depend on the answer.
 
 ```
 [ ] Phase 1-2: Research (10+10 agents) → research summary
 [ ] Phase 3: Design (10 agents) → design doc
 [ ] Phase 4: Oracle (2 rounds: 2 Astra FOR/AGAINST + 1 neutral Opus) → corrections applied
-[ ] Phase 5: Impl Planning (20 agents) → 20 plan docs
+[ ] Phase 5: Impl Planning (20 agents) + oracle round (2 Astra + 1 Opus) → 20 plan docs
 [ ] Phase 6-7: Review (6+6 Astra runs) → findings fixed
 [ ] Phase 8: Bead Creation (6 agents) → beads with ACs
 [ ] Phase 9: Hardening (6→2→8→5, track convergence) → hardened beads
@@ -485,16 +505,21 @@ Never auto-advance without confirmation.
 
 | Phase | Agents | Model |
 |-------|--------|-------|
-| Research (2 rounds) | 20 | Opus |
+| Research (2 rounds) | 20 | Sonnet |
 | Design | 10 | Opus |
-| Oracle (2 rounds) | 6 | Astra + Opus at xhigh (+ Neon tiebreak) |
+| Oracle (2 rounds) | 6 | Astra at medium, Opus at xhigh (+ Neon tiebreak) |
 | Planning | 20 | Opus |
+| Plan oracle (1 round) | 3 | Astra at medium, Opus at xhigh |
 | Review (2 rounds) | 12 | Astra |
 | Bead creation | 6 | Opus |
 | Hardening (4 rounds) | 21 | Astra (review, verify) + Sonnet (fixes) |
-| Oracle (2 rounds) | 4 | Astra (bead check, no Opus) |
 | Final pass | 4 + 1 | Astra |
-| **Total** | **~104** | |
+| **Total, Phases 1-9 and 12** | **103** | |
+| Optional audit (Phase 10, and Phase 11's rewrites and oracles) | 18 | Opus (16) + Astra (2) |
+
+Phase 4's 8 optional doc agents, repeated rounds, tiebreaks and the extra runs for a review that
+must be split come on top. Include them in the
+maximum you ask for.
 
 ## Artifacts
 
