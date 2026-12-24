@@ -41,7 +41,6 @@ units=(
   claude-transcript-vault.timer            # dotfiles: hard links to every transcript, so none is lost
   aiolos-rc-shim.service                   # dotfiles: shared TLS shim for --no-pin sessions
   aiolos-reauth-check.timer                # dotfiles: tells when an aiolos account needs a sign-in
-  jsm-auto-update.timer                    # dotfiles: jeffreys-skills update at night
   # Worktrees, search and archives
   grove-autoreap.timer                     # dotfiles: removes scratch lanes past their TTL
   grove-gc.timer                           # dotfiles: weekly grove gc report

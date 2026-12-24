@@ -42,15 +42,17 @@ when a slice is missing.
 | Code | Meaning | What to do |
 |---|---|---|
 | the command's own | The build ran | Read its output |
-| 75 | Not run: waited 7200 s without moving up in line, or free disk below the floor (`HEAVY_BUILD_REFUSE_GIB` in `~/.config/heavy-build.conf`, 45 GiB since it was lowered from 60). A session may also agree a higher floor with manager-office; keep to it | Do not resubmit at once. Try later or tell the manager session. For low disk, stop and tell Oystein or the manager session, and never delete other sessions' build output |
-| 76 | Not run: the same command failed twice in a row within 30 min and the git tree did not change | Read the last log and change something first. Set `HEAVY_BUILD_ALLOW_RERUN=1` only when the change is outside the tree (prefix, environment) |
+| 75 | Not run: waited 72 h without moving up in line (7200 s when heavy-build uses its own queue), or free disk below the floor (`HEAVY_BUILD_REFUSE_GIB` in `~/.config/heavy-build.conf`, 45 GiB since it was lowered from 60). A session may also agree a higher floor with manager-office; keep to it | Do not resubmit at once. Try later or tell the manager session. For low disk, stop and tell Oystein or the manager session, and never delete other sessions' build output |
+| 76 | Not run: the same command failed twice in a row, or ended with 75 ten times in a row, within 30 min, and the git tree did not change | Read the last log and change something first. Set `HEAVY_BUILD_ALLOW_RERUN=1` only when the change is outside the tree (prefix, environment) |
 | 77 | Not run: your `--wait-timeout` ran out | Decide whether to wait longer. Nothing started |
 | 78 | Not run, replaced (jobd only): your session submitted the same command with the same lock key while this one still waited | Nothing. The newer request runs it. Do not retry |
 | 124 | Stopped by `HEAVY_BUILD_TIMEOUT` or `HEAVY_BUILD_WINE_ORPHAN=stop` | Read the log. Raise the timeout only with a reason |
+| 130 | Cancelled, or stopped from outside. A memory kill can also show as 130: the `jobd:` line at the end of the log gives the reason | If you did not cancel it, read that line. For a memory kill, do as for 137 |
 | 137 | OOM kill | Retry once, then tell the manager session |
 | 70 | heavy-build was replaced while your build ran | Run it again |
 
-For 75, 76 and 77, read the last `heavy-build:` line and follow it. Never resubmit in a
+For 75, 76 and 77, read the last `heavy-build:` line and follow it. A command's own exit 75
+passes through unchanged, so a 75 with output from the command means that it ran. Never resubmit in a
 loop. Never cancel a waiting build to resubmit it: it goes to the back of the line.
 
 ## 3. Long builds
