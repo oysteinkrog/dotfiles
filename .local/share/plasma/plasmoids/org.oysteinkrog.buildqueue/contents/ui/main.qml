@@ -120,9 +120,9 @@ PlasmoidItem {
     readonly property var allRemoteRunning: peers.reduce((all, p) => all.concat(p.fresh ? p.running || [] : []), remoteRunning.slice())
 
     // A worker report that loses to any other report of the same name: one this machine cannot
-    // reach, or one that is closed or gives no answer (only fleet sampler numbers).
+    // reach, one that is closed or gives no answer (only fleet sampler numbers), or an old one.
     function lastWorker(w) {
-        return w.state === "unreachable" || !!w.notRouted;
+        return w.state === "unreachable" || !!w.notRouted || !!w.stale;
     }
 
     // A fleet sample older than 25 min is stale: the sampler runs every 10, so it has missed two.
@@ -216,12 +216,17 @@ PlasmoidItem {
     }
 
     function machineState(m) {
+        const age = oldStatus(m) ? i18n("status from %1 ago", dur(Math.max(0, now / 1000 - m.listedAt))) + " · " : "";
+        return age + currentState(m);
+    }
+
+    function currentState(m) {
         if (m.peer && !m.fresh)
             return m.peerAge !== null && m.peerAge !== undefined ? i18n("no update for %1", dur(m.peerAge)) : i18n("no data") + (m.peerError ? ": " + m.peerError : "");
         if (m.state === "unreachable")
             return i18n("%1 cannot reach it", q.name || serverLabel(server));
         if (m.notRouted || m.notJobd)
-            return [m.closed ? i18n("closed to jobs") : m.notRouted ? i18n("no answer from job status") : i18n("not a jobd worker"), m.sampleError ? m.sampleError
+            return [m.closed ? i18n("closed to jobs") : m.state === "not listed" ? i18n("not in job status") : m.notRouted ? i18n("no answer from job status") : i18n("not a jobd worker"), m.sampleError ? m.sampleError
                 : sampleStale(m.sampleAt) ? i18n("stale: sampled %1 ago", sampleAge(m)) : i18n("sampled %1 ago", sampleAge(m))].concat(fleetNotes(m)).join(" · ");
         if (m.booked)
             return i18n("booked") + (m.bookedNote ? ": " + m.bookedNote : "") + (m.bookedEnd ? ", " + i18n("until %1", m.bookedEnd.substr(11, 5)) : "") + (m.via && !m.peer ? " · " + i18n("via %1", m.via) : "");
@@ -237,8 +242,6 @@ PlasmoidItem {
             parts.push(i18n("takes marked jobs"));
         if (m.via && !m.peer)
             parts.push(i18n("via %1", m.via));
-        if (oldStatus(m))
-            parts.unshift(i18n("status from %1 ago", dur(Math.max(0, now / 1000 - m.listedAt))));
         return parts.concat(fleetNotes(m)).join(" · ");
     }
 

@@ -1024,7 +1024,7 @@ def job_tool():
 workers_cache = {"workers": None, "at": 0.0, "error": ""}  # the last good answer, and the last error
 
 
-def read_workers(run=None):
+def read_workers(run=None, timeout=WORKERS_TIMEOUT_S):
     """One `job status` call. A failure keeps the last list and records the error."""
     import subprocess
 
@@ -1035,11 +1035,11 @@ def read_workers(run=None):
     asked = time.time()
     try:
         r = (run or subprocess.run)([tool, "status"], capture_output=True, text=True,
-                                    timeout=WORKERS_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                                    timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        workers_cache["error"] = f"no answer within {WORKERS_TIMEOUT_S} s"
+        workers_cache["error"] = f"no answer within {timeout} s"
         return
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         workers_cache["error"] = f"{type(exc).__name__}: {exc}"[:160]
         return
     workers = []
@@ -1051,7 +1051,8 @@ def read_workers(run=None):
             continue
         if isinstance(d, dict):
             workers.append({"name": name, **d})
-    if workers:
+    # A failed call can hold only some of the workers. No worker at all is right when nothing went wrong.
+    if r.returncode == 0 and (workers or not (r.stdout.strip() or r.stderr.strip())):
         workers_cache.update(workers=workers, at=asked, error="")
     else:
         workers_cache["error"] = ((r.stderr.strip().splitlines() or [f"exit {r.returncode}, no worker listed"])[-1])[:160]
@@ -1211,7 +1212,7 @@ def gated_rows(listed, sample, conf, answered):
             why = "It is open in jobd's settings, but job status does not list it."
         else:
             why = "It is open in jobd's settings, but job status has not answered."
-        row = {"name": name, "host": name, "state": "closed" if not is_open else "no answer",
+        row = {"name": name, "host": name, "state": "closed" if not is_open else "not listed" if answered else "no answer",
                "notRouted": True, "closed": not is_open, "why": why}
         if sample:
             row["sampleAt"] = int(sample[0])
@@ -1307,9 +1308,11 @@ def read_lease(host, run=None):
         d = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
         if r.returncode != 0 or not isinstance(d, dict):
             raise ValueError(f"exit {r.returncode}: {r.stderr.strip()[-160:]}")
+        if not isinstance(d.get("gpus") or {}, dict):
+            raise ValueError("lease-state gave gpus in an unknown form")
         lease_cache[host] = {
             "at": time.time(), "ok": True, "error": "",
-            "gpus": {g: v for g, v in d["gpus"].items() if isinstance(v, dict)} if isinstance(d.get("gpus"), dict) else {},
+            "gpus": {g: v for g, v in (d.get("gpus") or {}).items() if isinstance(v, dict)},
             "busy": [str(x) for x in d.get("busy") or []],
             "unresolved": [str(x) for x in d.get("unresolved") or []],
         }
@@ -1644,7 +1647,8 @@ def project_board(now):
         "local": local,
         "machines": [n for n, _ in lists],
         "machineInfo": {n: {"mode": lst.get("mode", "-"), "rev": lst.get("rev", ""),
-                            "sameRev": lst.get("rev", "") == local.get("rev", "")} for n, lst in lists},
+                            "sameRev": lst["rev"] == local["rev"] if lst.get("rev") and local.get("rev") else None}
+                        for n, lst in lists},
         "projects": merged,
         "unsorted": unsorted,
         "source": "job" if local.get("mode") not in ("file", "-") else local.get("mode"),
@@ -1795,12 +1799,13 @@ def remote_view(r, now, owner, reqs=None, conf=None):
         (w.get("name", ""), j.get("attempt"))
         for w in r["workers"] for j in (w.get("running") or []) if isinstance(j, dict) and j.get("alive", True)
     }
-    # A booked worker (Laben booked on the lab PC) is not contacted, so its list says nothing.
-    asked = {w.get("name", "") for w in r["workers"] if "booked" not in w}
+    # A booked worker (Laben booked on the lab PC) is not contacted, and an unreachable one gave
+    # no answer, so their lists say nothing.
+    asked = {w.get("name", "") for w in r["workers"] if "booked" not in w and w.get("state") != "unreachable"}
     jobs = sorted(
         ((a, j) for a, j in r["jobs"].items()
          # A job that started after the list was read cannot be in it.
-         if j["worker"] not in asked or (j["worker"], a) in alive or "end" in j or j.get("start", 0) >= listed_at),
+         if j["worker"] not in asked or (j["worker"], a) in alive or "end" in j or j.get("start", 0) >= int(listed_at)),
         key=lambda kv: kv[1].get("start", 0),
     )
     running = [
@@ -1843,13 +1848,17 @@ def remote_view(r, now, owner, reqs=None, conf=None):
     stale = now - listed_at > WORKERS_STALE_S
     for w in workers:
         w["listedAt"], w["stale"] = int(listed_at), stale
-    # A closed worker can still be in a list read before it was closed.
-    workers = [w for w in workers if w["name"] not in GATED_WORKERS or gate_open(w["name"], conf)]
+    # A closed worker can still be in a list read before it was closed. One that job status only
+    # says is "not a jobd worker" counts as not listed.
+    unknown = {w.get("name", "") for w in r["workers"]
+               if w.get("state") == "unreachable" and "not a jobd worker" in str(w.get("error", ""))}
+    workers = [w for w in workers if w["name"] not in GATED_WORKERS
+               or gate_open(w["name"], conf) and w["name"] not in unknown]
     workers += gated_rows({w["name"] for w in workers}, fleet_sample(), conf, not stale)
     return {
         "workers": workers,
         "workersAt": int(listed_at),
-        "workersStale": stale,
+        "workersStale": stale and bool(job_tool()),
         "workersError": r.get("workersError", ""),
         "target": (remote_target({"remote": r}, now) or {}).get("name", ""),
         "running": running,
@@ -1903,6 +1912,8 @@ def remote_target(st, now=None):
         return None
     for w in r.get("workers", []):
         if not w.get("frozen", True) and "booked" not in w and w.get("os", "linux") == "linux":
+            if w.get("name") in GATED_WORKERS and not gate_open(w["name"], read_conf()):
+                continue  # closed since the list was read
             return w
     return None
 
@@ -2289,7 +2300,7 @@ def main():
     ow = load_owners()
     for host in peer_hosts():
         read_peer(host)
-    read_workers()
+    read_workers(timeout=8)  # one print: do not wait long, the saved list is shown with its age
     result, ok = run_once(st, ow)
     if ok:
         save_state(st)
