@@ -281,7 +281,8 @@ systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
   an alias for now). rigel and vega are not approved.
 - Golf takes: jobs on the test PCs (`trd-lab-pc`, `trd-lab-pc2`) may read
   everything committed under the monorepo's `testdata/`, takes and pictures included
-  (Oystein, 2026-12-14 and 2026-12-22). Takes from
+  (Oystein, 2026-12-14 and 2026-12-22). The home desktop may hold the golf test takes
+  committed under the monorepo's `testdata/` too (Oystein, 2026-12-24). Takes from
   anywhere else, such as the STORAGE disk or `/var/tmp/sc-analysis-corpus`, and athlete
   data stay off every worker. The one exception is a few takes for a speed run on a
   test PC, under `C:\LabQa\<task>`, deleted when the runs end (Oystein, 2026-12-03).
