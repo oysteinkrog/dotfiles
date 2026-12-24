@@ -182,7 +182,7 @@ the files the bead names.
 1. Read and understand related existing code thoroughly.
 2. Check your files for foreign uncommitted changes (see File coordination).
 3. Implement according to acceptance criteria. If you run on `sonnet` and the bead needs new
-   logic or a design choice, stop. Do not close the bead and do not restore or revert
+   logic or a design choice, or turns out to be a security fix, stop. Do not close the bead and do not restore or revert
    files, and keep the task claimed in your name. Exit with a final message that says the
    bead needs `opus` and lists any files you changed. The leader takes it from there. This
    is the one exception to the unfinished-task rule below.
@@ -263,7 +263,7 @@ Then check the files it changed, set the task's `owner` to a new `opus` teammate
 `pending`, and spawn that teammate with the bead named in its prompt. List in that prompt the
 changed files that you checked: those edits now belong to the new teammate.
 
-Each teammate self-claims the next available task. This is safe only because step 3d
+Each teammate without a named bead self-claims the next available task. This is safe only because step 3d
 chained same-file beads, so no two claimable tasks share a file. Without a task list,
 the leader names the bead in each prompt and picks beads with disjoint files.
 
@@ -344,8 +344,9 @@ If no matching `bd-$BEAD_ID:` task exists, `TaskCreate({ subject: "bd-$BEAD_ID: 
 
 #### 3. Spawn one teammate
 
-If a swarm is already running on this task list, pre-set `owner` on the task to
-`swarm-$BEAD_ID` first.
+If a swarm is already running on this task list, first check that the task is pending, has no
+owner and has blockedBy=[]. Then pre-set its `owner` to `swarm-$BEAD_ID`. If the check fails,
+do not spawn; report who has the task or what blocks it.
 
 ```
 Agent({

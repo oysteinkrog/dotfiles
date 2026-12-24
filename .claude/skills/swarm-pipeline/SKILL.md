@@ -461,7 +461,8 @@ this scope and this maximum, do not ask again.
 
 After that, do not wait between phases. Post a short summary of each phase and go on. Repeat a
 phase yourself within the approved maximum, and record why. Skip only an optional phase or one
-that the approval left out. Stop and ask only when:
+that the approval left out. The convergence rules inside Phase 9 still decide its rounds.
+Stop and ask only when:
 
 - the work would pass the approved maximum
 - a finding changes the goal, the scope or what the product does
