@@ -114,7 +114,7 @@ If only 6, use 6. Never pad with redundant roles — produces duplicate findings
 Phase 1:  10 agents (map code)
 Phase 2:  10 agents (map landscape — same size, different abstraction)
 Phase 3:  10 agents (design — same size, now proposing solutions)
-Phase 4:   8+2 (doc updates + oracle validation)
+Phase 4:   2 rounds of 2 Astra + 1 Opus (oracle validation), plus 8 optional doc agents
 Phase 5:  20 agents (maximum — deepest planning, most facets)
 Phase 6:  6 Astra runs (review, one lens each)
 Phase 7:   6 Astra runs (general review, broader roles)
@@ -128,7 +128,7 @@ Review rounds use 6 Astra runs by default (one per lens). Creation/application u
 ### Spawning
 
 Review and verify phases are bounded Astra runs, at most 4 at once: follow `/swarm-review`.
-For the other phases, use the built-in `Agent` tool. Send ONE leader message with N `Agent` tool calls so
+Oracle phases follow `/swarm-oracle`. For the other phases, use the built-in `Agent` tool. Send ONE leader message with N `Agent` tool calls so
 they run concurrently. Use `run_in_background: true` for long-running teammates and
 give each a distinct `name` + shared `team_name`.
 
@@ -459,7 +459,7 @@ Never auto-advance without confirmation.
 ```
 [ ] Phase 1-2: Research (10+10 agents) → research summary
 [ ] Phase 3: Design (10 agents) → design doc
-[ ] Phase 4: Oracle (2 Astra FOR/AGAINST) → corrections applied
+[ ] Phase 4: Oracle (2 rounds: 2 Astra FOR/AGAINST + 1 neutral Opus) → corrections applied
 [ ] Phase 5: Impl Planning (20 agents) → 20 plan docs
 [ ] Phase 6-7: Review (6+6 Astra runs) → findings fixed
 [ ] Phase 8: Bead Creation (6 agents) → beads with ACs
