@@ -81,6 +81,8 @@ Ask for separate findings per lens. A lens may answer "not applicable" with a re
 example accessibility when the work has no user interface.
 This grouping replaces the team sizes in `/swarm-review` for this pass. When the material
 does not fit in one prompt of about 60k tokens, split it and repeat the runs for each part.
+Then give run 5 one more prompt with the dependency list and a short summary of every part, so
+it can find contradictions between parts.
 
 **Input:** Draft artifact
 **Output:** `{artifact_dir}/round1-findings.json`
