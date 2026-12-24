@@ -260,7 +260,8 @@ For every `sonnet` teammate, replacements included, name the bead in its prompt 
 `owner` on that task (Targeted assignment, below) before you spawn any teammate, so no other
 teammate claims it. A `sonnet` teammate that has to make a design choice hands the bead back.
 Then check the files it changed, set the task's `owner` to a new `opus` teammate with status
-`pending`, and spawn that teammate with the bead named in its prompt.
+`pending`, and spawn that teammate with the bead named in its prompt. List in that prompt the
+changed files that you checked: those edits now belong to the new teammate.
 
 Each teammate self-claims the next available task. This is safe only because step 3d
 chained same-file beads, so no two claimable tasks share a file. Without a task list,
@@ -342,6 +343,9 @@ TaskList
 If no matching `bd-$BEAD_ID:` task exists, `TaskCreate({ subject: "bd-$BEAD_ID: <title>", description: "<full teammate prompt from A.4 with {BEAD_ID} inlined>" })`.
 
 #### 3. Spawn one teammate
+
+If a swarm is already running on this task list, pre-set `owner` on the task to
+`swarm-$BEAD_ID` first.
 
 ```
 Agent({

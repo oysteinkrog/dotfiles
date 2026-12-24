@@ -505,9 +505,9 @@ While a question is open, continue the work that does not depend on the answer.
 |-------|--------|-------|
 | Research (2 rounds) | 20 | Sonnet |
 | Design | 10 | Opus |
-| Oracle (2 rounds) | 6 | Astra + Opus at xhigh (+ Neon tiebreak) |
+| Oracle (2 rounds) | 6 | Astra at medium, Opus at xhigh (+ Neon tiebreak) |
 | Planning | 20 | Opus |
-| Plan oracle (1 round) | 3 | Astra + Opus at xhigh |
+| Plan oracle (1 round) | 3 | Astra at medium, Opus at xhigh |
 | Review (2 rounds) | 12 | Astra |
 | Bead creation | 6 | Opus |
 | Hardening (4 rounds) | 21 | Astra (review, verify) + Sonnet (fixes) |
