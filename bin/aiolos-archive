@@ -171,8 +171,12 @@ PRUNED="traces trace_decisions trace_agents hook_events quota_snapshots routing_
 mkdir -p "$DIR"; cd "$DIR"
 A=aiolos-db-$STAMP.sqlite; O=observe-unpruned-$STAMP.sqlite
 if [ ! -s "$A.zst" ]; then
-  rm -f "$A" "$A.zst.tmp"
-  nice -n 19 ionice -c3 sqlite3 "file:$AIO?mode=ro" ".backup '$A'"
+  # Raw copies of earlier days are left when a run is cut off. The finished
+  # .zst files and the live database are not touched.
+  find . -maxdepth 1 -type f \( -name 'aiolos-db-*.sqlite' -o -name 'aiolos-db-*.sqlite-journal' -o -name 'aiolos-db-*.sqlite.zst.tmp' \) -delete
+  # Not .backup: it starts over each time aiolos writes, so on 2026-12-23 and
+  # 12-24 it never ended. VACUUM INTO reads one fixed state in a single pass.
+  timeout 2h nice -n 19 ionice -c3 sqlite3 "file:$AIO?mode=ro" "VACUUM INTO '$A'"
   nice -n 19 ionice -c3 zstd -q -T1 --long=27 -"$LEVEL" "$A" -o "$A.zst.tmp"
   echo "aiolos_raw=$(stat -c %s "$A")"
   rm -f "$A"; mv "$A.zst.tmp" "$A.zst"
