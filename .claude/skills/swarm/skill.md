@@ -137,6 +137,8 @@ window clean (fresh-context property).
 ## Claim work (atomic)
 
 1. TaskList — find the lowest-ID task with: status=pending, owner=null, blockedBy=[].
+   If the leader named a bead for you, take only that task. It must also be pending with
+   blockedBy=[], and its owner must be null or you. If not, stop and report.
 2. Claim: TaskUpdate({ taskId, owner: "<your-name>", status: "in_progress" }).
 3. Verify you won the claim (race guard):
    t = TaskGet({ taskId })
@@ -179,7 +181,11 @@ the files the bead names.
 
 1. Read and understand related existing code thoroughly.
 2. Check your files for foreign uncommitted changes (see File coordination).
-3. Implement according to acceptance criteria.
+3. Implement according to acceptance criteria. If you run on `sonnet` and the bead needs new
+   logic or a design choice, or turns out to be a security fix, stop. Do not close the bead and do not restore or revert
+   files, and keep the task claimed in your name. Exit with a final message that says the
+   bead needs `opus` and lists any files you changed. The leader takes it from there. This
+   is the one exception to the unfinished-task rule below.
 4. Commit IMMEDIATELY after writing files (before full test suite). Stage only your
    own files, then commit with the `-- <your files>` pathspec (NOT a bare `git commit`):
      git add <only your new/changed files>
@@ -239,7 +245,7 @@ Agent({
   subagent_type: "general-purpose",
   name: "swarm-1",
   team_name: TEAM_NAME,
-  model: "sonnet",
+  model: "opus",
   run_in_background: true,
   prompt: "<the template from section 4>"
 })
@@ -247,14 +253,24 @@ Agent({ ..., name: "swarm-2", ... })
 # ... up to $AGENT_COUNT
 ```
 
-Use `opus` only for beads marked complex, or for security fixes.
+Use `sonnet` only for a mechanical bead: the spec names the files and the exact change, and
+the agent writes no new logic (a rename, a moved file, the same edit across a given list).
+A clear spec alone does not make a bead mechanical. Security fixes always use `opus`.
+For every `sonnet` teammate, replacements included, name the bead in its prompt and pre-set
+`owner` on that task (Targeted assignment, below) before you spawn anyone in that batch, so no
+other teammate claims it. A `sonnet` teammate hands the bead back when it needs new logic or a design choice, or is a
+security fix.
+Then check the files it changed, set the task's `owner` to a new `opus` teammate with status
+`pending` (skip this without a task list), and spawn that teammate with the bead named in its
+prompt. List in that prompt the
+changed files that you checked: those edits now belong to the new teammate.
 
-Each teammate self-claims the next available task. This is safe only because step 3d
+Each teammate without a named bead self-claims the next available task. This is safe only because step 3d
 chained same-file beads, so no two claimable tasks share a file. Without a task list,
 the leader names the bead in each prompt and picks beads with disjoint files.
 
 **Targeted assignment** (if you want a specific bead to go to a specific teammate):
-pre-set `owner` on the task before spawning:
+name the bead in its prompt, and pre-set `owner` on the task before spawning:
 `TaskUpdate({ taskId, owner: "swarm-1" })`. Execution teammates are still
 fungible — do not use `SendMessage` to redirect them mid-task.
 
@@ -307,6 +323,10 @@ Tell the user:
 
 ### B. Assign a single bead
 
+If a swarm is already running in this checkout, stop here: create no task and spawn no second
+writer. Its leader adds the bead with steps 3c and 3d, so the dependencies and shared files
+are checked first. If you are not that leader, tell them the bead id.
+
 #### 1. Read the bead
 
 ```bash
@@ -335,7 +355,7 @@ Agent({
   subagent_type: "general-purpose",
   name: "swarm-$BEAD_ID",
   team_name: TEAM_NAME,
-  model: "<sonnet, or opus for a complex bead or a security fix>",
+  model: "<opus, or sonnet for a mechanical bead that is not a security fix>",
   run_in_background: true,
   prompt: "<teammate template from A.4 with {BEAD_ID} already bound>"
 })
