@@ -75,8 +75,8 @@ N times M agents at once.
 | "2x6 opus research session" | 2 parallel Opus agents per round, 6 rounds, 12 agent-runs |
 | "3x1", or just "3 agents" | 3 parallel agents, one round |
 
-Running rounds: spawn all N of a round in a single message so they run at once, wait for
-them all, then synthesize. Round K+1 must be informed by rounds 1 to K, so pass forward what
+Running rounds: spawn all N of a round in a single message so they run at once (bounded Astra
+runs: at most 4 at once), wait for them all, then synthesize. Round K+1 must be informed by rounds 1 to K, so pass forward what
 was found, drop ground already covered, and aim the next round at the gaps. Breadth-first
 work gives each round a new lane; depth-first work escalates from the previous round's
 output. The **leader** writes each round's findings to a shared directory, because a
@@ -139,7 +139,7 @@ Recommended aspects:
 
 ### Review Swarm
 **Purpose:** Review plans/beads through multiple lenses
-**Typical size:** 10 agents (technical) + 6 agents (general)
+**Typical size:** 6 Astra runs (technical) + 6 Astra runs (general), at most 4 at once
 **Each lane:** Independently reviews with one lens, as one bounded Astra run (see `/swarm-review`)
 
 Technical lenses:
@@ -211,7 +211,8 @@ Write shared context to a temp file agents can read.
 
 ### Step 3: Spawn Agents
 
-Use the built-in `Agent` tool. Send ONE message with N `Agent` tool calls so they run
+Review and verify work is bounded Astra runs, at most 4 at once: follow `/swarm-review`.
+For other work, use the built-in `Agent` tool. Send ONE message with N `Agent` tool calls so they run
 concurrently. Each call has its own self-contained prompt (teammates don't share the
 leader's context).
 
@@ -220,6 +221,7 @@ Agent({
   subagent_type: "general-purpose",
   name: "facet-<slug>",
   team_name: "<feature-or-task>",
+  model: "<haiku|sonnet|opus, from the model table above>",
   run_in_background: true,
   prompt: "You are researching [FACET] for [FEATURE].\n\nRead CLAUDE.md first, then:\n1. Read actual source code at [FILE_PATHS]\n2. Document findings per the template\n3. Return your findings as text in your final assistant message (do NOT write a report file — the leader persists it)"
 })
@@ -236,10 +238,10 @@ message**, and the **leader** writes them to the shared directory (see Step 5). 
   per-round findings itself so there are durable artifacts across rounds.
 - Code files written by execution-swarm teammates (`/swarm`) are unaffected — that block
   targets report-style files only. Execution swarms still commit code on the shared branch
-  (no worktrees) per "Multi-agent work" in CLAUDE.md.
+  (no worktrees) per "Multi-agent work" in `~/.dotfiles/agents/AGENTS.md`.
 
 The execution swarm (`/swarm`) is a different shape entirely — it MUST use shared
-branch (same-branch, no worktrees) per "Multi-agent work" in CLAUDE.md.
+branch (same-branch, no worktrees) per "Multi-agent work" in `~/.dotfiles/agents/AGENTS.md`.
 
 ### Step 4: Monitor and Collect
 
@@ -309,11 +311,11 @@ Your assigned facet: [FACET]
 | Full system research | 10 | Research |
 | Multi-system landscape | 10 | Research |
 | Feature design | 10 | Design |
-| Plan review | 10+6 | Review |
+| Plan review | 6+6 | Review |
 | Implementation planning | 20 | Planning |
 | Bead creation | 6 | Bead creation |
-| Bead hardening | 8 | Review |
-| Final correctness pass | 10 | Review |
+| Fresh-eyes bead hardening | 8 | Sonnet agents that apply fixes |
+| Final correctness pass | 4+1 | Review |
 | Doc updates | 6-8 | Varies |
 
 ## Key Rules
@@ -325,7 +327,8 @@ Your assigned facet: [FACET]
 4. **Synthesis is mandatory** — raw reports are not the deliverable
 5. **User approves facets** before spawning agents
 6. **Spawn all teammates in a single leader message** (one `Agent` call each, in the
-   same response) so they run concurrently, not serially
+   same response) so they run concurrently, not serially. Bounded Astra runs are the
+   exception: at most 4 at once
 
 ## Related Skills
 - `/swarm-exec` — Launch an implementation swarm (teammates execute beads autonomously, post-planning)

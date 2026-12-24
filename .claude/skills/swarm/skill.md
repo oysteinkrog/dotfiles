@@ -83,11 +83,12 @@ Seed **all open beads in the intended scope** (not just `br ready`) — otherwis
 `blockedBy` graph you wire in step 3c has no downstream tasks to unblock.
 
 ```bash
+# Write the team name out in full: dcg blocks a redirect into a variable path.
 # a) Dump all open beads in scope (adjust --epic / --status as needed)
-br list --status open --json 2>/dev/null > /tmp/swarm-beads.json
+br list --status open --json 2>/dev/null > /var/tmp/claude/<team-name>-beads.json
 
 # b) Dump the dependency graph (bead → bead)
-br dep tree --json 2>/dev/null > /tmp/swarm-deps.json
+br dep tree --json 2>/dev/null > /var/tmp/claude/<team-name>-deps.json
 ```
 
 Then, for each bead, the leader calls `TaskCreate` and keeps the `bead_id → taskId`
@@ -334,6 +335,7 @@ Agent({
   subagent_type: "general-purpose",
   name: "swarm-$BEAD_ID",
   team_name: TEAM_NAME,
+  model: "<sonnet, or opus for a complex bead or a security fix>",
   run_in_background: true,
   prompt: "<teammate template from A.4 with {BEAD_ID} already bound>"
 })
