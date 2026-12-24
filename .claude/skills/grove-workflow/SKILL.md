@@ -159,7 +159,7 @@ Do not run `grove list`. Use `grove path <tag>` for one project, or
 `git -C <repo>/master worktree list --porcelain` for all of them.
 
 By default `grove list`, `--short` and `--json` scan git status for every project.
-On WSL1 that takes 17+ minutes and pins CPU cores. The source
+That is slow and pins CPU cores (17+ minutes on the old WSL1 setup). The source
 (`~/projects/grove/src/cli/list.rs`) and `grove list --help` say `--no-status` skips
 the scan in every output mode. The rule above still holds.
 
@@ -240,11 +240,12 @@ prompt-or-report only and non-worktree dirs are always report-only. Every
 destructive path re-checks dirty/unpushed state itself, applies a 48h
 liveness guard (mtime, `/proc/*/cwd`), and logs
 branch deletions to `.archive/deleted-branches.txt`. A full dry-run over
-~90 worktrees takes ~8 minutes of drvfs I/O — schedule away from builds,
-and note it compares against local remote-tracking refs (it never fetches).
+~90 worktrees takes about 7 minutes (2026-12-20). Schedule it away from builds.
+It compares against local remote-tracking refs (it never fetches).
 
 **Weekly scheduled audit**: the systemd user timer `grove-gc.timer` (Sundays
-06:00) runs `~/bin/grove-gc-report`, which writes the output of
+06:00, plus up to 15 minutes; a missed run starts later) runs
+`~/bin/grove-gc-report`, which writes the output of
 `grove gc --dry-run` to `<work_dir>/.grove/gc-report-<date>.txt`. Report-only;
 it never deletes. Watch the reports: a rising unregistered count means agents
 are bypassing grove again.

@@ -78,8 +78,8 @@ Extended thinking allows the model to:
 
 | Model | Effectiveness |
 |-------|---------------|
-| **Claude Code** | Excellent |
-| **Codex** (High/Extra-High reasoning) | Excellent |
+| **Claude Code (Opus)** | Excellent |
+| **Codex** (medium reasoning effort) | Excellent |
 | **Gemini CLI** | Good |
 
 ---

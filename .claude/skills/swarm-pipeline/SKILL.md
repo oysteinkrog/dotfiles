@@ -98,9 +98,11 @@ Scale team size to match uncertainty and facet count, not raw complexity.
 | Size | When | Role Pattern |
 |------|------|-------------|
 | 1 (Explore) | Targeted research on one subsystem | Single deep dive |
+| 4 + 1 (Astra runs) | Final verification | 4 verifiers + 1 oracle |
 | 6 | Doc updates, bead creation/rewriting, applying known changes | 1-2 epics per agent |
+| 6 (Astra runs) | Review (default) | 1 lens per run, at most 4 at once |
 | 8 | Foundry doc updates, bead hardening with specific fixes | 1 doc/fix-category per agent |
-| 10 | Research, design, review, audit, final verification | 1 facet/lens per agent |
+| 10 | Research, design, audit | 1 facet per agent |
 | 20 | Deep impl planning (only for large features, 10+ subsystems) | 10 phase + 5 cross-cut + 3 integration + 2 risk |
 
 **Scaling rule:** Match team to facet count. If you can name 10 distinct facets, use 10.
@@ -117,7 +119,7 @@ Phase 5:  20 agents (maximum — deepest planning, most facets)
 Phase 6:  6 Astra runs (review, one lens each)
 Phase 7:   6 Astra runs (general review, broader roles)
 Phase 8:   6 agents (bead creation — 1-2 epics each)
-Phase 9:  10→2→8→10 (hardening — VARIES per round)
+Phase 9:   6→2→8→5 (hardening, varies per round)
 ```
 
 **Key insight:** Team size VARIES by phase. 20 is the planning maximum, not the default.
@@ -125,13 +127,14 @@ Review rounds use 6 Astra runs by default (one per lens). Creation/application u
 
 ### Spawning
 
-Use the built-in `Agent` tool. Send ONE leader message with N `Agent` tool calls so
+Review and verify phases are bounded Astra runs, at most 4 at once: follow `/swarm-review`.
+For the other phases, use the built-in `Agent` tool. Send ONE leader message with N `Agent` tool calls so
 they run concurrently. Use `run_in_background: true` for long-running teammates and
 give each a distinct `name` + shared `team_name`.
 
 ```
 Agent({ subagent_type: "general-purpose", name: "<facet-slug>",
-        team_name: "<feature>", model: "<haiku|sonnet|opus>",
+        team_name: "<feature>", model: "<the model the phase names>",
         run_in_background: true,
         prompt: "<self-contained prompt>" })
 ```
@@ -276,10 +279,10 @@ Fix every issue you find. Do NOT assume prior reviewers caught anything.
 ### When in the Pipeline
 
 Fresh-eyes is Round 3 of the hardening loop (Phase 9):
-1. Round 1: Review (mostly Sonnet, agents familiar with the plan)
+1. Round 1: Review (6 Astra runs, one lens each)
 2. Round 2: Oracle validation (Astra, adversarial)
 3. **Round 3: Fresh-eyes hardening (NEW agents, no history)**
-4. Round 4: Final correctness (can reuse Round 1 agents)
+4. Round 4: Final correctness (4 Astra verifiers + 1 Astra oracle)
 
 ---
 
@@ -486,12 +489,12 @@ Never auto-advance without confirmation.
 | Design | 10 | Opus |
 | Oracle (2 rounds) | 6 | Astra + Opus at xhigh (+ Neon tiebreak) |
 | Planning | 20 | Opus |
-| Review (2 rounds) | 16 | Astra |
+| Review (2 rounds) | 12 | Astra |
 | Bead creation | 6 | Opus |
-| Hardening (4 rounds) | 30 | Astra (review, verify) + Sonnet (fixes) |
+| Hardening (4 rounds) | 21 | Astra (review, verify) + Sonnet (fixes) |
 | Oracle (2 rounds) | 4 | Astra (bead check, no Opus) |
 | Final pass | 4 + 1 | Astra |
-| **Total** | **~115** | |
+| **Total** | **~104** | |
 
 ## Artifacts
 
