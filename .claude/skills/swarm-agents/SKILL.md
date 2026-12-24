@@ -197,7 +197,7 @@ Each bead MUST have:
 ### Step 1: Define Facets
 
 Based on the swarm type and topic, define N facets (one per agent).
-Choose the facets yourself, post them in one short list, and spawn. Ask the user first only
+Choose the facets yourself, post them in one short list, and go on to Step 2. Ask the user first only
 if the swarm costs more than the task normally would and no approval covers it yet (an approved
 `/swarm-pipeline` run does), or if they asked to approve the facets.
 

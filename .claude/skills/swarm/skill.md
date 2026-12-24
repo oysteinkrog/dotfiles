@@ -258,7 +258,8 @@ the agent writes no new logic (a rename, a moved file, the same edit across a gi
 A clear spec alone does not make a bead mechanical. Security fixes always use `opus`.
 For every `sonnet` teammate, replacements included, name the bead in its prompt and pre-set
 `owner` on that task (Targeted assignment, below) before you spawn any teammate, so no other
-teammate claims it. A `sonnet` teammate that has to make a design choice hands the bead back.
+teammate claims it. A `sonnet` teammate hands the bead back when it needs new logic or a design choice, or is a
+security fix.
 Then check the files it changed, set the task's `owner` to a new `opus` teammate with status
 `pending`, and spawn that teammate with the bead named in its prompt. List in that prompt the
 changed files that you checked: those edits now belong to the new teammate.
@@ -344,9 +345,8 @@ If no matching `bd-$BEAD_ID:` task exists, `TaskCreate({ subject: "bd-$BEAD_ID: 
 
 #### 3. Spawn one teammate
 
-If a swarm is already running on this task list, first check that the task is pending, has no
-owner and has blockedBy=[]. Then pre-set its `owner` to `swarm-$BEAD_ID`. If the check fails,
-do not spawn; report who has the task or what blocks it.
+If a swarm is already running on this task list, do not spawn a second writer. Leave the bead
+on the list, let that swarm take it, and say so.
 
 ```
 Agent({
