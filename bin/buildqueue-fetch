@@ -27,8 +27,8 @@ Sources:
                                                machine, and the 7-day mizar local-only marks
   /var/tmp/claude/pool-redesign/fleet/samples.jsonl
                                                the fleet sampler, one line every 10 minutes: CPU, GPU
-                                               and memory for a coming worker (SOON_WORKERS) that
-                                               `job status` does not list yet (optional)
+                                               and memory for a gated worker (GATED_WORKERS) that
+                                               `job status` does not list (optional)
 
 Machine resources (memory, swap, CPU) are left out on purpose: Tasklens shows them beside
 this panel.
@@ -1003,7 +1003,11 @@ def on_path(cmd):
 # heavy-build does not see them, so they come from the job tool's own log and status.
 REMOTE_LOG = HOME / ".local/state/jobd/remote.log"
 REMOTE_EVERY_S = 60
-REMOTE_KEEP_S = 10 * 60
+# `job status` asks one worker after the other over ssh. It took 11.5 s on a busy desktop
+# (2026-12-24), and a sleeping Mac alone can take over 30 s with its retries. So it runs in a
+# background thread with a long limit, and a refresh never waits for it.
+WORKERS_TIMEOUT_S = 120
+WORKERS_STALE_S = 5 * 60  # an older list is shown as old, and picks no worker for marked jobs
 REMOTE_RE = re.compile(r"(\w+)=(\S+)")
 
 
@@ -1017,9 +1021,64 @@ def job_tool():
     return str(path) if path.exists() else ""
 
 
+workers_cache = {"workers": None, "at": 0.0, "error": ""}  # the last good answer, and the last error
+
+
+def read_workers(run=None):
+    """One `job status` call. A failure keeps the last list and records the error."""
+    import subprocess
+
+    tool = job_tool()
+    if not tool:
+        workers_cache["error"] = "the job tool is not installed"
+        return
+    asked = time.time()
+    try:
+        r = (run or subprocess.run)([tool, "status"], capture_output=True, text=True,
+                                    timeout=WORKERS_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        workers_cache["error"] = f"no answer within {WORKERS_TIMEOUT_S} s"
+        return
+    except (OSError, subprocess.SubprocessError) as exc:
+        workers_cache["error"] = f"{type(exc).__name__}: {exc}"[:160]
+        return
+    workers = []
+    for line in r.stdout.splitlines():
+        name, _, body = line.partition(" ")
+        try:
+            d = json.loads(body)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            workers.append({"name": name, **d})
+    if workers:
+        workers_cache.update(workers=workers, at=asked, error="")
+    else:
+        workers_cache["error"] = ((r.stderr.strip().splitlines() or [f"exit {r.returncode}, no worker listed"])[-1])[:160]
+
+
+def watch_workers():
+    """Ask `job status` once a minute in a background thread."""
+    import threading
+
+    def loop():
+        while True:
+            try:
+                read_workers()
+            except Exception as exc:  # an unexpected answer must not end the thread
+                workers_cache["error"] = f"{type(exc).__name__}: {exc}"[:160]
+            time.sleep(REMOTE_EVERY_S)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def update_remote(st, now):
-    """Read new lines of the remote log: one start and one end line per remote job."""
-    r = st.setdefault("remote", {"offset": 0, "jobs": {}, "workers": [], "at": 0})
+    """Read new lines of the remote log: one start and one end line per remote job. The worker
+    list is the last good answer of read_workers, kept in the state over a restart."""
+    r = st.setdefault("remote", {"offset": 0, "jobs": {}, "workers": []})
+    if workers_cache["workers"] is not None:
+        r["workers"], r["workersAt"] = workers_cache["workers"], workers_cache["at"]
+    r["workersError"] = workers_cache["error"]
     try:
         size = REMOTE_LOG.stat().st_size
     except OSError:
@@ -1051,37 +1110,13 @@ def update_remote(st, now):
                 job.update(end=at, exit=int(f.get("exit", "1")) if f.get("exit", "").lstrip("-").isdigit() else 1)
     for attempt in [a for a, j in r["jobs"].items() if j.get("end", now) < now - HOUR or j.get("start", now) < now - DAY]:
         del r["jobs"][attempt]
-    if now - r["at"] >= REMOTE_EVERY_S:
-        r["at"] = now
-        workers = []
-        tool = job_tool()
-        if tool:
-            import subprocess
-
-            try:
-                out = subprocess.run([tool, "status"], capture_output=True, text=True, timeout=8).stdout
-            except (OSError, subprocess.SubprocessError):
-                out = ""
-            for line in out.splitlines():
-                name, _, body = line.partition(" ")
-                try:
-                    workers.append({"name": name, **json.loads(body)})
-                except ValueError:
-                    pass
-        # `job status` sometimes takes over 8 s and gives nothing. Keep the last list for a
-        # while then, so the workers do not vanish from the panel for a minute.
-        if workers or now - r.get("workersAt", 0) > REMOTE_KEEP_S:
-            r["workers"], r["workersAt"] = workers, now
     return r
 
 
-# Machines that will become job system workers but are not routed yet. While `job status`
-# does not list one, the panel shows it as "not routed" with the fleet sampler's numbers. Once
-# `job status` lists it, that entry is used and this placeholder goes away on its own.
-# Each with the reason it is not routed yet, which its tab shows as a banner.
-SOON_WORKERS = {
-    "mizar": "Routing turns on after the #19950 jobw install. It runs CI runners today.",
-}
+# Workers that a jobd setting opens and closes, with that setting. `job status` leaves one out
+# while it is closed. The panel then shows a row with the reason, read from the live setting,
+# and the fleet sampler's numbers.
+GATED_WORKERS = {"mizar": "JOBD_ROUTE_MIZAR"}
 FLEET_SAMPLES = pathlib.Path("/var/tmp/claude/pool-redesign/fleet/samples.jsonl")
 FLEET_TAIL_BYTES = 64 << 10
 fleet_cache = {"key": None, "data": None}
@@ -1158,13 +1193,26 @@ def fleet_score(now, rows=None):
     }
 
 
-def soon_workers(listed, sample):
-    """Placeholder rows for SOON_WORKERS that `job status` does not list as a worker."""
+def gate_open(name, conf):
+    return conf.get(GATED_WORKERS.get(name, ""), "0") == "1"
+
+
+def gated_rows(listed, sample, conf, answered):
+    """A row for each GATED_WORKERS machine that is closed, or open but not in the worker list
+    (LISTED). ANSWERED: a recent `job status` answer exists."""
     out = []
-    for name in SOON_WORKERS:
-        if name in listed:
+    for name, key in GATED_WORKERS.items():
+        is_open = gate_open(name, conf)
+        if is_open and name in listed:
             continue
-        row = {"name": name, "host": name, "state": "not routed", "notRouted": True, "why": SOON_WORKERS[name]}
+        if not is_open:
+            why = f"It is closed in jobd's settings now ({key} is not 1), so jobd sends it no jobs."
+        elif answered:
+            why = "It is open in jobd's settings, but job status does not list it."
+        else:
+            why = "It is open in jobd's settings, but job status has not answered."
+        row = {"name": name, "host": name, "state": "closed" if not is_open else "no answer",
+               "notRouted": True, "closed": not is_open, "why": why}
         if sample:
             row["sampleAt"] = int(sample[0])
             h = sample[1].get(name)
@@ -1261,7 +1309,7 @@ def read_lease(host, run=None):
             raise ValueError(f"exit {r.returncode}: {r.stderr.strip()[-160:]}")
         lease_cache[host] = {
             "at": time.time(), "ok": True, "error": "",
-            "gpus": {g: v for g, v in (d.get("gpus") or {}).items() if isinstance(v, dict)},
+            "gpus": {g: v for g, v in d["gpus"].items() if isinstance(v, dict)} if isinstance(d.get("gpus"), dict) else {},
             "busy": [str(x) for x in d.get("busy") or []],
             "unresolved": [str(x) for x in d.get("unresolved") or []],
         }
@@ -1278,7 +1326,10 @@ def watch_leases():
         while True:
             if own_name() == LEASE_CLIENT:
                 for host in list(gpu_lease_hosts()):
-                    read_lease(host)
+                    try:
+                        read_lease(host)
+                    except Exception as exc:  # an unexpected answer must not end the thread
+                        lease_cache[host] = dict(lease_cache.get(host, {}), ok=False, error=f"{type(exc).__name__}: {exc}"[:200])
             time.sleep(LEASE_EVERY_S)
 
     threading.Thread(target=loop, daemon=True).start()
@@ -1592,6 +1643,8 @@ def project_board(now):
     return {
         "local": local,
         "machines": [n for n, _ in lists],
+        "machineInfo": {n: {"mode": lst.get("mode", "-"), "rev": lst.get("rev", ""),
+                            "sameRev": lst.get("rev", "") == local.get("rev", "")} for n, lst in lists},
         "projects": merged,
         "unsorted": unsorted,
         "source": "job" if local.get("mode") not in ("file", "-") else local.get("mode"),
@@ -1734,7 +1787,9 @@ def routed_by(job, reqs):
     return {"routed": False, "session": "", "agent": ""}
 
 
-def remote_view(r, now, owner, reqs=None):
+def remote_view(r, now, owner, reqs=None, conf=None):
+    conf = read_conf() if conf is None else conf
+    listed_at = r.get("workersAt", 0)
     # A start line with no end line is running, unless the worker's own list says it is not.
     alive = {
         (w.get("name", ""), j.get("attempt"))
@@ -1743,7 +1798,9 @@ def remote_view(r, now, owner, reqs=None):
     # A booked worker (Laben booked on the lab PC) is not contacted, so its list says nothing.
     asked = {w.get("name", "") for w in r["workers"] if "booked" not in w}
     jobs = sorted(
-        ((a, j) for a, j in r["jobs"].items() if j["worker"] not in asked or (j["worker"], a) in alive or "end" in j),
+        ((a, j) for a, j in r["jobs"].items()
+         # A job that started after the list was read cannot be in it.
+         if j["worker"] not in asked or (j["worker"], a) in alive or "end" in j or j.get("start", 0) >= listed_at),
         key=lambda kv: kv[1].get("start", 0),
     )
     running = [
@@ -1783,16 +1840,18 @@ def remote_view(r, now, owner, reqs=None):
             "slurm": {k: v for k, v in w["slurm"].items() if k in ("partition", "cpus", "mem_gib", "time_min")}
             if isinstance(w.get("slurm"), dict) else None,
         })
-    # A coming worker that job status lists only as "not a jobd worker yet" counts as not listed.
-    listed = {
-        w.get("name", "") for w in r["workers"]
-        if not (w.get("state") == "unreachable" and "not a jobd worker" in str(w.get("error", "")))
-    }
-    workers = [w for w in workers if w["name"] in listed or w["name"] not in SOON_WORKERS]
-    workers += soon_workers(listed, fleet_sample())
+    stale = now - listed_at > WORKERS_STALE_S
+    for w in workers:
+        w["listedAt"], w["stale"] = int(listed_at), stale
+    # A closed worker can still be in a list read before it was closed.
+    workers = [w for w in workers if w["name"] not in GATED_WORKERS or gate_open(w["name"], conf)]
+    workers += gated_rows({w["name"] for w in workers}, fleet_sample(), conf, not stale)
     return {
         "workers": workers,
-        "target": (remote_target({"remote": r}) or {}).get("name", ""),
+        "workersAt": int(listed_at),
+        "workersStale": stale,
+        "workersError": r.get("workersError", ""),
+        "target": (remote_target({"remote": r}, now) or {}).get("name", ""),
         "running": running,
         "ok": sum(1 for j in done if j.get("exit") == 0),
         "failed": sum(1 for j in done if j.get("exit") != 0),
@@ -1836,10 +1895,13 @@ def pinned_toolchain(folder):
     return ""
 
 
-def remote_target(st):
+def remote_target(st, now=None):
     """The worker to suggest: the first Linux worker whose last status says it is not frozen
-    or booked. None when there is no such worker or the status call failed, so nothing is marked."""
-    for w in st.get("remote", {}).get("workers", []):
+    or booked. None when there is no such worker or the list is old, so nothing is marked."""
+    r = st.get("remote", {})
+    if (time.time() if now is None else now) - r.get("workersAt", 0) > WORKERS_STALE_S:
+        return None
+    for w in r.get("workers", []):
         if not w.get("frozen", True) and "booked" not in w and w.get("os", "linux") == "linux":
             return w
     return None
@@ -2203,6 +2265,7 @@ def serve(path, every):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     watch_peers()
     watch_leases()
+    watch_workers()
     try:
         while os.getppid() == parent:
             start = time.time()
@@ -2226,6 +2289,7 @@ def main():
     ow = load_owners()
     for host in peer_hosts():
         read_peer(host)
+    read_workers()
     result, ok = run_once(st, ow)
     if ok:
         save_state(st)
