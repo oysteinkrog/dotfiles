@@ -261,7 +261,8 @@ For every `sonnet` teammate, replacements included, name the bead in its prompt 
 teammate claims it. A `sonnet` teammate hands the bead back when it needs new logic or a design choice, or is a
 security fix.
 Then check the files it changed, set the task's `owner` to a new `opus` teammate with status
-`pending`, and spawn that teammate with the bead named in its prompt. List in that prompt the
+`pending` (skip this without a task list), and spawn that teammate with the bead named in its
+prompt. List in that prompt the
 changed files that you checked: those edits now belong to the new teammate.
 
 Each teammate without a named bead self-claims the next available task. This is safe only because step 3d
@@ -322,6 +323,10 @@ Tell the user:
 
 ### B. Assign a single bead
 
+If a swarm is already running in this checkout, stop here: create no task and spawn no second
+writer. Its leader adds the bead with steps 3c and 3d, so the dependencies and shared files
+are checked first. If you are not that leader, tell them the bead id.
+
 #### 1. Read the bead
 
 ```bash
@@ -344,9 +349,6 @@ TaskList
 If no matching `bd-$BEAD_ID:` task exists, `TaskCreate({ subject: "bd-$BEAD_ID: <title>", description: "<full teammate prompt from A.4 with {BEAD_ID} inlined>" })`.
 
 #### 3. Spawn one teammate
-
-If a swarm is already running on this task list, do not spawn a second writer. Leave the bead
-on the list, let that swarm take it, and say so.
 
 ```
 Agent({
