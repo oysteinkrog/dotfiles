@@ -54,6 +54,7 @@ skill. The job runs in its own unit, so a Claude background shell that dies
 does not stop it.
 
 ```bash
+# After a code change, first: tools/wine/run-tests.sh --build-only <project> (heavy-build skill, section 4)
 job submit --detach -- tools/wine/run-tests.sh SwingCatalyst.Test.Unit.Core
 # prints: <request id> <log file> <exit file>
 job wait <request id>     # follow the output; returns the job's exit code

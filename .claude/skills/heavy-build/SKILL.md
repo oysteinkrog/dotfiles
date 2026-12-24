@@ -110,6 +110,13 @@ to the exit file.
 2. Fix it, then rerun that same filter.
 3. When it passes, run the full suite once.
 
+**Wine tests: check that it compiles first.** After a code change, run
+`tools/wine/run-tests.sh --build-only <project>` (master only; on a stable branch build the
+one project, see section 5), and submit the Wine run when that is green. On 22 to 24
+December 2026, 139 of 556 failed Wine runs at the office stopped at the build. They had
+waited 91 hours in the queue together. A compile check waited a median of 3 minutes and
+ran for 3.
+
 Use `run-tests.sh --no-build` only to rerun tests when no code changed since the last
 build (17 s against 111 s for a small fixture). A test that fails sometimes and passes
 sometimes is a flaky test. In the monorepo it gets a Jira bug before any rerun (root
@@ -149,7 +156,8 @@ three more on 2026-11-18 after waiting up to 58 min in the queue.
 Do not start a second build of the same tree while one waits or runs. heavy-build makes
 it wait anyway, on the same lock key. Do not build after each small edit when the next
 test run builds anyway: `build.cmd test`, `build.sh test` and `run-tests.sh` all build
-first.
+first. The exception is a Wine test run that has to wait in the queue: check first that it
+compiles (section 4).
 
 ## 7. Chained steps
 
