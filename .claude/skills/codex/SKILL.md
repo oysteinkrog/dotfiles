@@ -22,7 +22,7 @@ authentication is interactive — hand that step to the user. Verify with
 Prompt Codex like an operator, not a collaborator: compact, block-structured
 with XML tags. State the task, what "done" looks like, and the few constraints
 that matter. A tighter prompt beats a bigger run — improve the contract before
-raising `--effort`.
+raising the reasoning effort.
 
 - **One task per run.** Split unrelated asks (review, then fix, then docs) into
   separate runs; a mixed prompt gets a mixed result.
@@ -95,7 +95,7 @@ change — before declaring it done or committing. Skip it for trivial edits
    scope with your framing, a scope flag takes no prompt. When you do write
    instructions, scope the risk area — never state the answer you expect
    (unprimed, same discipline as
-   [screenshot-critique](../../visual/screenshot-critique/SKILL.md)).
+   [screenshot-critique](../screenshot-critique/SKILL.md)).
 2. Triage every finding: confirm it against the code before acting. Preserve
    Codex's evidence boundaries — an inference it labelled is not a fact.
    Overlap with your own doubts is high-priority evidence; a finding you

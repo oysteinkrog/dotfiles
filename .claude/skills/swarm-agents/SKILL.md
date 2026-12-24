@@ -220,6 +220,7 @@ Agent({
   subagent_type: "general-purpose",
   name: "facet-<slug>",
   team_name: "<feature-or-task>",
+  model: "<haiku|sonnet|opus, from the model table above>",
   run_in_background: true,
   prompt: "You are researching [FACET] for [FEATURE].\n\nRead CLAUDE.md first, then:\n1. Read actual source code at [FILE_PATHS]\n2. Document findings per the template\n3. Return your findings as text in your final assistant message (do NOT write a report file — the leader persists it)"
 })
@@ -236,10 +237,10 @@ message**, and the **leader** writes them to the shared directory (see Step 5). 
   per-round findings itself so there are durable artifacts across rounds.
 - Code files written by execution-swarm teammates (`/swarm`) are unaffected — that block
   targets report-style files only. Execution swarms still commit code on the shared branch
-  (no worktrees) per "Multi-agent work" in CLAUDE.md.
+  (no worktrees) per "Multi-agent work" in `~/.dotfiles/agents/AGENTS.md`.
 
 The execution swarm (`/swarm`) is a different shape entirely — it MUST use shared
-branch (same-branch, no worktrees) per "Multi-agent work" in CLAUDE.md.
+branch (same-branch, no worktrees) per "Multi-agent work" in `~/.dotfiles/agents/AGENTS.md`.
 
 ### Step 4: Monitor and Collect
 

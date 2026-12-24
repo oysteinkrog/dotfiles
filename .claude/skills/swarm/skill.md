@@ -334,6 +334,7 @@ Agent({
   subagent_type: "general-purpose",
   name: "swarm-$BEAD_ID",
   team_name: TEAM_NAME,
+  model: "<sonnet, or opus for a complex bead or a security fix>",
   run_in_background: true,
   prompt: "<teammate template from A.4 with {BEAD_ID} already bound>"
 })

@@ -1,6 +1,6 @@
 ---
 name: local-tools
-description: Small local command-line tools on this WSL1 machine that are not obvious from the shell. Covers selective git hunk staging (git-hunks, git-addmatch), the Windows clipboard bridge (cfclip), filename search (rgg), the Obsidian CLI, the Google Workspace CLI (gog), and skill source management (skills-sync). Use when staging part of a file, making a partial commit, copying file contents to the Windows clipboard, finding a file by name, driving Obsidian from the command line, reading or writing Google Drive, Docs, Sheets, Gmail or Calendar from the shell, or installing and updating external skill repos.
+description: Small local command-line tools that are not obvious from the shell. Covers selective git hunk staging (git-hunks, git-addmatch), the Windows clipboard bridge (cfclip), filename search (rgg), the Obsidian CLI, the Google Workspace CLI (gog), and skill source management (skills-sync). Use when staging part of a file, making a partial commit, copying file contents to the Windows clipboard, finding a file by name, driving Obsidian from the command line, reading or writing Google Drive, Docs, Sheets, Gmail or Calendar from the shell, or installing and updating external skill repos.
 ---
 
 # Local tools
