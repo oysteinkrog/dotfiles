@@ -517,7 +517,8 @@ While a question is open, continue the work that does not depend on the answer.
 | **Total, Phases 1-9 and 12** | **103** | |
 | Optional audit (Phase 10, and Phase 11's rewrites and oracles) | 18 | Opus (16) + Astra (2) |
 
-Phase 4's 8 optional doc agents, repeated rounds and tiebreaks come on top. Include them in the
+Phase 4's 8 optional doc agents, repeated rounds, tiebreaks and the extra runs for a review that
+must be split come on top. Include them in the
 maximum you ask for.
 
 ## Artifacts
