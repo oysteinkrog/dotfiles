@@ -98,9 +98,11 @@ Scale team size to match uncertainty and facet count, not raw complexity.
 | Size | When | Role Pattern |
 |------|------|-------------|
 | 1 (Explore) | Targeted research on one subsystem | Single deep dive |
+| 4 + 1 (Astra runs) | Final verification | 4 verifiers + 1 oracle |
 | 6 | Doc updates, bead creation/rewriting, applying known changes | 1-2 epics per agent |
+| 6 (Astra runs) | Review (default) | 1 lens per run, at most 4 at once |
 | 8 | Foundry doc updates, bead hardening with specific fixes | 1 doc/fix-category per agent |
-| 10 | Research, design, review, audit, final verification | 1 facet/lens per agent |
+| 10 | Research, design, audit | 1 facet per agent |
 | 20 | Deep impl planning (only for large features, 10+ subsystems) | 10 phase + 5 cross-cut + 3 integration + 2 risk |
 
 **Scaling rule:** Match team to facet count. If you can name 10 distinct facets, use 10.
@@ -112,26 +114,28 @@ If only 6, use 6. Never pad with redundant roles — produces duplicate findings
 Phase 1:  10 agents (map code)
 Phase 2:  10 agents (map landscape — same size, different abstraction)
 Phase 3:  10 agents (design — same size, now proposing solutions)
-Phase 4:   8+2 (doc updates + oracle validation)
+Phase 4:   2 rounds of 2 Astra + 1 Opus (oracle validation), plus 8 optional doc agents
 Phase 5:  20 agents (maximum — deepest planning, most facets)
 Phase 6:  6 Astra runs (review, one lens each)
 Phase 7:   6 Astra runs (general review, broader roles)
 Phase 8:   6 agents (bead creation — 1-2 epics each)
-Phase 9:  10→2→8→10 (hardening — VARIES per round)
+Phase 9:   6→2→8→5 (hardening, varies per round)
 ```
 
 **Key insight:** Team size VARIES by phase. 20 is the planning maximum, not the default.
-Review rounds use 10 (one per lens). Creation/application uses 6-8.
+Review rounds use 6 Astra runs by default (one per lens). Creation/application uses 6-8.
 
 ### Spawning
 
-Use the built-in `Agent` tool. Send ONE leader message with N `Agent` tool calls so
+Review and verify phases are bounded Astra runs, at most 4 at once: follow `/swarm-review`.
+Oracle phases follow `/swarm-oracle`. For the other phases, use the built-in `Agent` tool. Send ONE leader message with N `Agent` tool calls so
 they run concurrently. Use `run_in_background: true` for long-running teammates and
 give each a distinct `name` + shared `team_name`.
 
 ```
 Agent({ subagent_type: "general-purpose", name: "<facet-slug>",
-        team_name: "<feature>", run_in_background: true,
+        team_name: "<feature>", model: "<the model the phase names>",
+        run_in_background: true,
         prompt: "<self-contained prompt>" })
 ```
 
@@ -168,7 +172,7 @@ assumptions; review lanes cover breadth.
 
 ### Oracle Session Structure
 
-ALWAYS use FOR + AGAINST stances. Never two neutrals (produces bland agreement).
+Use FOR + AGAINST stances. Two neutral prompts tend to agree blandly with the proposal.
 
 Use `/swarm-oracle`. It runs the FOR and AGAINST stances as two Astra runs (Codex CLI),
 and holds the stance prompts, the Opus cross-provider check and the
@@ -188,7 +192,7 @@ supported findings, including zero, and to say why zero would be surprising. A s
 below 7 means a fundamental rethink. A 9+ with no challenge to the work is suspicious:
 check that the oracle actually pushed back.
 
-**CRITICAL pre-flight:** Before an oracle or review phase, confirm `codex` is on PATH
+**Pre-flight:** Before an oracle or review phase, confirm `codex` is on PATH
 and logged in. The Opus run needs only the
 `claude` CLI, and the Neon tiebreaker needs PAL. If a call fails, use the documented fallback,
 name the model that answered, and report the validation as not done if no oracle answered.
@@ -275,10 +279,10 @@ Fix every issue you find. Do NOT assume prior reviewers caught anything.
 ### When in the Pipeline
 
 Fresh-eyes is Round 3 of the hardening loop (Phase 9):
-1. Round 1: Review (mostly Sonnet, agents familiar with the plan)
+1. Round 1: Review (6 Astra runs, one lens each)
 2. Round 2: Oracle validation (Astra, adversarial)
 3. **Round 3: Fresh-eyes hardening (NEW agents, no history)**
-4. Round 4: Final correctness (can reuse Round 1 agents)
+4. Round 4: Final correctness (4 Astra verifiers + 1 Astra oracle)
 
 ---
 
@@ -439,7 +443,7 @@ Output: decisions + rationale + new beads needed.
 | 3 | Redundant reviewer roles | Assign distinct lenses, zero overlap |
 | 4 | Stale context in fresh-eyes round | Only current state + original reqs, no history |
 | 5 | Beads before oracle validation | Oracle after design, before beads |
-| 6 | No convergence tracking | Track issue count per round, stop at zero CRITICAL/HIGH |
+| 6 | No convergence tracking | Track issue count per round, stop at zero logic/correctness and zero CRITICAL/HIGH issues |
 | 7 | Monolithic beads (5+ files) | Split to 1-3 files during creation |
 | 8 | All beads same priority | Two-track labeling after Phase 8 |
 | 9 | Round findings never committed | The leader commits each round's findings |
@@ -455,7 +459,7 @@ Never auto-advance without confirmation.
 ```
 [ ] Phase 1-2: Research (10+10 agents) → research summary
 [ ] Phase 3: Design (10 agents) → design doc
-[ ] Phase 4: Oracle (2 Astra FOR/AGAINST) → corrections applied
+[ ] Phase 4: Oracle (2 rounds: 2 Astra FOR/AGAINST + 1 neutral Opus) → corrections applied
 [ ] Phase 5: Impl Planning (20 agents) → 20 plan docs
 [ ] Phase 6-7: Review (6+6 Astra runs) → findings fixed
 [ ] Phase 8: Bead Creation (6 agents) → beads with ACs
@@ -485,12 +489,12 @@ Never auto-advance without confirmation.
 | Design | 10 | Opus |
 | Oracle (2 rounds) | 6 | Astra + Opus at xhigh (+ Neon tiebreak) |
 | Planning | 20 | Opus |
-| Review (2 rounds) | 16 | Astra |
+| Review (2 rounds) | 12 | Astra |
 | Bead creation | 6 | Opus |
-| Hardening (4 rounds) | 30 | Astra (review, verify) + Sonnet (fixes) |
+| Hardening (4 rounds) | 21 | Astra (review, verify) + Sonnet (fixes) |
 | Oracle (2 rounds) | 4 | Astra (bead check, no Opus) |
 | Final pass | 4 + 1 | Astra |
-| **Total** | **~115** | |
+| **Total** | **~104** | |
 
 ## Artifacts
 
@@ -510,7 +514,7 @@ foundation/product/features/
 | `/swarm-prd` | Pre-pipeline | Generate PRD from feature description |
 | `/swarm-pipeline` | Orchestrator | Full research→design→beads pipeline |
 | `/swarm-agents` | Any phase | Spin up N parallel research/design/review agents |
-| `/swarm-review` | Review | 10-lens multi-perspective review |
+| `/swarm-review` | Review | 6 review lenses by default, chosen from 10 |
 | `/swarm-oracle` | Validation | FOR/AGAINST Astra oracle consensus |
 | `/swarm-oracle-review` | Validation | Combined oracle + hardening loop |
 | `/swarm-hardening` | Quality | 4-round iterative hardening |

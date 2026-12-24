@@ -22,7 +22,11 @@ with a registry of named projects, each identified by a short **tag** (e.g. `pho
 `ci-flakes`). Each project is its own worktree directory, letting the user (and agents)
 work on multiple branches of the same repo simultaneously.
 
-This is the **rust rewrite** (source: `/c/work/grove`, binary `grove 0.1.x`). It
+Paths below are for the Linux desktops. On the WSL1 machine the same folders are
+`/c/work/grove` and `/c/work/desktop`, and the weekly audit is the Windows Task Scheduler
+task `grove-gc-weekly`.
+
+This is the **rust rewrite** (source: `~/projects/grove`, binary `grove 0.1.x`). It
 replaced an older Python script that lived at `~/.dotfiles/bin/grove` — that binary,
 its `~/.config/grove/config.json`, and the `dt-`-prefixed directory layout are all
 retired. Do not follow docs or memories that reference them.
@@ -35,7 +39,7 @@ retired. Do not follow docs or memories that reference them.
   `default_base`, `issue_prefix`, optional `launch` block (terminal, shell command).
   A `default_repo` key picks which repo `--repo` defaults to.
 - **Per-repo registry**: `<work_dir>/.grove/registry.json` — e.g.
-  `/c/work/desktop/.grove/registry.json`. Contains `schema_version` and a `projects`
+  `~/work/desktop/.grove/registry.json`. Contains `schema_version` and a `projects`
   map keyed by tag: `path`, `branch`, `base`, `created`, `issue`, `frozen`.
   There is no separate per-repo `config.json`; repo-level settings live in
   `repos.json` alongside the path. (The project README describes a
@@ -52,7 +56,7 @@ retired. Do not follow docs or memories that reference them.
 ## Worktree Layout
 
 ```
-/c/work/desktop/
+~/work/desktop/
   master/              # main repo checkout (registry's main_repo)
   phonecam/             # worktree for "phonecam" project
   ci-flakes/             # worktree for "ci-flakes" project
@@ -111,7 +115,7 @@ real cwd).
 
 ### `grove done` — read this before ever calling it
 
-Verified against `/c/work/grove/src/cli/done.rs`:
+Verified against `~/projects/grove/src/cli/done.rs`:
 
 - Without `--force`, `done` refuses if the worktree is dirty for **any** reason,
   including **untracked files** — not just modified tracked files. A single
@@ -159,8 +163,8 @@ Do not run `grove list`. Use `grove path <tag>` for one project, or
 `git -C <repo>/master worktree list --porcelain` for all of them.
 
 By default `grove list`, `--short` and `--json` scan git status for every project.
-On WSL1 that takes 17+ minutes and pins CPU cores. The source
-(`/c/work/grove/src/cli/list.rs`) and `grove list --help` say `--no-status` skips
+That is slow and pins CPU cores (17+ minutes on the old WSL1 setup). The source
+(`~/projects/grove/src/cli/list.rs`) and `grove list --help` say `--no-status` skips
 the scan in every output mode. The rule above still holds.
 
 `grove path <tag>` and `grove cd <tag>` are both fast, single-lookup commands
@@ -183,7 +187,7 @@ status computation.
    (issue-tracked work) or `grove fork [<src>] <tag>` (branching off an existing
    worktree). Both register the worktree in `registry.json` so `grove done` can
    clean it up later. Never run raw `git worktree add` or `git clone` to create a
-   new working copy under a grove-managed `work_dir` (e.g. `/c/work/desktop`) —
+   new working copy under a grove-managed `work_dir` (e.g. `~/work/desktop`) —
    an unregistered directory is invisible to `grove list`/`done` and becomes
    exactly the kind of untracked sprawl grove exists to prevent.
 2. **Finish with `grove done <tag>`** (through the lock command in "Lane delete command" above, after 22:00), not manual `git worktree remove`. Commit
@@ -215,7 +219,7 @@ status computation.
      judgment call about intent), `grove gc` can be aggressive there in a way
      it never could be for a bare top-level `work_dir/<tag>`.
 4. **Raw scratch clones go under `<work_dir>/.scratch/` or the session
-   scratchpad (`/tmp/claude-*`).** The user-level PreToolUse hook
+   scratchpad (under `/var/tmp/claude/`, never in `/tmp`).** The user-level PreToolUse hook
    `grove-worktree-guard.sh` blocks raw `git worktree add`, `git clone` and
    `gh repo clone` that target a grove `work_dir`, and allows those two
    places. Clones under `.scratch/` have no registry entry and no
@@ -240,17 +244,12 @@ prompt-or-report only and non-worktree dirs are always report-only. Every
 destructive path re-checks dirty/unpushed state itself, applies a 48h
 liveness guard (mtime, `/proc/*/cwd`), and logs
 branch deletions to `.archive/deleted-branches.txt`. A full dry-run over
-~90 worktrees takes ~8 minutes of drvfs I/O — schedule away from builds,
-and note it compares against local remote-tracking refs (it never fetches).
+~90 worktrees takes about 7 minutes (2026-12-20). Schedule it away from builds.
+It compares against local remote-tracking refs (it never fetches).
 
-**Weekly scheduled audit**: Windows Task Scheduler task `grove-gc-weekly`
-(Sundays 06:00) runs `wsl.exe -d Ubuntu-24.04 -e bash -lc
-/c/users/oystein/.dotfiles/bin/grove-gc-weekly.sh` (the `-d` pin keeps
-the task on the distro the grove binary was built for, even if the
-default distro changes), which writes
-`/c/work/desktop/.grove/gc-report-<date>.txt` and appends one JSON trend
-line (worktree/unregistered/.scratch counts, `.archive` size) to
-`/c/work/desktop/.grove/gc-history.jsonl`. Report-only; it never deletes.
-Manage with `schtasks /Query|/Run|/Delete /TN grove-gc-weekly` (via
-`cmd.exe`). Watch the trend line: a rising unregistered count means agents
+**Weekly scheduled audit**: the systemd user timer `grove-gc.timer` (Sundays
+06:00, plus up to 15 minutes; a missed run starts later) runs
+`~/bin/grove-gc-report`, which writes the output of
+`grove gc --dry-run` to `<work_dir>/.grove/gc-report-<date>.txt`. Report-only;
+it never deletes. Watch the reports: a rising unregistered count means agents
 are bypassing grove again.
