@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily cleanup of /var/tmp/claude
+Description=Daily list of big old folders in /var/tmp/claude
 
 [Timer]
 OnCalendar=*-*-* 22:30:00
