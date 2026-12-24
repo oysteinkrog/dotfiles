@@ -5,8 +5,9 @@
 # days. This script exports every complete UTC day into its own SQLite file on
 # the VPS, compresses it there, streams it to the NAS through the home desktop,
 # verifies it and records it in a manifest on the NAS. Weekly it also stores a
-# full .backup of aiolos.db and a snapshot of the observe.db tables that are
-# never pruned (sessions and friends).
+# full copy of aiolos.db, without its login tokens, and a snapshot of the
+# observe.db tables that are never pruned (sessions and friends). The logins have
+# their own encrypted copy: aiolos-login-export.
 #
 # Usage:
 #   aiolos-archive run          archive every missing day (oldest first), weekly
@@ -165,10 +166,30 @@ archive_day() {
 # ---------------------------------------------------------------------------
 read -r -d '' REMOTE_WEEKLY <<'REMOTE' || true
 set -euo pipefail
+umask 077
 STAMP=$1; DIR=$2; LEVEL=$3
 OBS=/root/.config/aiolos/observe.db; AIO=/opt/aiolos/data/aiolos.db
+# Empty the login columns of the copy $1, then look for the old values in the
+# file. secure_delete overwrites the freed bytes with zeros. The values go to
+# grep through a pipe: they are in no command line and in no output.
+blank_logins() {
+  local copy=$1 old rc=0
+  old=$(sqlite3 "$copy" "SELECT v FROM (SELECT api_key AS v FROM accounts UNION SELECT refresh_token FROM accounts UNION SELECT access_token FROM accounts UNION SELECT verifier FROM oauth_sessions) WHERE length(v) >= 16") || return 1
+  sqlite3 -bail "$copy" >/dev/null <<'SQL' || return 1
+PRAGMA journal_mode=MEMORY;
+PRAGMA secure_delete=ON;
+BEGIN IMMEDIATE;
+UPDATE accounts SET api_key=NULL, refresh_token='', access_token=NULL;
+UPDATE oauth_sessions SET verifier='';
+COMMIT;
+SQL
+  [ -n "$old" ] || return 0
+  LC_ALL=C grep -a -q -F -f <(printf '%s\n' "$old") "$copy" || rc=$?
+  # 1 = nothing found. 0 = a login is still there. Anything else = grep failed.
+  [ "$rc" = 1 ] || { echo "weekly: a login is still in the copy, or the check failed (rc=$rc)" >&2; return 1; }
+}
 PRUNED="traces trace_decisions trace_agents hook_events quota_snapshots routing_snapshots pool_budget_calibration session_mappings entity_names"
-mkdir -p "$DIR"; cd "$DIR"
+mkdir -p "$DIR"; chmod 700 "$DIR"; cd "$DIR"
 A=aiolos-db-$STAMP.sqlite; O=observe-unpruned-$STAMP.sqlite
 if [ ! -s "$A.zst" ]; then
   # Raw copies of earlier days are left when a run is cut off. The finished
@@ -177,6 +198,7 @@ if [ ! -s "$A.zst" ]; then
   # Not .backup: it starts over each time aiolos writes, so on 2026-12-23 and
   # 12-24 it never ended. VACUUM INTO reads one fixed state in a single pass.
   timeout 2h nice -n 19 ionice -c3 sqlite3 "file:$AIO?mode=ro" "VACUUM INTO '$A'"
+  blank_logins "$A" || { rm -f "$A"; exit 1; }
   nice -n 19 ionice -c3 zstd -q -T1 --long=27 -"$LEVEL" "$A" -o "$A.zst.tmp"
   echo "aiolos_raw=$(stat -c %s "$A")"
   rm -f "$A"; mv "$A.zst.tmp" "$A.zst"
@@ -213,13 +235,15 @@ run_weekly() {
   stamp=$(date -u +%F)
   log "weekly $stamp: aiolos.db backup + observe unpruned snapshot on VPS"
   out=$(vps bash -s -- "$stamp" "$VPS_TMP" "$WEEKLY_LEVEL" <<<"$REMOTE_WEEKLY") || die "weekly: VPS step failed"
-  while read -r line; do
+  # The list comes in on fd 3: the ssh calls in the loop read stdin, and took the
+  # rest of the list with them, so only the first file ever reached the NAS.
+  while read -r line <&3; do
     case $line in file=*) ;; *) continue ;; esac
     read -r f size sha <<<"${line#file=}"
     stream_to_nas "$VPS_TMP/$f" "$ARCH/weekly/$f" "$size" "$sha" || die "weekly: transfer of $f failed"
     vps "rm -f '$VPS_TMP/$f'"
     log "weekly: stored $f ($size bytes)"
-  done <<<"$out"
+  done 3<<<"$out"
   log "weekly $stamp: $(grep -v '^file=' <<<"$out" | tr '\n' ' ')"
   printf 'weekly-%s\t%s\n' "$stamp" "$(tr '\n' ' ' <<<"$out")" | ssh -o BatchMode=yes "$NAS_SSH" "cat >> '$ARCH/weekly/manifest.tsv'"
 }
