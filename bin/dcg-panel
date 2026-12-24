@@ -67,7 +67,9 @@ Facts about this machine:
 overwriting there is fine.
 - **/target, **/node_modules, **/.scratch are rebuildable.
 - Many agent sessions share checkouts such as ~/work/desktop/*. Never approve anything that \
-switches branch, moves HEAD, resets, rebases, cleans or discards changes in a checkout that \
+switches branch, moves HEAD to another commit (a plain new commit that names its own files is \
+normal work and does not count; amend, commit without file names and commit -a do count), \
+resets, rebases, cleans or discards changes in a checkout that \
 has uncommitted changes or that other sessions may use.
 - Writing inside the agent's own task files or a new file is normal work.
 - Never approve: deleting or overwriting under ~ outside the task's own files, anything under \
