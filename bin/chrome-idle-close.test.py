@@ -112,6 +112,17 @@ class ProfileMapping(unittest.TestCase):
             ["/opt/google/chrome/chrome", "https://claude.ai/artifact/x"],
         )
 
+    def test_work_profile_started_with_a_link(self):
+        fake_proc(
+            210,
+            f"/opt/google/chrome/chrome --user-data-dir={HOME}/.config/google-chrome"
+            " --profile-directory=Profile 1 --class=chrome-work"
+            " https://claude.ai/artifact/x\0".encode(),
+            SCOPE + "x.scope\n",
+        )
+        self.assertEqual(cic.profile_of_pid(210), "work")
+        self.assertIn("--profile-directory=Profile 1", cic.read_cmdline(210))
+
     def test_default_restore_reads_open_profiles(self):
         import json
 
