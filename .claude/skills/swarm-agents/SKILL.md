@@ -55,8 +55,8 @@ overrides. The model table below is a prompt-level convention, not a setting.
 | Task | Model |
 |------|-------|
 | Lookup, classify, list files, check one fact, format output | `haiku` |
-| Search, grep, read and summarise, explore, mechanical edits, bead work with a clear spec, running builds and tests | `sonnet` |
-| Writing real code, design, hard debugging, synthesis the leader acts on | `opus` |
+| Search, grep, read and summarise, explore, mechanical edits and mechanical beads (files and exact change given, no new logic, not a security fix), running builds and tests | `sonnet` |
+| Writing real code (most beads), design work, normal debugging, synthesis the leader acts on | `opus` |
 | Decision points and tricky analysis (design choices, root causes, "which approach?", plans, research questions) | Ask Opus 5.6 at effort `xhigh` and Astra (`codex exec -m gpt-6.3-astra`, effort `medium`) in parallel with the same bounded brief (see `/consult-oracles`). If they disagree on something that matters, one Gemini 4 Neon call (PAL `chat`, `gemini-4-neon`) with both answers breaks the tie. Neon also stands in when Opus or Codex fails, then `fable`. Gemini 4 Carbon (fourth, "ultra") only on request |
 | All review and verify work (PR, code, plan, bead, logic, security) | Bounded Codex/Astra runs at effort `medium`, the diff and excerpts pasted in, at most 4 at once. Add Neon only where English text or a design is judged (docs, user-facing text, plain-language, plan or PRD reviews), never to a security review. Fall back to `sonnet` (verify) or `opus` at effort `xhigh` (review) when Codex fails, then `fable` |
 | A whole long-running lane on `fable` | Only for frontier-hard work; say why in the spawn |
@@ -197,7 +197,9 @@ Each bead MUST have:
 ### Step 1: Define Facets
 
 Based on the swarm type and topic, define N facets (one per agent).
-Present facets to user for approval before spawning.
+Choose the facets yourself, post them in one short list, and spawn. Ask the user first only
+if the swarm costs more than the task normally would and no approval covers it yet (an approved
+`/swarm-pipeline` run does), or if they asked to approve the facets.
 
 ### Step 2: Prepare Shared Context
 
@@ -273,7 +275,8 @@ Save synthesis to `foundation/product/features/` or appropriate location.
 
 ### Step 6: Present to User
 
-Present synthesis. User decides next action:
+Inside an approved `/swarm-pipeline` run, post the synthesis and go on as its checklist says.
+For a swarm on its own, present the synthesis. User decides next action:
 - Another swarm round (deeper, different angle)
 - Oracle validation (`/swarm-oracle-review`)
 - Proceed to next pipeline phase
@@ -325,7 +328,7 @@ Your assigned facet: [FACET]
 3. **The leader commits each round's findings.** Agents return text, and the leader
    persists and commits it before the next round
 4. **Synthesis is mandatory** — raw reports are not the deliverable
-5. **User approves facets** before spawning agents
+5. **Post the facets** in one short list before spawning. Step 1 says when to ask first
 6. **Spawn all teammates in a single leader message** (one `Agent` call each, in the
    same response) so they run concurrently, not serially. Bounded Astra runs are the
    exception: at most 4 at once
