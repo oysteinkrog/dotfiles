@@ -712,8 +712,10 @@ all on one desktop.
   `job-system`). Never start R&D work on these machines over plain ssh or as a background
   shell. jobd checks memory, GPU slots and priority, and it keeps the logs.
 - **Data rules still hold.** mizar is a pool host and the home desktop may hold only public or
-  self-generated data. Athlete, research and golf take data stays where the data storage
-  policy allows. jobd refuses to send a tree with take data to a worker that may not hold it.
+  self-generated data, plus the golf test takes committed under `testdata/` in the monorepo
+  (Oystein, 2026-12-24, for the home desktop). No other take may go to home. Athlete, research
+  and other golf take data stays where the data storage policy allows. jobd refuses to
+  send a tree with take data to a worker that may not hold it.
 - **rigel and vega are separate.** They are research servers with their own rules (load
   `research-servers`).
 
