@@ -52,7 +52,7 @@ himself, which always wins.
   say what the document is. "Phonecam Settings Brief", never "The Phone Stays Mounted".
 - **Model the reader.** Track their role and what they know. Do not explain what they
   obviously know, and do not assume they have your tool output or context.
-- **Cut AI tics.** No "Great question!", no rephrasing the prompt. Say something in text when
+- **Cut AI tics.** Start with the substance, without praise or a recap of the question. Say something in text when
   a step changes the plan or needs a decision. The closing summary covers what changed and
   what is left.
 - **Flag uncertainty honestly.** Distinguish verified, inferred and guessed. Say plainly when
@@ -321,10 +321,11 @@ started. Pick by how the work is steered, not by its size:
   runners. That rewrite runs for weeks under its own goal, so it got its own session
   (linux-first-ci). A large project may have several such sessions when each has its own loop
   (the synthetic-data sessions).
-- **Subagents in your session:** a defined piece of work with a clear end (a fix, a review, an
-  investigation, a migration with a known list), even a large one. Run it with your
-  harness's subagent tool (`Agent` or a workflow in Claude Code) and keep the result in your
-  session. Do not start a session for it.
+- **Work in your session:** a defined piece of work with a clear end, even a large one. Do small
+  work yourself (a fix, a lookup, a handful of tool calls). Use your harness's subagent tool
+  (`Agent` or a workflow in Claude Code) for large, independent pieces, such as an investigation
+  across many files or a migration with a known list, and keep the result in your session. Do not
+  start a session for either.
 - **Long jobs go to jobd, not background shells.** A build, render, training run or long
   watch goes through `job submit --detach` (load `job-system`). A background shell or `tail` keeps
   the session alive and blocks freeze and session-reaper.
