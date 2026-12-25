@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ask Astra one question, with its tools and MCP servers off.
+"""Ask Astra one question, with its tools, web search, sub-agents and MCP servers off.
 
   astra-ask FOLDER [--image FILE] [--effort low|medium|high] [--reason TEXT] [--time-limit SECONDS]
 
@@ -26,8 +26,12 @@ MODEL = "gpt-6.3-astra"
 # Used once when Codex says that MODEL "is not supported" for the account.
 OLDER_MODEL = "gpt-6.2-astra"
 
-# Codex features to turn off: the three tools, then the servers from the ChatGPT login and plugins.
-FEATURES_OFF = ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins"]
+# Codex features to turn off: the three tools, the servers from the ChatGPT login and plugins, and
+# the two sub-agent flags. Those two, when on, win over agents.enabled=false.
+FEATURES_OFF = ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "multi_agent", "multi_agent_v2"]
+
+# Codex settings to set. "never" means that nobody can approve a request, also no reviewer model.
+SETTINGS = {"web_search": "disabled", "agents.enabled": False, "approval_policy": "never"}
 
 WARN_BYTES = 240_000  # about 60k tokens
 MAX_BYTES = 1_000_000
@@ -43,6 +47,10 @@ class Stop(Exception):
         self.code = code
 
 
+class CodexFailed(Stop):
+    """Codex ended with an error code."""
+
+
 class Signalled(BaseException):
     """A signal asked this script to stop."""
 
@@ -51,8 +59,10 @@ def say(text):
     print(f"astra-ask: {text}", file=sys.stderr, flush=True)
 
 
-def run(command, folder, seconds, stdin, stdout, stderr):
+def run(command, folder, seconds, stdin, stdout, stderr, enough=None):
     """Run COMMAND in its own process group. Return its exit code, or None at the time limit.
+
+    When ENOUGH() is true, the command is stopped before its end.
 
     The whole group is stopped before this returns, so no child is left.
     """
@@ -68,7 +78,7 @@ def run(command, folder, seconds, stdin, stdout, stderr):
     in_time = False
     try:
         while time.monotonic() < end:
-            if ended():
+            if ended() or (enough and enough()):
                 in_time = True
                 break
             time.sleep(0.05)
@@ -98,7 +108,7 @@ def ask_codex(codex, folder, args):
         if code is None:
             raise Stop(CHECK_FAILED, f"{what} took over {CHECK_SECONDS} seconds")
         if code != 0:
-            raise Stop(CHECK_FAILED, f"{what} ended with code {code} (its text can hold keys, so it is not shown)")
+            raise CodexFailed(CHECK_FAILED, f"{what} ended with code {code} (its text can hold keys, so it is not shown)")
         output.seek(0)
         return output.read().decode("utf-8", "replace")
 
@@ -134,10 +144,73 @@ def features_on(codex, folder, options):
     return still_on
 
 
+def settings_not_set(codex, folder, options):
+    """Return the names in SETTINGS that codex does not report with our value.
+
+    `features list` does not show these. The app server of codex does, as an answer to config/read.
+    """
+    requests = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "astra-ask", "version": "2"}}},
+        {"method": "initialized"},
+        {"id": 2, "method": "config/read", "params": {"includeLayers": False}},
+    ]
+    reader, writer = os.pipe()  # stays open, because codex ends without an answer when it closes
+    try:
+        os.write(writer, "".join(json.dumps(request) + "\n" for request in requests).encode())
+        with os.fdopen(os.memfd_create("codex-output"), "w+b") as output:
+
+            def config():
+                """Return the settings in the answer to request 2, or None while there is no answer."""
+                data = os.pread(output.fileno(), os.fstat(output.fileno()).st_size, 0)
+                for line in data.split(b"\n")[:-1]:  # the last part is not a whole line yet
+                    message = json.loads(line)
+                    if message.get("id") == 2 and "method" not in message:
+                        return message["result"]["config"]
+                return None
+
+            try:
+                run([codex, "app-server", *options], folder, CHECK_SECONDS, reader, output, subprocess.DEVNULL,
+                    enough=lambda: config() is not None)
+                found = config()
+                if found is None:
+                    raise Stop(CHECK_FAILED, "`codex app-server` gave no answer about the settings")
+                wrong = []
+                for name, wanted in SETTINGS.items():
+                    value = found
+                    for part in name.split("."):
+                        value = value.get(part) if value else None
+                    if value != wanted:
+                        wrong.append(name)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise Stop(CHECK_FAILED, "the settings from codex can not be read") from None
+    finally:
+        os.close(reader)
+        os.close(writer)
+    return wrong
+
+
+def refused_options(codex, folder, options):
+    """Return the options in OPTIONS (always pairs) that this codex does not accept."""
+    refused = []
+    for pair in zip(options[::2], options[1::2]):
+        try:
+            ask_codex(codex, folder, ["features", "list", *pair])
+        except CodexFailed:
+            refused.append(" ".join(pair))
+    return refused
+
+
 def options_with_all_off(codex, folder):
     """Return the codex options that turn all off, after codex confirmed that they do."""
     options = [word for name in FEATURES_OFF for word in ("--disable", name)]
-    names = list(server_states(codex, folder, options))
+    options += [word for name, value in SETTINGS.items() for word in ("-c", f"{name}={json.dumps(value)}")]
+    try:
+        names = list(server_states(codex, folder, options))
+    except CodexFailed:
+        refused = refused_options(codex, folder, options)
+        if 0 < len(refused) < len(options) // 2:  # when all fail, the cause is something else
+            raise Stop(CHECK_FAILED, "this Codex version does not accept: " + ", ".join(refused)) from None
+        raise
     if names:
         # One table with quoted names. `mcp_servers.NAME.enabled=false` breaks on a name with a dot.
         table = ",".join(f"{json.dumps(name, ensure_ascii=False)}={{enabled=false}}" for name in names)
@@ -152,6 +225,9 @@ def options_with_all_off(codex, folder):
     still_on = features_on(codex, folder, options)
     if still_on:
         raise Stop(CHECK_FAILED, "codex does not report these as off: " + ", ".join(still_on))
+    wrong = settings_not_set(codex, folder, options)
+    if wrong:
+        raise Stop(CHECK_FAILED, "codex does not report our value for: " + ", ".join(wrong))
     return options, len(names)
 
 
@@ -247,7 +323,7 @@ def ask(args):
         note("the check failed, no model call was made")
         stop.args = (f"{stop}. No model call was made",)
         raise
-    note(f"checked: {count} MCP servers, apps, plugins and the three tools are off")
+    note(f"checked: {count} MCP servers, apps, plugins, the three tools, web search and sub-agents are off")
 
     end = time.monotonic() + args.time_limit
     model, start = MODEL, os.fstat(log).st_size
