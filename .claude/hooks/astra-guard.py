@@ -8,6 +8,9 @@ on 2026-11-01 reviews run that way read 264k to 342k tokens each instead of
 about 60k. High effort used up all three OpenAI accounts in about 90 minutes
 on 2026-10-22.
 
+`astra-ask FOLDER` is the way to call Astra. It turns the tools off itself, and it
+is not a `codex exec`, so it passes. A bare `codex exec` next to it is still checked.
+
 Only a `codex exec` at command position counts, so a brief that quotes the
 command in an echo or heredoc is not blocked. Any parse failure fails open.
 Append `# noqa: astra-guard` for a deliberate exception.
@@ -17,30 +20,18 @@ import json
 import re
 import shlex
 import sys
-from pathlib import Path
 
 # Any Astra version (gpt-6-astra, gpt-6.2-astra, ...), so a model bump keeps the guard.
 ASTRA_RE = re.compile(r"gpt-[0-9][0-9.]*-astra")
 
 
-def astra_model():
-    """The Astra version to name in the advice. The hook must work without the file."""
-    try:
-        models = json.loads((Path.home() / ".dotfiles/agents/models.json").read_text())
-        return models["models"]["oracle-astra"]["id"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return "gpt-6.3-astra"
-
-
-# The recipe in agents/AGENTS.md, "Every Astra call uses the bounded command".
+# The recipe in the consult-oracles skill, "Bounded Astra run". astra-ask knows the model.
 FOLDER = "/var/tmp/claude/astra/<session>-<task>-<n>"
 BOUNDED = (
     f"1. mkdir {FOLDER}\n"
     "     (a new name each time, written out in full, no mktemp and no -p)\n"
     f"  2. Put the prompt, the diff and the files in {FOLDER}/prompt.md\n"
-    f"  3. cd {FOLDER} && timeout 900 codex exec -m ASTRA_MODEL \\\n"
-    "       -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \\\n"
-    "       --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md"
+    f"  3. astra-ask {FOLDER}"
 )
 WRAPPERS = {"timeout", "nohup", "env", "nice", "ionice", "time", "command", "exec"}
 
@@ -158,9 +149,9 @@ def main():
     sys.stderr.write(
         "BLOCKED: unbounded Astra call: " + "; ".join(sorted(set(found))) + ".\n\n"
         "Put the diff and every file Astra needs into prompt.md (about 60k tokens),\n"
-        "then run it from a folder that holds only the prompt, with the tools off.\n"
+        "in a folder that holds only the prompt. astra-ask runs it with the tools off.\n"
         "One Bash call per step:\n\n"
-        f"  {BOUNDED.replace('ASTRA_MODEL', astra_model())}\n\n"
+        f"  {BOUNDED}\n\n"
         "Why: with tools on, reviews read 264k to 342k tokens each (2026-11-01).\n"
         "Rule source: ~/.dotfiles/agents/AGENTS.md, model table. For a deliberate exception\n"
         "append `# noqa: astra-guard` and say why.\n"
