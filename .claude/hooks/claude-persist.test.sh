@@ -5,6 +5,7 @@
 # Run: bash ~/.dotfiles/.claude/hooks/claude-persist.test.sh
 # CLAUDE_PERSIST_SH=<path> tests another copy of the script.
 set -uo pipefail
+export SHELL=/bin/bash   # `script -c` uses it, and fish has no `exec -a`
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT=${CLAUDE_PERSIST_SH:-$HERE/claude-persist.sh}
 mkdir -p /var/tmp/claude; ROOT=$(mktemp -d /var/tmp/claude/claude-persist-test.XXXXXX)
@@ -26,6 +27,10 @@ setup() {
   mkdir -p "$H/projects/life" "$H/work/life" "$H/projects/xpeng" "$H/.claude/sessions" \
            "$S/sessions" "$T/hooks"
   cp "$SCRIPT" "$T/hooks/claude-persist.sh"
+  # terminal_runs_claude looks at every process of the PC. The copy looks in $T/proc instead, so
+  # that a real Claude in a terminal does not change the result. A test adds its own process there.
+  mkdir "$T/proc"
+  sed -i "s#for p in /proc/\[0-9\]\*; do#for p in $T/proc/[0-9]*; do#" "$T/hooks/claude-persist.sh"
   cat > "$T/hooks/claude-persist-resume.py" <<EOF
 import json, os
 r = "$T/rename"
@@ -498,6 +503,8 @@ HC_TERMINAL_ID=t1 script -qfc "exec $T/claude/versions/9.9.9 -c 'sleep 60; :'" /
 cpid=""; for _ in $(seq 50); do cpid=$(pgrep -f "^$T/claude/versions/9.9.9" | head -1); [ -n "$cpid" ] && break; sleep 0.1; done
 entry el1 "$H/projects/life" null "$NEW"
 f=$(ls "$S/sessions/"el1@*.json); jq --argjson p "$cpid" '.pid = $p | .hc = {terminal:"t1"}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+ln -s "/proc/$cpid" "$T/proc/$cpid"
+check "the copy looks only at the processes of this test" '[ "$(grep -c "for p in $T/proc/" "$T/hooks/claude-persist.sh")" = 1 ]'
 snap13() { PATH=$T/bin:$PATH HOME=$H XDG_STATE_HOME=$T/state CLAUDE_PERSIST_MUX_ID=$NEW CLAUDE_PERSIST_HC_BIN=/nonexistent \
   bash "$T/hooks/claude-persist.sh" snapshot ${1:-} > /dev/null 2> "$T/err"; rc=$?; }
 echo '{"sessionId":"el1"}' > "$H/.claude/sessions/$cpid.json"; snap13 --check

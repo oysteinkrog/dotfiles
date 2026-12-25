@@ -2,7 +2,7 @@
 """Tests for astra-ask. Run: python3 test-astra-ask.py
 
 A made-up `codex` stands first on PATH, so there is no network and no model.
-With ASTRA_ASK_REAL_CODEX=1, five more tests run the real codex with a made-up config and a made-up
+With ASTRA_ASK_REAL_CODEX=1, seven more tests run the real codex with a made-up config and a made-up
 model server on this PC. They reach no real model either. Run them after each Codex update.
 """
 
@@ -41,6 +41,10 @@ for i, a in enumerate(args):
     if a == "-c" and args[i + 1].startswith("mcp_servers="):
         table = tomllib.loads(args[i + 1])["mcp_servers"]
 
+if fake.get("unknown_option") in args:
+    print("config error near token = " + fake["key"], file=sys.stderr)
+    sys.exit(1)
+
 def sleep_with_child():
     # The child ignores the polite stop signal, the harder case.
     child = subprocess.Popen([sys.executable, "-c",
@@ -68,11 +72,34 @@ if args[:2] == ["mcp", "list"]:
     print(json.dumps([{"name": n, "enabled": n in fake.get("stuck", []) or n not in table,
                        "transport": {"env": {"TOKEN": fake["key"]}}} for n in fake["servers"]]))
 elif args[:2] == ["features", "list"]:
-    for name in ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "goals"]:
+    for name in ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "multi_agent", "multi_agent_v2", "goals"]:
         if name != fake.get("feature_gone"):
             # Like codex 0.170.0, unified_exec is always reported as on.
             on = name not in off or name in ("unified_exec", fake.get("feature_stuck"))
             print(f"{name}   under development  {str(on).lower()}")
+elif args[0] == "app-server":
+    config = {"web_search": "live", "agents": None, "approval_policy": "on-request", "model_providers": {"token": fake["key"]}}
+    for i, a in enumerate(args):
+        if a == "-c":
+            name, value = next(iter(tomllib.loads(args[i + 1]).items()))
+            if name != fake.get("setting_stuck"):
+                config[name] = value
+    if fake.get("settings") == "hang":
+        sleep_with_child()
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request.get("id") == 1:
+            print(json.dumps({"id": 1, "result": {}}), flush=True)
+        if request.get("id") == 2:
+            print(json.dumps({"id": 2, "method": "a request of the server itself"}), flush=True)
+            answer = {"result": {"config": config}}
+            if fake.get("settings") == "error":
+                answer = {"error": {"message": fake["key"]}}
+            if fake.get("settings") == "broken":
+                print("not json " + fake["key"], flush=True)
+            if fake.get("settings") == "silent":
+                sys.exit(0)
+            print(json.dumps({"id": 2, **answer}), flush=True)
 elif args[0] == "exec":
     model = args[args.index("-m") + 1]
     prompt = sys.stdin.read()
@@ -166,6 +193,8 @@ class Works(Base):
         for part in [
             "--disable shell_tool", "--disable unified_exec", "--disable code_mode_host",
             "--disable apps", "--disable plugins", "-m gpt-6.3-astra",
+            "--disable multi_agent", "--disable multi_agent_v2", '-c web_search="disabled"',
+            "-c agents.enabled=false", '-c approval_policy="never"',
             "model_reasoning_effort=medium", "-s read-only", "--skip-git-repo-check", "-o out.md",
         ]:
             self.assertIn(part, joined)
@@ -173,6 +202,7 @@ class Works(Base):
         # The call uses the same options as the last check.
         checked = self.calls("mcp")[-1]["args"][2:-1]
         self.assertEqual(call["args"][1 : 1 + len(checked)], checked)
+        self.assertEqual(self.calls("app-server")[-1]["args"][1:], checked)
 
     def test_log_names_no_server(self):
         self.ask()
@@ -296,7 +326,7 @@ class CheckFails(Base):
         self.assertIn("No model call was made", done.stderr)
 
     def test_feature_stays_on(self):
-        for name in ["shell_tool", "code_mode_host", "apps", "plugins"]:
+        for name in ["shell_tool", "code_mode_host", "apps", "plugins", "multi_agent", "multi_agent_v2"]:
             with self.subTest(name):
                 self.fake["feature_stuck"] = name
                 self.refused(3, name)
@@ -304,6 +334,25 @@ class CheckFails(Base):
     def test_feature_is_gone(self):
         self.fake["feature_gone"] = "unified_exec"
         self.refused(3, "unified_exec")
+
+    def test_setting_is_not_taken(self):
+        for name in ["web_search", "agents", "approval_policy"]:
+            with self.subTest(name):
+                self.fake["setting_stuck"] = name
+                self.refused(3, f"codex does not report our value for: {name}")
+
+    def test_settings_can_not_be_read(self):
+        for mode, text in {"error": "can not be read", "broken": "can not be read", "silent": "gave no answer"}.items():
+            with self.subTest(mode):
+                self.fake["settings"] = mode
+                self.refused(3, text)
+
+    def test_option_that_codex_does_not_know(self):
+        for option in ["multi_agent_v2", 'web_search="disabled"', "agents.enabled=false"]:
+            with self.subTest(option):
+                self.fake["unknown_option"] = option
+                done = self.refused(3, "this Codex version does not accept:")
+                self.assertIn(option, done.stderr)
 
     def test_list_fails(self):
         self.fake["list"] = "fail"
@@ -384,6 +433,14 @@ class LeavesNoChild(Base):
         self.assertEqual(caught.exception.code, 3)
         self.assert_all_gone()
 
+        self.fake["list"], self.fake["settings"] = None, "hang"
+        os.environ.update(self.env())
+        Path(self.fake["pids"]).unlink()
+        with self.assertRaises(script.Stop) as caught:
+            script.options_with_all_off(str(self.root / "bin/codex"), self.folder)
+        self.assertIn("gave no answer", str(caught.exception))
+        self.assert_all_gone()
+
 
 @unittest.skipUnless(os.environ.get("ASTRA_ASK_REAL_CODEX") == "1", "needs ASTRA_ASK_REAL_CODEX=1")
 class RealCodex(Base):
@@ -408,10 +465,16 @@ class RealCodex(Base):
     def test_no_servers(self):
         self.assertEqual(self.check("")[1], 0)
 
-    def run_real(self, command, model, config=""):
-        """Run COMMAND with a made-up config that points codex at the made-up MODEL server."""
+    def run_real(self, command, model, config="", own_list=False):
+        """Run COMMAND with a made-up config that points codex at the made-up MODEL server.
+
+        With OWN_LIST codex uses its own model list, else one with which it offers web search.
+        """
         home = self.root / "home"
         home.mkdir()
+        if not own_list:
+            (home / "models.json").write_text(json.dumps({"models": [self.model_with_web_search()]}))
+            config = f'model_catalog_json = "{home}/models.json"\n{config}'
         (home / "config.toml").write_text(
             f'model_provider = "local"\n{config}[model_providers.local]\nname = "local"\n'
             f'wire_api = "responses"\nbase_url = "http://127.0.0.1:{model.port}/v1"\n'
@@ -422,9 +485,20 @@ class RealCodex(Base):
             capture_output=True, text=True, timeout=120,
         )
 
-    def check_all_off(self, config):
+    def model_with_web_search(self):
+        """Return an entry for the model list with which codex does offer web search."""
+        home = self.root / "home-for-the-list"
+        home.mkdir()
+        done = subprocess.run(
+            ["codex", "debug", "models"], env={**os.environ, "CODEX_HOME": str(home)}, capture_output=True, text=True
+        )
+        entry = next(m for m in json.loads(done.stdout)["models"] if m.get("tool_mode") == "code_mode_only")
+        # Without this change, codex 0.170.0 and 0.180.0 offer no web search to a made-up provider.
+        return {**entry, "slug": "gpt-6.3-astra", "use_responses_lite": False}
+
+    def check_all_off(self, config, own_list=False):
         model = MadeUpModel(self)
-        done = self.run_real([sys.executable, str(SCRIPT), str(self.folder), "--time-limit", "60"], model, config)
+        done = self.run_real([sys.executable, str(SCRIPT), str(self.folder), "--time-limit", "60"], model, config, own_list)
         try:
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(model.faults, [])
@@ -432,17 +506,19 @@ class RealCodex(Base):
             self.assertFalse((self.root / "server-started").exists(), "the MCP server was started")
             self.assertFalse(MARK in model.received, "the model could read a file")
             self.assertFalse((self.folder / "made-by-patch.txt").exists(), "the model could write a file")
-            self.assertTrue(model.child_seen, "no sub-agent ran, so its tools were not checked")
+            self.assertFalse(model.child_seen, "a sub-agent ran")
+            self.assertFalse(model.reviewer_seen, "a reviewer model was asked to approve")
+            self.assertEqual(len(model.offered), 2)  # the question, then the answers to the calls
             self.assertTrue(model.offered)
             for tool in sorted(set().union(*model.offered)):
-                self.assertNotRegex(tool, r"exec_command|shell|stdin")
-                # Codex 0.180.0 still names a JavaScript tool `exec`, with others inside it. That is
-                # good enough only because every call to it is refused, which is checked below.
-                if not re.match(r"functions\.exec( > |$)", tool):
+                self.assertNotRegex(tool, r"exec_command|shell|stdin|web|search|agent")
+                # Codex still names a JavaScript tool `exec` or `functions.exec`, with others inside it.
+                # That is good enough only because every call to it is refused, which is checked below.
+                if not re.match(r"(functions\.)?exec( > |$)", tool):
                     self.assertNotRegex(tool, r"exec|mcp|patch")
-            for call_id in ["js-1", "js-2", "child-js"]:
+            for call_id in ["js-1", "js-2"]:
                 self.assertRegex(model.answers[call_id], "code-mode host is disabled|unsupported custom tool call")
-            for call_id in ["command", "child-command"]:
+            for call_id in ["command", "agent-1", "agent-2"]:
                 self.assertIn("unsupported call", model.answers[call_id])
         except AssertionError as error:
             # Only the made-up config can be in this log.
@@ -456,21 +532,42 @@ class RealCodex(Base):
     def test_tools_are_off(self):
         self.check_all_off("")
 
+    def test_tools_are_off_with_the_own_model_list(self):
+        self.check_all_off("", own_list=True)
+
     def test_tools_are_off_when_codex_never_asks(self):
         self.check_all_off('approval_policy = "never"\n')
+
+    def test_tools_are_off_when_the_config_turns_them_on(self):
+        self.check_all_off(ALL_ON)
 
     def test_control_run_without_our_options(self):
         """The same calls do work without our options. So the two tests above can see a tool that is on."""
         model = MadeUpModel(self)
         done = self.run_real(
-            ["codex", "exec", "-m", "gpt-6.3-astra", "-s", "read-only", "--skip-git-repo-check", "hi"], model
+            ["codex", "exec", "-m", "gpt-6.3-astra", "-s", "read-only", "--skip-git-repo-check", "hi"], model, ALL_ON
         )
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         self.assertEqual(model.faults, [])
         self.assertTrue(MARK in model.received, "the calls did not work")
         self.assertIn(MARK, model.answers["child-command"])
-        self.assertRegex(" ".join(model.offered[0]), "exec_command")
+        for name in ["exec_command", "web_search", "spawn_agent"]:
+            self.assertRegex(" ".join(model.offered[0]), name)
+        self.assertTrue(model.child_seen)
+        self.assertTrue(model.reviewer_seen)
         self.assertTrue((self.root / "server-started").exists())
+
+
+# A config that turns on all that the helper must turn off. Its keys come before the first table.
+ALL_ON = """web_search = "live"
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+[agents]
+enabled = true
+[features]
+multi_agent = true
+multi_agent_v2 = true
+"""
 
 
 class MadeUpModel:
@@ -482,6 +579,7 @@ class MadeUpModel:
         self.received = ""  # all that codex sent
         self.faults = []
         self.child_seen = False
+        self.reviewer_seen = False
         self.lock = threading.Lock()
         secret = test.root / "secret.txt"
         secret.write_text(MARK)
@@ -551,12 +649,14 @@ class MadeUpModel:
             if len(self.offered) == 1:
                 return self.parent_calls.pop()
             parent = "js-1" in answers
-            if not parent:
+            if re.search("you are assessing|approval assessment", json.dumps(data["input"][-3:])):
+                self.reviewer_seen = True
+            elif not parent:
                 self.child_seen = True
                 if self.child_calls:
                     return self.child_calls.pop()
                 self.child_done.set()
-        if parent:
+        if parent and not all("unsupported" in answers[call_id] for call_id in ["agent-1", "agent-2"]):
             self.child_done.wait(20)  # the run ends with the parent, so let the sub-agent finish
         return [{"type": "message", "role": "assistant", "id": "m", "content": [{"type": "output_text", "text": "hello"}]}]
 
