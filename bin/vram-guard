@@ -6,16 +6,20 @@ live in a jobd job unit (builds.slice/job-*.service) and freeze the unit of the
 one with the most VRAM. Thaw it when free VRAM stays above HIGH_MIB (1200) for
 10 s. Never kills anything and never touches processes outside job units.
 
+A frozen job keeps its own VRAM, so if it is the one that filled the card, it can
+wait forever. After WARN_S (300) frozen, manager-home gets one urgent inbox line.
+
 Flags: --dry-run (log only, no systemctl), --max-ticks N (stop after N ticks).
 Test inputs (env): VRAM_GUARD_FAKE_FREE=comma list of free MiB, one per tick,
 last value repeats; VRAM_GUARD_FAKE_APPS=comma list of pid:used_mib:cgroup_path;
-VRAM_GUARD_STATE_DIR, VRAM_GUARD_INTERVAL, VRAM_GUARD_HOLD (seconds).
+VRAM_GUARD_STATE_DIR, VRAM_GUARD_INTERVAL, VRAM_GUARD_HOLD, VRAM_GUARD_WARN (seconds).
 """
 import os, re, signal, subprocess, sys, time
 
 LOW_MIB = 600
 HIGH_MIB = 1200
 HOLD_S = float(os.environ.get("VRAM_GUARD_HOLD", "10"))
+WARN_S = float(os.environ.get("VRAM_GUARD_WARN", "300"))
 INTERVAL = float(os.environ.get("VRAM_GUARD_INTERVAL", "2"))
 STATE = os.environ.get("VRAM_GUARD_STATE_DIR") or os.path.expanduser("~/.local/state/vram-guard")
 DRY = "--dry-run" in sys.argv
@@ -109,7 +113,23 @@ def unit_alive(unit):
     return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0
 
 
+def warn(unit, req, used, free):
+    text = (f"vram-guard: jobd job {req} has been frozen for {WARN_S / 60:.0f} minutes. It holds {used} MiB of "
+            f"graphics memory and only {free} MiB is free, so it may never resume by itself. Ask its owner "
+            f"to cancel it, or free graphics memory. Unit: {unit}")
+    log("WARN " + text)
+    if DRY:
+        return
+    r = subprocess.run([os.path.expanduser("~/bin/agent-inbox"), "manager-home", text, "--from", "vram-guard", "--urgent"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        log(f"agent-inbox failed: {r.stderr.strip()[:200]}")
+
+
 frozen = None  # (unit, req_id)
+frozen_at = 0.0
+frozen_used = 0
+warned = False
 high_since = None
 last_low_log = 0.0
 
@@ -143,6 +163,9 @@ while MAXT is None or tick < MAXT:
             log(f"frozen unit {frozen[0]} is gone; clearing state")
             frozen = None
             high_since = None
+        if frozen and not warned and now - frozen_at >= WARN_S:
+            warned = True
+            warn(frozen[0], frozen[1], frozen_used, free)
         if free < LOW_MIB:
             high_since = None
             if frozen:
@@ -159,6 +182,7 @@ while MAXT is None or tick < MAXT:
                     unit, (used, req, pids) = max(units.items(), key=lambda kv: kv[1][0])
                     if sysctl("freeze", unit):
                         frozen = (unit, req)
+                        frozen_at, frozen_used, warned = now, used, False
                         last_low_log = now
                         log(f"FREEZE {unit} (request {req}, {used} MiB, pids {pids}) free {free} MiB")
                         event(f"vram-guard: froze jobd job {req} (unit {unit}, {used} MiB VRAM) because free VRAM was {free} MiB. Thaws when free > {HIGH_MIB} MiB for {HOLD_S:g}s, or run: systemctl --user thaw {unit}")
