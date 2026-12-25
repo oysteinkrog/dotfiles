@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# aiolos-login-pull: bring the newest encrypted copy of the aiolos logins from
+# the server to the NAS, and warn when a run failed or the newest copy is old.
+#
+# Runs on the office desktop every hour (aiolos-login-pull.timer). It sees only
+# encrypted files and has no use for the private key. The file goes through a
+# pipe from the server to the NAS machine: nothing is stored on this desktop
+# except the manifest (time, name, sha256, size, time of the export).
+# Every run also deletes the copies on the NAS that are older than KEEP_DAYS,
+# whether or not a new copy came.
+#
+# Usage:
+#   aiolos-login-pull run      fetch the newest copy, then check its age
+#   aiolos-login-pull check    check only, send no warning (exit 1 when bad)
+#
+# Local config, never in this file:
+#   ~/.config/aiolos/deploy.env   AIOLOS_REMOTE_HOST (ssh target of the server)
+#   AGENT_HISTORY_NAS_SSH          ssh alias of the machine with the NAS mount (default: home)
+#   AIOLOS_LOGIN_NAS_MOUNT         NAS share (default: /mnt/nas/stash). Not the media share:
+#                                  Backblaze uploads that one, and keeps deleted files.
+#   AIOLOS_LOGIN_ROOT              folder on that share (default: <share>/aiolos-logins)
+set -euo pipefail
+umask 077
+
+MAX_AGE_S=7200           # a copy older than two hours is a fault
+KEEP_DAYS=7              # copies on the NAS older than this are deleted
+REPEAT_WARNING_S=21600   # say the same thing again after six hours
+WARN_AGENT=manager-tokens
+REMOTE_DIR=/var/lib/aiolos-login-export
+NAS_SSH=${AGENT_HISTORY_NAS_SSH:-home}
+NAS_MOUNT=${AIOLOS_LOGIN_NAS_MOUNT:-/mnt/nas/stash}
+ROOT=${AIOLOS_LOGIN_ROOT:-$NAS_MOUNT/aiolos-logins}
+STATE_DIR="$HOME/.local/state/aiolos-login-pull"
+MANIFEST="$STATE_DIR/manifest.tsv"   # the sha256 to trust when restoring
+WARNED="$STATE_DIR/warned"
+PATH="$PATH:$HOME/bin"   # agent-inbox
+
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE_DIR/lock"
+if ! flock -n 9; then echo "aiolos-login-pull: another run holds the lock" >&2; exit 75; fi
+
+# shellcheck disable=SC1091
+if [ -r "$HOME/.config/aiolos/deploy.env" ]; then . "$HOME/.config/aiolos/deploy.env"; fi
+if [ -z "${AIOLOS_REMOTE_HOST:-}" ]; then
+  echo "aiolos-login-pull: AIOLOS_REMOTE_HOST is not set" >&2; exit 2
+fi
+
+vps() { ssh -o BatchMode=yes -o ConnectTimeout=20 "$AIOLOS_REMOTE_HOST" "$@"; }
+nas() { ssh -o BatchMode=yes -o ConnectTimeout=20 "$NAS_SSH" bash -s -- "$@"; }
+
+problems=()
+problem() { problems+=("$1"); echo "aiolos-login-pull: $1" >&2; }
+
+# Sets file, sha, size, finished from the server's last-ok.json. Every field is
+# checked, because it goes into shell commands and file names below. Without an
+# answer from the server the newest copy on the NAS counts, so one lost
+# connection gives no warning.
+read_newest() {
+  local json age
+  file='' sha='' size='' finished=''
+  if ! json=$(vps "cat $REMOTE_DIR/last-ok.json" 2>/dev/null); then
+    if [ -f "$MANIFEST" ]; then
+      file=$(tail -n 1 "$MANIFEST" | cut -f2); finished=$(tail -n 1 "$MANIFEST" | cut -f5)
+    fi
+    age=$(( $(date +%s) - ${finished:-0} ))
+    if [ -z "$file" ]; then problem "cannot read an export from the server, and the NAS has none yet"
+    elif (( age > MAX_AGE_S )); then problem "cannot read the server, and the newest copy on the NAS is $(( age / 60 )) minutes old"
+    else echo "aiolos-login-pull: cannot read the server, newest copy on the NAS is $(( age / 60 )) minutes old"; fi
+    return 1
+  fi
+  file=$(jq -r '.file // ""' <<<"$json" 2>/dev/null) || true
+  sha=$(jq -r '.sha256 // ""' <<<"$json" 2>/dev/null) || true
+  size=$(jq -r '.size // ""' <<<"$json" 2>/dev/null) || true
+  finished=$(jq -r '.finished_at // ""' <<<"$json" 2>/dev/null) || true
+  if ! [[ $file =~ ^aiolos-logins-[0-9]{8}T[0-9]{6}Z\.age$ && $sha =~ ^[0-9a-f]{64}$ &&
+          $size =~ ^[1-9][0-9]{0,8}$ && $finished =~ ^[1-9][0-9]{9}$ ]]; then
+    problem "last-ok.json on the server has a value of the wrong form"
+    return 1
+  fi
+}
+
+check_last_run() {
+  local json result error
+  json=$(vps "cat $REMOTE_DIR/last-run.json" 2>/dev/null) || return 0   # read_newest reports this case
+  result=$(jq -r '.result // "unknown"' <<<"$json" 2>/dev/null) || result=unknown
+  if [ "$result" != ok ]; then
+    error=$(jq -r '.error // "no reason given"' <<<"$json" 2>/dev/null | tr -cd 'A-Za-z0-9 ().,:_-' | cut -c1-120) || true
+    problem "the last export on the server failed: ${error:-no reason given}"
+  fi
+}
+
+check_age() {
+  local age=$(( $(date +%s) - finished ))
+  if (( age > MAX_AGE_S )); then problem "the newest export is $(( age / 60 )) minutes old (limit $(( MAX_AGE_S / 60 )))"; fi
+  if (( age < -300 )); then problem "the newest export has a time in the future: check the server clock"; fi
+  echo "aiolos-login-pull: newest=$file age_min=$(( age / 60 ))"
+}
+
+prune_nas() {
+  local cutoff
+  cutoff=$(date -u -d "$KEEP_DAYS days ago" +%Y%m%dT%H%M%SZ)
+  if ! nas "$NAS_MOUNT" "$ROOT" "$cutoff" <<'EOF'
+set -euo pipefail
+ls "$1" >/dev/null 2>&1 || true   # wakes the automount
+findmnt -n -t cifs,nfs,nfs4 -M "$1" >/dev/null
+[ -d "$2" ] || exit 0
+cd "$2"
+# Only this job's own files, only in this folder. The age is the time in the name.
+find . -maxdepth 1 -type f -name 'aiolos-logins-????????T??????Z.age' -printf '%f\n' |
+  while IFS= read -r old; do
+    stamp=${old#aiolos-logins-}; stamp=${stamp%.age}
+    if [[ $stamp < $3 ]]; then rm -f -- "$old"; fi
+  done
+EOF
+  then problem "old copies on the NAS could not be deleted"; fi
+}
+
+fetch() {
+  if [ -f "$MANIFEST" ] && cut -f2 "$MANIFEST" | grep -qxF "$file"; then return 0; fi   # on the NAS already
+  if ! nas "$NAS_MOUNT" "$ROOT" <<'EOF'
+ls "$1" >/dev/null 2>&1          # wakes the automount
+findmnt -n -t cifs,nfs,nfs4 -M "$1" >/dev/null || exit 1
+umask 077
+mkdir -p "$2" || exit 1
+rm -f -- "$2"/aiolos-logins-????????T??????Z.age.part   # left by a run that was cut off
+EOF
+  then problem "the NAS is not mounted on $NAS_SSH"; return 1; fi
+  if ! vps "cat $REMOTE_DIR/$file" | ssh -o BatchMode=yes -o ConnectTimeout=20 "$NAS_SSH" "umask 077; cat > '$ROOT/$file.part'"; then
+    problem "the copy to the NAS failed"; return 1
+  fi
+  if ! nas "$ROOT" "$file" "$size" "$sha" <<'EOF'
+set -euo pipefail
+cd "$1"
+[ "$(stat -c %s "$2.part")" = "$3" ]
+[ "$(sha256sum "$2.part" | cut -d' ' -f1)" = "$4" ]
+mv -f "$2.part" "$2"
+EOF
+  then problem "the copy on the NAS does not match its size or sha256"; return 1; fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$file" "$sha" "$size" "$finished" >> "$MANIFEST"
+}
+
+# One message when the state changes, and again every six hours while it is bad.
+warn() {
+  local text now last_text='' last_time=0
+  now=$(date +%s)
+  if [ -f "$WARNED" ]; then
+    last_time=$(head -n 1 "$WARNED"); last_text=$(tail -n +2 "$WARNED")
+  fi
+  if (( ${#problems[@]} == 0 )); then
+    if [ -f "$WARNED" ]; then
+      agent-inbox "$WARN_AGENT" "aiolos login export works again. Newest copy: $file" --from aiolos-login-pull && rm -f "$WARNED"
+    fi
+    return 0
+  fi
+  text=$(printf '%s; ' "${problems[@]}")
+  # The minutes in the text change every hour, so compare without digits.
+  if [ "${text//[0-9]/}" = "${last_text//[0-9]/}" ] && (( now - last_time < REPEAT_WARNING_S )); then return 0; fi
+  if agent-inbox "$WARN_AGENT" "aiolos login export: $text Without a fresh copy a loss of the server means new sign-ins." --from aiolos-login-pull; then
+    printf '%s\n%s\n' "$now" "$text" > "$WARNED"
+  fi
+}
+
+cmd=${1:-run}
+case $cmd in
+  run)
+    prune_nas
+    if read_newest; then fetch || true; check_age; fi
+    check_last_run
+    warn
+    ;;
+  check)
+    if read_newest; then check_age; fi
+    check_last_run
+    ;;
+  *) echo "usage: aiolos-login-pull [run|check]" >&2; exit 2 ;;
+esac
+(( ${#problems[@]} == 0 ))

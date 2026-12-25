@@ -1,0 +1,11 @@
+# Office desktop: ~/.config/systemd/user/aiolos-login-pull.timer
+[Unit]
+Description=Hourly fetch and age check of the aiolos logins (enable on the office desktop only)
+
+[Timer]
+OnCalendar=*:15
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
