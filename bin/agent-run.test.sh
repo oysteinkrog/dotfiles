@@ -1,0 +1,95 @@
+#!/bin/bash
+# Tests for the functions in agent-run that decide whether an open Claude may be ended. sudo,
+# pgrep, ps, hc and cat are replaced by shell functions, so no process is read and nothing starts.
+set -uo pipefail
+SRC=$(dirname "$(readlink -f "$0")")/agent-run
+ODIR=$(mktemp -d) || exit 1
+trap 'rm -rf "$ODIR"' EXIT
+echo abc-1 > "$ODIR/sid"
+# Only the functions under test, copied out of agent-run.
+for f in look own_pids own_run_open has_background close_run; do
+  sed -n "/^$f() {/,/^}/p" "$SRC"
+done > "$ODIR/functions.sh"
+. "$ODIR/functions.sh"
+CALLER=$(id -un) AS=$CALLER T=t1
+# Like a host with hidepid: another user's processes are hidden from the calling user.
+# SUDO_OK=no: sudo itself fails. PS_OK=no: ps shows nothing. HIDDEN: a pid nobody can read.
+sudo() { [ "$1 $2 $4" = "-n -u --" ] && [ "$SUDO_OK" = yes ] || return 9; local AS=$3; shift 4; "$@"; }
+visible() { [ "$AS" = "${RUNAS:-$CALLER}" ]; }
+pgrep() { visible && [ -n "$PIDS" ] && [ "$5" = "--session-id abc-1" ] && printf '%s\n' $PIDS; }
+ps() { # -u: all of the user; -o ppid=: the parent; else the process itself and its children
+  if [ "$1" = -u ]; then
+    visible && [ "$PS_OK" = yes ] &&
+      printf '%s\n' " 4242 $COMM" " 4300 bash" " 4301 herdr-core" "$OTHER"
+    return
+  fi
+  visible && [ "$PS_OK" = yes ] || return 1
+  if [ "$2" = ppid= ]; then case $4 in 4242) echo " 41";; 41) echo " $SHELL_PID";; *) echo " 1";; esac; return; fi
+  echo " 4242   41 $COMM"; local k; for k in $KIDS; do echo " 5000 4242 $k"; done
+}
+hc() { echo '{"pid":40}'; }
+cat() {
+  case $1 in
+    "/proc/$HIDDEN/comm") return 1 ;;
+    /proc/*/comm) visible || return 1; echo "$COMM" ;;
+    *) command cat "$@" ;;
+  esac
+}
+fail=0
+check() { # NAME WANT COMMAND...
+  local got=no name=$1 want=$2; shift 2
+  "$@" && got=yes
+  if [ "$got" = "$want" ]; then echo "ok $name"; else echo "FAIL $name: got $got, want $want"; fail=1; fi
+}
+reset() { PIDS=4242 COMM=2.1.358 KIDS= OTHER= HIDDEN=none SHELL_PID=40 SUDO_OK=yes PS_OK=yes; }
+for RUNAS in "" mgr-x; do
+  who=${RUNAS:-same user}
+  reset; check "$who: own run open" yes own_run_open
+  check "$who: no background job" no has_background abc-1
+  for KIDS in bash python curl node "agent-hub-chann zsh"; do
+    check "$who: child $KIDS is busy" yes has_background abc-1
+  done
+  reset; KIDS=agent-hub-chann; check "$who: only the Agent Hub channel" no has_background abc-1
+  reset; COMM=claude; check "$who: named claude" yes own_run_open
+  reset; COMM=bash; check "$who: only a shell matches" no own_run_open
+  reset; PIDS=; check "$who: no process" no own_run_open
+  # What cannot be seen is never ended.
+  check "$who: no process counts as background" yes has_background abc-1
+  reset; check "$who: another session id counts as background" yes has_background abc-2
+  check "$who: no session id counts as background" yes has_background ""
+  reset; PS_OK=no; check "$who: ps fails counts as background" yes has_background abc-1
+  for PIDS in "4242 4243" "4243 4242"; do
+    HIDDEN=4243; check "$who: $PIDS, one cannot be read: not ours to end" no own_run_open
+    check "$who: $PIDS, one cannot be read: counts as background" yes has_background abc-1
+  done
+done
+RUNAS=
+reset; SHELL_PID=39; check "same user: the run is in another terminal" no own_run_open
+reset; PS_OK=no; check "same user: parents cannot be read" no own_run_open
+RUNAS=mgr-x
+reset
+for OTHER in " 5500 claude" " 5500 2.1.358" " 5500 aiolos-rc" " 5500 node"; do
+  check "mgr-x: a second Claude,$OTHER" no own_run_open
+done
+reset; PIDS="4242 5500" OTHER=" 5500 claude"
+check "mgr-x: a second Claude that names our session id" no own_run_open
+reset; PS_OK=no; check "mgr-x: ps fails, not ours to end" no own_run_open
+reset; SUDO_OK=no; check "mgr-x: sudo fails, not ours to end" no own_run_open
+check "mgr-x: sudo fails, counts as background" yes has_background abc-1
+# The end of a run: result exits before end_claude unless both checks are good.
+SID=abc-1 WHY=timer START=0
+as_target() { [ -z "$FINISH" ] || echo "$FINISH"; return "$FINISH_RC"; }
+result() { exit 0; }
+end_claude() { touch "$ODIR/ended"; }
+ended() { FINISH=$1 FINISH_RC=${2:-0}; rm -f "$ODIR/ended"; (close_run); [ -e "$ODIR/ended" ]; }
+for RUNAS in "" mgr-x; do
+  who="${RUNAS:-same user}, end of a run"
+  reset; check "$who: idle and ours" yes ended ""
+  check "$who: a reason to stay open" no ended "state file not updated"
+  check "$who: the finish step fails without a word" no ended "" 1
+  reset; KIDS=python; check "$who: a job runs" no ended ""
+  reset; PS_OK=no; check "$who: ps fails" no ended ""
+  reset; PIDS=; check "$who: the Claude is not found" no ended ""
+done
+reset; SUDO_OK=no; check "mgr-x, end of a run: sudo fails" no ended ""
+exit $fail
