@@ -28,6 +28,8 @@ The rules that cause the most trouble when missed:
 - IPN study data may be processed on rigel or vega, only through Slurm as yourself, never
   through Ray.
 - Check `nvidia-smi` before GPU work. Never kill a process you did not start.
-- Agents never run `sudo` or change server settings there. Requests go to Oystein, who
-  takes them to Jonatan.
+- Agents do not run `sudo` or change server settings there (Oystein, 2026-12-25), also when
+  passwordless `sudo` works. The only exception is a yes from Oystein for that one task: ask
+  him with the exact commands and the reason. A yes does not carry over to the next task. Tell
+  manager-security what you changed. Other requests go to Oystein, who takes them to Jonatan.
 - When a project ends, follow the guide's cleanup steps.
