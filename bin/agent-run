@@ -267,17 +267,61 @@ live_sid() {
     | grep -o -- '--session-id [0-9a-f-]*' | head -1 | cut -d' ' -f2
 }
 
-# True when the Claude open now is one agent-run started: its --session-id is the last run's id.
+# Look at processes as the agent's user: a host may hide other users' processes (hidepid).
+look() {
+  if [ -n "$RUNAS" ]; then sudo -n -u "$RUNAS" -- "$@" 2>/dev/null; else "$@" 2>/dev/null; fi
+}
+
+# Pids of the Claude that agent-run started with session id $1. pgrep -f also matches a shell
+# whose command line holds the pattern: print only Claude. The process name needs look too:
+# read as the calling user it was empty for another user's process, so no such session was ever
+# ended and every run piled onto it (2026-12-19 to 25).
+own_pids() { # fails when a matching process cannot be read
+  local p name
+  [ -n "$1" ] || return 0
+  for p in $(look pgrep -u "${RUNAS:-$(id -un)}" -f -- "--session-id $1"); do
+    name=$(look cat "/proc/$p/comm") || return 1
+    case $name in claude|node|aiolos-rc*|[0-9]*.[0-9]*.[0-9]*) echo "$p";; esac
+  done
+}
+
+# True when the Claude open in $T is one agent-run started: its --session-id is the last run's
+# id. False when that cannot be seen, so a Claude nobody can place is never ended.
 own_run_open() {
-  local last pids p; last=$(cat "$ODIR/sid" 2>/dev/null); [ -n "$last" ] || return 1
+  local last p pids shell
+  last=$(cat "$ODIR/sid" 2>/dev/null)
+  pids=$(own_pids "$last") && [ -n "$pids" ] || return 1
   if [ -n "$RUNAS" ]; then
-    pids=$(sudo -n -u "$RUNAS" pgrep -u "$RUNAS" -f -- "--session-id $last" 2>/dev/null)
-  else
-    pids=$(pgrep -u "$(id -u)" -f -- "--session-id $last" 2>/dev/null)
+    # The parents belong to two users, so they cannot be followed to $T. Instead no other Claude
+    # of that user may be open, with or without a --session-id.
+    # Every node process counts too, since Claude Code can run as one.
+    p=$(look ps -u "$RUNAS" -o pid=,comm=) || return 1
+    p=$(awk '$2 ~ /^(claude|node|aiolos-rc.*|[0-9]+\.[0-9]+\.[0-9]+)$/ {print $1}' <<<"$p")
+    [[ $p =~ ^[0-9]+$ ]] && [ "$p" = "$pids" ]  # exactly one, and it is the last run
+    return
   fi
-  # pgrep -f also matches a shell whose command line holds the pattern: count only Claude.
+  shell=$(hc get "$T" --json 2>/dev/null | jq -r '.pid // empty'); [ -n "$shell" ] || return 1
   for p in $pids; do
-    case $(cat "/proc/$p/comm" 2>/dev/null) in claude|node|aiolos-rc*|[0-9]*.[0-9]*.[0-9]*) return 0;; esac
+    while [ "${p:-0}" -gt 1 ]; do
+      [ "$p" != "$shell" ] || return 0
+      p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    done
+  done
+  return 1
+}
+
+# True when the Claude with session id $1 has a background job, which would stop with it: any
+# child but the Agent Hub channel, the one child an idle Claude keeps. Also true when that
+# cannot be seen: no process found, or ps does not show it. It does not see a helper agent or
+# workflow that runs inside the Claude process.
+has_background() {
+  local p pids rows
+  pids=$(own_pids "$1") && [ -n "$pids" ] || return 0
+  for p in $pids; do
+    rows=$(look ps -o pid=,ppid=,comm= -p "$p" --ppid "$p") || return 0
+    rows=$(awk '{print $1, $2, $3}' <<<"$rows")
+    grep -q "^$p " <<<"$rows" || return 0
+    awk -v p="$p" '$2 == p && $3 != "agent-hub-chann" {busy=1} END {exit !busy}' <<<"$rows" && return 0
   done
   return 1
 }
@@ -287,6 +331,19 @@ own_run_open() {
 end_claude() {
   hc keys "$1" ctrl+c ctrl+c >/dev/null 2>&1; sleep 6
   ! has_claude "$1" || { hc keys "$1" ctrl+d ctrl+d >/dev/null 2>&1; sleep 6; }
+}
+
+# End the run's Claude, or leave it open and say why. result exits.
+close_run() {
+  local why
+  why=$(as_target finish "$WHY" "$SID" "$START") || why="the finish step failed${why:+: $why}"
+  if [ -z "$why" ]; then
+    if ! own_run_open; then why="could not see that the Claude in $T is this run, or it is gone"
+    elif has_background "$SID"; then why="background job still running, or its processes could not be read"
+    fi
+  fi
+  [ -z "$why" ] || result "left open: $why (session $SID)" 0
+  end_claude "$T"
 }
 
 # The terminal: the one named after the agent in its space, else the first one there.
@@ -382,7 +439,17 @@ if has_claude "$T"; then
     result "a long-running Claude (not an agent-run run) is open in $T; run skipped" 0
   fi
   case $(state "$T") in
-    done|idle) log "ending the Claude left open in $T"; end_claude "$T";;
+    done|idle)
+      # A background job of the last run goes on (or cannot be ruled out): hand this run to
+      # that Claude instead.
+      if has_background "$(cat "$ODIR/sid" 2>/dev/null)"; then
+        ibox=$ODIR/inbox.md
+        [ -z "$RUNAS" ] || ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
+        hc send "$T" "Scheduled $NAME run due ($WHY, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." >/dev/null 2>&1 \
+          && result "the last run in $T still has a background job; handed it this run" 0
+        result "the last run in $T still has a background job and could not be told; run skipped" 1
+      fi
+      log "ending the Claude left open in $T"; end_claude "$T";;
     *) result "the Claude in $T is $(state "$T"); run skipped" 0;;
   esac
   ! has_claude "$T" || result "the Claude in $T did not exit; run skipped" 1
@@ -417,7 +484,6 @@ for _ in $(seq 60); do
   [ -n "$tr" ] && break
 done
 [ -n "$tr" ] || result "no Claude session $SID appeared in $T after 10 min" 1
-cpid=$(pgrep -n -f -- "--session-id $SID" || true)
 deadline=$(( START + 3 * 3600 )); quiet=0
 sleep 60
 while :; do
@@ -432,12 +498,7 @@ while :; do
   sleep 30
 done
 
-why=$(as_target finish "$WHY" "$SID" "$START")
-if [ -z "$why" ] && [ -n "$cpid" ] && ps -o comm= --ppid "$cpid" 2>/dev/null | grep -qE '^(bash|zsh|sh|fish|timeout|sleep|tail|inotifywait)$'; then
-  why="background shell or Monitor still running"
-fi
-[ -z "$why" ] || result "left open: $why (session $SID)" 0
-end_claude "$T"
+close_run
 # The shell runs nothing now (no child process): mark it done, so the window may close it.
 tpid=$(hc get "$T" --json 2>/dev/null | jq -r '.pid // empty')
 [ -n "$tpid" ] && [ -z "$(pgrep -P "$tpid")" ] && hc label "$T" herdr.agent-done=1 >/dev/null 2>&1
