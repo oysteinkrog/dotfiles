@@ -487,5 +487,28 @@ check "hc_info reads name, space and tab when hc answers" \
   'printf "%s\n" "$up" | grep -q "\"name\":\"cto\",\"space\":\"spA\",\"tab\":\"tbA\"" && printf "%s\n" "$up" | grep -q "rc=0"'
 check "the snapshot skips a failed lookup" 'grep -qF "hinfo=\$(hc_info \"\$epid\") || continue" "$T/hooks/claude-persist.sh"'
 
+# An empty list while terminals run a Claude: Claude's session files cannot be read as expected
+# (here the id has another field name). The old list must stay, or a reboot loses every session.
+setup empty-list
+mkdir -p "$H/.local/bin" "$T/bin" "$T/claude/versions"; cp "$(command -v bash)" "$T/claude/versions/9.9.9"
+printf '#!/bin/sh\necho "[{\\"window_id\\":0,\\"pane_id\\":3}]"\n' > "$H/.local/bin/frankenterm-gui"
+printf '#!/bin/sh\ncase "$*" in *is-system-running*) echo running ;; *is-active*) echo active ;; esac\n' > "$T/bin/systemctl"
+chmod +x "$H/.local/bin/frankenterm-gui" "$T/bin/systemctl"
+HC_TERMINAL_ID=t1 script -qfc "exec $T/claude/versions/9.9.9 -c 'sleep 60; :'" /dev/null </dev/null >/dev/null 2>&1 & BG+=($!)
+cpid=""; for _ in $(seq 50); do cpid=$(pgrep -f "^$T/claude/versions/9.9.9" | head -1); [ -n "$cpid" ] && break; sleep 0.1; done
+entry el1 "$H/projects/life" null "$NEW"
+f=$(ls "$S/sessions/"el1@*.json); jq --argjson p "$cpid" '.pid = $p | .hc = {terminal:"t1"}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+snap13() { PATH=$T/bin:$PATH HOME=$H XDG_STATE_HOME=$T/state CLAUDE_PERSIST_MUX_ID=$NEW CLAUDE_PERSIST_HC_BIN=/nonexistent \
+  bash "$T/hooks/claude-persist.sh" snapshot ${1:-} > /dev/null 2> "$T/err"; rc=$?; }
+echo '{"sessionId":"el1"}' > "$H/.claude/sessions/$cpid.json"; snap13 --check
+check "a recognised session is on the list" '[ "$rc" = 0 ] && grep -qx el1 "$S/live"'
+echo '{"session_id":"el1"}' > "$H/.claude/sessions/$cpid.json"; snap13 --check
+check "none recognised, a terminal runs a Claude: old list kept, error with --check" '[ "$rc" = 1 ] && grep -qx el1 "$S/live"'
+snap13
+check "without --check it ends with 0, and says one line" '[ "$rc" = 0 ] && grep -qx el1 "$S/live" && [ "$(grep -c "the old list is kept" "$T/err")" = 1 ]'
+kill "$cpid"; for _ in $(seq 50); do [ -d "/proc/$cpid" ] || break; sleep 0.1; done
+snap13 --check
+check "no terminal runs a Claude: an empty list is right" '[ "$rc" = 0 ] && [ "$(cat "$S/live")" = "mux $NEW" ]'
+
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

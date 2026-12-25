@@ -626,6 +626,19 @@ tab_target() {
        <(jq -r '.[] | [.window_id, .tab_id, .pane_id] | @tsv' 2>/dev/null)
 }
 
+# Does a terminal (of the mux or of herdr-core) run a Claude? Looks at the program file, the tty
+# and the terminal's variables, not at Claude's session files: those can be what is unreadable.
+terminal_runs_claude() {
+  local p
+  for p in /proc/[0-9]*; do
+    [[ "$(readlink "$p/exe" 2>/dev/null)" == */claude/versions/* ]] || continue
+    awk '{ sub(/^.*\) /, ""); exit !$5 }' "$p/stat" 2>/dev/null || continue   # field 5: the tty
+    tr '\0' '\n' < "$p/environ" 2>/dev/null | awk '
+      /^(WEZTERM_PANE|HC_TERMINAL_ID)=./ { t = 1 } /^CLAUDE_PERSIST=0$/ { off = 1 } END { exit !(t && !off) }' && return 0
+  done
+  return 1
+}
+
 # Save the mux server's tab order: a header line with the server's id, then
 # <window id> TAB <pane id> per pane, in tab order. Ask the server's own socket,
 # not a GUI's (a GUI numbers panes its own way). Keep the old file when the
@@ -760,7 +773,14 @@ snapshot() {
   if [ -n "$stopping" ] && [ "$(head -1 "$LIVE" 2>/dev/null)" = "mux $pid" ]; then
     lrows+=$(tail -n +2 "$LIVE")$'\n'
   fi
-  { echo "mux $pid"; printf '%s' "$lrows" | sed '/^$/d' | sort -u; } > "$LIVE.tmp" && mv "$LIVE.tmp" "$LIVE"
+  # No session recognised while terminals run a Claude is a fault, not an empty desk: restore-hc
+  # would drop every session after a reboot. Keep the old list.
+  if [ -z "${lrows//$'\n'/}" ] && terminal_runs_claude; then
+    LIST_KEPT=1
+    echo "claude-persist: terminals run a Claude, but no session was recognised: the old list is kept" >&2
+  else
+    { echo "mux $pid"; printf '%s' "$lrows" | sed '/^$/d' | sort -u; } > "$LIVE.tmp" && mv "$LIVE.tmp" "$LIVE"
+  fi
 
   # Retire the entries of closed tabs: stamped by this server, Claude no longer
   # running, and the pane gone from this server's list. Closing a tab can kill
@@ -1444,4 +1464,5 @@ case "${1:-}" in
               spawn_tab "${3:-}" "$(jq -r .cwd "$f")" "$(resume_cmd "$f")" || exit 1 ;;
   *) sed -n '2,/^$/p' "$0"; exit 1 ;;
 esac
+[ "${2:-}" = --check ] && [ -n "${LIST_KEPT:-}" ] && exit 1   # only the timer's service passes --check
 exit 0
