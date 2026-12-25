@@ -37,6 +37,18 @@ fi
 [[ $cmd =~ (^|[[:space:]])--slice([=[:space:]]) ]] && exit 0
 [[ $cmd =~ (^|[[:space:]])(-p[[:space:]]*|--property[=[:space:]][[:space:]]*)[\"\']?Slice= ]] && exit 0
 [[ $cmd == *'# noqa: systemd-run-slice'* ]] && exit 0
+# heavy-build and job put the work in builds.slice themselves. Each command is
+# judged alone (an escaped line break joins two lines): heavy-build on the next
+# line says nothing about this systemd-run.
+queued='systemd-run[[:blank:]](.*[[:blank:]])?["'"'"']?([^[:blank:]]*/)?(heavy-build|job[[:blank:]]+(submit|run))([[:blank:]]|$)'
+parts=${cmd//\\$'\n'/ }
+parts=${parts//[;|&]/$'\n'}
+bare=0
+while IFS= read -r part; do
+  [[ $part =~ (^|[^[:alnum:]_.-])systemd-run([[:blank:]]|$) ]] || continue
+  [[ $part =~ $queued ]] || bare=1
+done <<< "$parts"
+((bare)) || exit 0
 
 msg='systemd-run --user without --slice puts the job in app.slice, which is for Oystein'"'"'s apps (CPU weight 500), so a heavy job there slows the desktop. CPU-heavy or long jobs go through heavy-build or `systemd-run --user --slice=builds.slice ...`. Stress tests, benchmarks and canaries also need a CPU cap, for example `-p CPUQuota=800%`. Reason: on 2026-10-22 a bare systemd-run y-cruncher run (32 threads, load about 700) made the UI lag. Append `# noqa: systemd-run-slice` if app.slice is really meant.'
 out=${msg//\\/\\\\}

@@ -48,6 +48,12 @@ def blank_quotes(text):
         if ch == "\\":
             i += 2
             continue
+        if ch == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            # A comment. An apostrophe in it opens no quote, and a ; in it ends no command.
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
         if ch in "\"'":
             j = i + 1
             while j < n:
@@ -113,10 +119,24 @@ def find_offender(command):
     for segment in SEPARATOR_RE.split(code):
         if not RG_HEAD_RE.search(segment):
             continue
-        m = CLUSTER_RE.search(segment)
-        if m:
-            return "-" + m.group(1)
+        for m in CLUSTER_RE.finditer(segment):
+            if replaces(m.group(1)):
+                return "-" + m.group(1)
     return None
+
+
+# Short options of rg that take a value. The rest of the group is that value, so in `-trust`
+# (type rust) the r is no option.
+VALUE_LETTERS = set("ABCEMTdefgjmt")
+
+
+def replaces(letters):
+    for ch in letters:
+        if ch == "r":
+            return True
+        if ch in VALUE_LETTERS:
+            return False
+    return False
 
 
 def main():

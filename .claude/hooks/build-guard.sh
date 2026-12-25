@@ -130,9 +130,8 @@ the desktop into swap. Run it through the queue instead:
   other MC or Wine app runs:
                    job submit --class app-run --detach -- <your script or command>
   builds and tests: heavy-build <command>
-                   (long ones: job submit --detach -- <command>)
-A systemd unit around the queued command is fine, for example
-  systemd-run --user --unit=<name> --collect --same-dir heavy-build <command>
+  a build that can wait or takes over 10 minutes:
+                   job submit --detach -- <command>   (load the job-system skill)
 See ~/.dotfiles/agents/AGENTS.md, "Builds". If this is deliberate, append # noqa: build-guard.
 EOF
       ;;
@@ -146,7 +145,7 @@ fi
 msg=
 warn=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "warn" && $2 == "no_wrapper"' | head -1 | cut -f3-)
 if [[ -n $warn ]]; then
-  msg="build-guard: this looks like a heavy build without heavy-build ($warn). Machine rule (~/.dotfiles/agents/AGENTS.md, \"Builds\"): run every cargo build/test/check/clippy, dotnet build/test and tools/wine/run-tests.sh as \`heavy-build <command>\`. It takes the shared build lock, so it may wait. For a build that can wait or take over 10 minutes, do not use a Claude background shell; start it with \`systemd-run --user --unit=<name> --collect --same-dir heavy-build <command>\` and follow it with \`journalctl --user -u <name> -f\`. The command was allowed this time."
+  msg="build-guard: this looks like a heavy build without heavy-build ($warn). Machine rule (~/.dotfiles/agents/AGENTS.md, \"Builds\"): run every cargo build/test/check/clippy, dotnet build/test and tools/wine/run-tests.sh as \`heavy-build <command>\`. It takes the shared build lock, so it may wait. For a build that can wait or take over 10 minutes, do not use a Claude background shell; start it with \`job submit --detach -- <command>\` (load the job-system skill). The command was allowed this time."
   # dotnet run/build/test start a Roslyn compiler server (VBCSCompiler) that
   # outlives the command, and later heavy-build builds can end up using it.
   # On 2026-10-11 one started by an unwrapped `dotnet run` held 12.7 GB and
@@ -163,7 +162,7 @@ fi
 bg=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "warn" && $2 == "background"' | head -1 | cut -f3-)
 if [[ -n $bg ]]; then
   [[ -n $msg ]] && msg+=" "
-  msg+="build-guard: this build runs as a Claude background shell (run_in_background). Claude Code kills background shells when memory runs low, and the build and its place in the heavy-build queue are lost. For a build that can wait or take over 10 minutes, start it as a systemd user unit instead: \`systemd-run --user --unit=<name> --collect --same-dir heavy-build <command>\`, then follow it with \`journalctl --user -u <name> -f\` (the journal also records its exit status). The command was allowed this time."
+  msg+="build-guard: this build runs as a Claude background shell (run_in_background). Claude Code kills background shells when memory runs low, and the build and its place in the heavy-build queue are lost. For a build that can wait or take over 10 minutes, start it with \`job submit --detach -- <command>\` instead (load the job-system skill for the log and the exit status). The command was allowed this time."
 fi
 pin=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "warn" && $2 == "cpu_pin"' | head -1 | cut -f3-)
 if [[ -n $pin ]]; then

@@ -12,7 +12,8 @@ the ~/.claude symlink): projects itself, ~/.claude, ~, /home and /.
 Extra rules on top of fs-walk:
   - ag and ack are treated like rg.
   - A path with a glob in the project-folder part (`projects/*/x.jsonl`) reads
-    every session, so it counts as the whole folder, even for plain grep.
+    every session, so it counts as the whole folder, even for plain grep. The
+    memory folders (`projects/*/memory`) hold only small notes and are allowed.
 Allowed: one session folder (`projects/<dir>/...`) or one named file.
 Any error of its own prints nothing (fail open).
 """
@@ -60,8 +61,10 @@ def main() -> int:
             return None
         for p in PROJECTS:
             if full.startswith(p + "/"):
-                first = full[len(p) + 1 :].split("/")[0]
-                if GLOB_RE.search(first):
+                parts = full[len(p) + 1 :].split("/")
+                if len(parts) > 1 and parts[1] == "memory":
+                    return None  # small notes, no transcripts
+                if GLOB_RE.search(parts[0]):
                     return p
         return None
 

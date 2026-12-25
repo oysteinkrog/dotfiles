@@ -314,6 +314,11 @@ SYSTEMD_RUN_VALUE_OPTS = {
 }  # fmt: skip
 SCRIPT_READ_MAX = 256 * 1024
 WINE_HEADS = {"wine", "wine64", "wine64-preloader", "headless-mc.sh"}
+# Commands that only read or copy the files they name.
+READERS = {
+    "tail", "head", "cat", "less", "grep", "rg", "ls", "stat", "wc", "cp", "mv",
+    "rsync", "tar", "echo", "printf", "journalctl",
+}  # fmt: skip
 # Shell words that can come before a command on a script line.
 LEAD_WORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "time"}
 
@@ -365,7 +370,7 @@ def guarded_text(text, cwd, depth):
         if not stripped:
             continue
         try:
-            tokens = shlex.split(stripped, comments=True)
+            tokens = seg_mod.split_words(stripped)
         except ValueError:
             continue
         hit = guarded_cmd(tokens, cwd, depth)
@@ -401,6 +406,8 @@ def guarded_cmd(tokens, cwd, depth=0):
     # 2026-11-06 kpp ran `systemd-run --scope python3 take_driven_rig.py
     # launch`, which starts headless MC outside jobd.
     for k, t in enumerate(rest):
+        if head in READERS:
+            break  # `tail -F headless-mc.log` starts nothing
         b = os.path.basename(t)
         if b == "take_driven_rig.py" and "launch" in rest[k + 1 :]:
             return "take_driven_rig.py launch"
@@ -463,6 +470,9 @@ def check_segment(seg, tokens, cwd, findings, grove):
         result = seg_mod.classify_segment(expanded, cwd)
         if result and not result[0].startswith("grove_"):
             kind, target, eff_cwd = result
+            if target is None and "$" in seg:
+                # A folder in a variable: judge by the folder the command runs in.
+                target = eff_cwd
             if target and in_tmp(target):
                 findings.append(("block", "tmp", f"{seg.strip()}  (target {target})"))
             elif kind == "worktree_add" and target and grove:
@@ -616,7 +626,7 @@ def pin_findings_text(command, depth=0):
         if not stripped:
             continue
         try:
-            tokens = shlex.split(stripped, comments=True)
+            tokens = seg_mod.split_words(stripped)
         except ValueError:
             continue
         if tokens:
@@ -653,7 +663,7 @@ def main():
         if not stripped:
             continue
         try:
-            tokens = shlex.split(stripped, comments=True)
+            tokens = seg_mod.split_words(stripped)
         except ValueError:
             continue
         if not tokens:
