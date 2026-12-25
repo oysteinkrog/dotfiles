@@ -74,8 +74,19 @@ dispatch)
 pull)
   T=${2:?usage: agent-outbox pull SSH-TARGET}
   exec 8>"$A/outbox-pull.lock"; flock -n 8 || exit 0
+  # ssh ends with 255 when it could not connect. The remote loop itself ends with 1 when there is
+  # nothing to fetch, so only 255 is a fault. One miss is normal (this runs every 2.5 minutes): it
+  # becomes an error after 30 minutes without an answer.
+  down=$A/outbox-pull.down
   batch=$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$T" \
-    'cd ~/.local/share/agents/outbox-relay 2>/dev/null && for f in *.json; do [ -f "$f" ] && jq -c --arg f "$f" ". + {file:\$f}" "$f"; done' 2>/dev/null) || exit 0
+    'cd ~/.local/share/agents/outbox-relay 2>/dev/null && for f in *.json; do [ -f "$f" ] && jq -c --arg f "$f" ". + {file:\$f}" "$f"; done' 2>/dev/null)
+  if [ $? -eq 255 ]; then
+    [ -f "$down" ] || date +%s > "$down"
+    s=$(( $(date +%s) - $(cat "$down") ))
+    [ "$s" -lt 1800 ] && exit 0
+    echo "agent-outbox: no answer from $T for $(( s / 60 )) minutes, its messages wait there" >&2; exit 1
+  fi
+  rm -f "$down"
   [ -n "$batch" ] || exit 0
   done_files=()
   while IFS= read -r j; do
