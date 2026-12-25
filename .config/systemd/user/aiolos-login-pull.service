@@ -1,0 +1,11 @@
+# Office desktop: ~/.config/systemd/user/aiolos-login-pull.service
+[Unit]
+Description=Fetch the encrypted aiolos logins to the NAS and check their age
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/aiolos-login-pull run
+TimeoutStartSec=10min
+Nice=10
