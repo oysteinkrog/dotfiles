@@ -6,4 +6,7 @@ Type=oneshot
 ExecStart=%h/bin/desktop-git-repack
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=3h
+# Most of this is waiting: heavy-build queues the repack at low priority. On 2026-12-20 it
+# waited 3 h, never started, and the old limit of 3 h cancelled it. The repack itself took
+# 11 min 30 s on 2026-12-13.
+TimeoutStartSec=12h
