@@ -740,13 +740,19 @@ all on one desktop.
   - Never run R&D work there in any other way.
 - **The office desktop** (RTX 5070 Ti) is for the rest: short jobs, work someone waits for, big
   GPU jobs, and data that may not leave it.
-- **mizar** (RTX 4060, 16 threads, 31 GB) is closed to R&D until manager-rigs opens it.
-  manager-agentic tells the sessions when. Until then, never run R&D work there in any way.
+- **mizar** is open for jobd jobs since 2026-12-25: `cargo` check, clippy and test, for projects
+  on jobd's list. All jobs there share 12 cores and 11 GB, two at a time. No .NET and no normal
+  graphics card jobs yet; the card is for booked runs, ask manager-rigs. Run a long job at the
+  office. jobd picks the pool host, so never log in there to run work. The limits of each pool
+  host are in the Life repo, `setup/pool-rd-rules.md`.
 - **Always through the job system** (`job submit`, `job run --on <worker>`; load
   `job-system`). Never start R&D work on these machines over plain ssh or as a background
   shell. jobd checks memory, GPU slots and priority, and it keeps the logs.
-- **Data rules still hold.** mizar is a pool host and the home desktop may hold only public or
-  self-generated data, plus the golf test takes committed under `testdata/` in the monorepo
+- **Data rules still hold.** `job run --on` sends the whole folder tree, so start it from a folder
+  that holds only what the job needs. A pool host may hold only our code, committed test data,
+  public data and made-up data: no takes, keys or logins, no model we trained, and no file from
+  our app package. The home desktop may hold only public or self-generated data, plus the golf
+  test takes committed under `testdata/` in the monorepo
   (Oystein, 2026-12-24, for the home desktop). No other take may go to home. Athlete, research
   and other golf take data stays where the data storage policy allows. jobd refuses to
   send a tree with take data to a worker that may not hold it.

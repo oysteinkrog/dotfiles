@@ -5,7 +5,9 @@ Dry run is the default. Nothing is deleted without --apply.
 Run from weekly-prune.timer (Sunday 22:30, idle IO, Nice 10).
 
 Items (each prints its size and what would go):
-  uv         `uv cache prune`. Dry run shows the cache size only.
+  uv         `uv cache prune`. Dry run shows the cache size only. Waits 30 s for the cache's
+             lock: when a uv program holds it, the item is skipped, which is no failure. A cache
+             over 50 GiB is a failure, skipped or not. Never --force: it breaks running programs.
   nuget      `dotnet nuget locals http-cache --clear` and plugins-cache.
              global-packages (~/.nuget/packages) is never touched: builds need it.
   paru       ~/.cache/paru/clone/<pkg>/{src,pkg} and *.pkg.tar.* older than 30 days.
@@ -22,6 +24,7 @@ Skip an item with --skip NAME (repeatable). Run one item with --only NAME.
 import argparse
 import datetime as dt
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -58,8 +61,8 @@ def remove(path):
         shutil.rmtree(p)
 
 
-def run(cmd, timeout=3600):
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def run(cmd, timeout=3600, env=None):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -82,17 +85,76 @@ class Report:
         print(line, flush=True)
 
 
+UV_MAX = 50 * G
+
+
+def quick_size(path):
+    """Size in bytes, or None when it cannot be found out within 15 minutes.
+    The uv cache was 252 GiB on 2026-12-25, and du took 175 s."""
+    try:
+        r = subprocess.run(["du", "-sb", "--", str(path)], capture_output=True, text=True, timeout=900)
+        return int(r.stdout.split()[0]) if r.returncode == 0 else None
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+
+
+def gib(n):
+    return "of unknown size" if n is None else f"{n / G:.2f} GiB"
+
+
+def lock_holders(lock):
+    """Names of the programs that hold a lock on this file, each with what it runs.
+    Names only, never arguments: a command line can hold private values."""
+    def name(pid):
+        return re.sub(r"[^\w.+-].*", "", Path(f"/proc/{pid}/comm").read_text().strip())
+
+    names = set()
+    try:
+        inode = str(os.stat(lock).st_ino)
+        for line in Path("/proc/locks").read_text().splitlines():
+            f = line.split()  # "1: FLOCK ADVISORY READ <pid> <major:minor:inode> 0 EOF"; "->" waits
+            if len(f) < 6 or f[1] == "->" or f[5].split(":")[-1] != inode:
+                continue
+            try:
+                # The inode alone can belong to another disk: the program must have this file open.
+                if not any(os.path.samefile(fd, lock) for fd in Path(f"/proc/{f[4]}/fd").iterdir() if fd.exists()):
+                    continue
+                kids = Path(f"/proc/{f[4]}/task/{f[4]}/children").read_text().split()
+                names.add(" > ".join([name(f[4])] + sorted({name(k) for k in kids})[:3]))
+            except OSError:
+                continue  # it ended meanwhile, or is another user's
+    except OSError:
+        pass
+    return ", ".join(sorted(names)) or "programs that could not be found out"
+
+
 def item_uv(rep, apply):
     if not shutil.which("uv"):
         return rep.item("uv", 0, "uv not installed")
     rc, out = run(["uv", "cache", "dir"])
     d = Path(out.splitlines()[-1]) if rc == 0 and out else HOME_CACHE / ".cache/uv"
-    before = du(d)
+    before = quick_size(d)
     if not apply:
-        return rep.item("uv", 0, f"cache is {before / G:.2f} GiB; `uv cache prune` would run (size freed unknown until run)")
-    rc, out = run(["uv", "cache", "prune"])
-    after = du(d)
-    rep.item("uv", max(before - after, 0), f"uv cache prune rc={rc}: {out.splitlines()[-1] if out else ''}")
+        return rep.item("uv", 0, f"cache is {gib(before)}; `uv cache prune` would run (size freed unknown until run)")
+    rc, out = run(["uv", "cache", "prune"], env={**os.environ, "UV_LOCK_TIMEOUT": "30"})
+    if rc != 0 and re.search(r"Timeout \(\d+s\) when waiting for lock", out):
+        after = before
+        rep.item("uv", 0, f"uv skipped, cache in use by {lock_holders(d / '.lock')}; cache is {gib(after)}")
+    else:
+        after = quick_size(d)
+        freed = 0 if before is None or after is None else max(before - after, 0)
+        rep.item("uv", freed, f"uv cache prune rc={rc}: {out.splitlines()[-1] if out else ''}; cache is {gib(after)}")
+    # Without a size nobody sees a cache that grows. Once or twice is fine, three runs in a row not.
+    unknown = STATE / "uv-size-unknown"
+    if after is None:
+        n = int(unknown.read_text()) + 1 if unknown.exists() else 1
+        unknown.write_text(f"{n}\n")
+        if n >= 3:
+            raise RuntimeError(f"the size of the uv cache could not be found out in {n} runs in a row")
+    else:
+        unknown.unlink(missing_ok=True)
+    if after is not None and after > UV_MAX:
+        raise RuntimeError(f"uv cache is {gib(after)}, over the limit of {gib(UV_MAX)}")
 
 
 def item_nuget(rep, apply):
@@ -245,6 +307,7 @@ def main():
     STATE.mkdir(parents=True, exist_ok=True)
     rep = Report(args.apply)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    failed = []
     print(f"weekly-prune {stamp} mode={'APPLY' if args.apply else 'dry-run'}", flush=True)
     for name in ITEMS:
         if (args.only and name != args.only) or name in args.skip:
@@ -252,6 +315,7 @@ def main():
         try:
             FUNCS[name](rep, args.apply)
         except Exception as e:  # one failing item must not stop the others
+            failed.append(name)
             line = f"{name:7} ERROR {type(e).__name__}: {e}"
             rep.lines.append(line)
             print(line, flush=True)
@@ -268,6 +332,8 @@ def main():
         for line in rep.lines:
             fh.write("  " + line + "\n")
         fh.write("  " + summary + "\n")
+    # An item that raised, or a tool that ended with another code than 0 ("... rc=2: ...").
+    return 1 if failed or any(re.search(r"\brc=[1-9-]", line) for line in rep.lines) else 0
 
 
 if __name__ == "__main__":

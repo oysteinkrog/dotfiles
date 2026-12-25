@@ -2,15 +2,62 @@
 # Keeps the shared grove lane ~/work/desktop/managers on the latest monorepo master.
 # The manager sessions read the monorepo from there; nobody commits in it.
 # Fast-forward only. Skips (and says why) when the lane has changes or commits of its own.
+# A skip ends well for MAX_BEHIND_H hours, and as an error after that, so a lane that is stuck
+# gets seen. The time counts from the first run that found the lane behind ($SINCE), not from
+# commit dates, and starts again when it has caught up. A missing lane is an error too: the
+# managers read it. Test: managers-lane-sync.test.sh.
 set -u
 lane="$HOME/work/desktop/managers"
-[ -d "$lane" ] || exit 0
+MAX_BEHIND_H=${MAX_BEHIND_H:-24}
+[ -d "$lane" ] || { echo "no lane at $lane" >&2; exit 1; }
 cd "$lane" || exit 1
+SINCE=$HOME/.local/state/managers-lane-sync/behind-since
+LOCK=${SINCE%/*}/lock   # holds the start time of the run that has it. Opened with >>, which keeps that text.
+mkdir -p "${SINCE%/*}" && exec 9>> "$LOCK" || { echo "cannot open $LOCK" >&2; exit 1; }
+flock -n 9
+case $? in
+  0) date +%s > "$LOCK" || { echo "cannot write $LOCK" >&2; exit 1; } ;;
+  1) sleep 1   # that run may be writing its start time just now
+     started=$(cat "$LOCK") now=$(date +%s)
+     [[ $started =~ ^[1-9][0-9]{0,11}$ ]] && [ "$started" -le "$now" ] ||
+       { echo "another run is going, and $LOCK holds no usable start time" >&2; exit 1; }
+     [ $((now - started)) -lt 7200 ] ||
+       { echo "another run is going for $(( (now - started) / 60 )) minutes: needs a person" >&2; exit 1; }
+     echo "another run is going, nothing done"; exit 0 ;;
+  *) echo "flock failed" >&2; exit 1 ;;
+esac
+git() { command git "$@" 9>&-; }   # 9: a git helper that stays must not keep the lock
+caught_up() { rm -f "$SINCE" || exit 1; }
+skip() {
+  local since now
+  git merge-base --is-ancestor if/master HEAD
+  case $? in
+    0) caught_up; echo "$1, but master has nothing new"; exit 0 ;;
+    1) ;;
+    *) echo "$1, and git cannot compare HEAD with if/master" >&2; exit 1 ;;
+  esac
+  now=$(date +%s)
+  if [ -e "$SINCE" ]; then
+    since=$(cat "$SINCE") && [[ $since =~ ^[1-9][0-9]{0,11}$ ]] && [ "$since" -le "$now" ] ||
+      { echo "$1, and $SINCE holds no usable time (unreadable, no number, or in the future)" >&2; exit 1; }
+  else
+    since=$now
+    { echo "$now" > "$SINCE.new" && mv "$SINCE.new" "$SINCE"; } || { echo "$1, and $SINCE cannot be written" >&2; exit 1; }
+  fi
+  if [ $((now - since)) -gt $((MAX_BEHIND_H * 3600)) ]; then
+    echo "$1, and it has been behind for $(( (now - since) / 3600 )) hours: needs a person" >&2; exit 1
+  fi
+  echo "skip: $1"; exit 0
+}
 git fetch -q if master || { echo "fetch failed"; exit 1; }
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "skip: the managers lane has uncommitted changes"; exit 0
+changes=$(git status --porcelain --untracked-files=no) || { echo "git status failed" >&2; exit 1; }
+if [ -n "$changes" ]; then
+  skip "the managers lane has uncommitted changes"
 fi
-if [ "$(git rev-list --count if/master..HEAD)" != 0 ]; then
-  echo "skip: the managers lane has commits that are not on master"; exit 0
+own=$(git rev-list --count if/master..HEAD) || { echo "git rev-list failed" >&2; exit 1; }
+if [ "$own" != 0 ]; then
+  skip "the managers lane has commits that are not on master"
 fi
-git merge -q --ff-only if/master && echo "at $(git log -1 --format='%h %cs')"
+git merge -q --ff-only --no-overwrite-ignore if/master || exit 1
+caught_up
+echo "at $(git log -1 --format='%h %cs')"

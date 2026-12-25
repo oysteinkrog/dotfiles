@@ -37,6 +37,9 @@
 #              /var/tmp/claude and ~/work (warn line, toast, events.log).
 #   TIMER      watched units skipped or failed, watched timers not active,
 #              slab-guard not active (every 5 min); other failed units (info).
+#              No toast for these: a job that keeps failing is told by WATCH.
+#   WATCH      jobs in MM_WATCH without a good run for longer than their limit.
+#              One message a day per owner, after 08:00, through agent-inbox.
 #
 # Test hooks: MM_PROC, MM_CGROUP, MM_STATE replace /proc, the claude.slice
 # cgroup dir and the state dir. MM_LIB=1 defines the functions without running.
@@ -50,6 +53,69 @@ MM_EVENTS=${MM_EVENTS:-$MM_STATE/events.log}
 MM_NOTIFY=${MM_NOTIFY:-1}
 MM_TICK=${MM_TICK:-15}
 MM_WATCHED_UNITS=${MM_WATCHED_UNITS:-cass-maintenance disk-guard cargo-target-prune build-sweep grove-gc}
+
+# Timer jobs to watch: service, most hours without a good run, who is told. The age of the
+# last good run is the one number that shows every way to fail: an error, a skip, a hang, a
+# stopped timer. A job this machine never ran is left out, so the list fits both desktops.
+# Took a job out of use? Take its line out here too, or its owner hears of it each day.
+MM_WATCH_DEFAULT='
+aiolos-archive            50 manager-tokens
+agent-history-sync        50 manager-tokens
+aiolos-login-pull          6 manager-tokens
+aiolos-reauth-check        6 manager-tokens
+aiolos-room-wake           2 manager-tokens
+tokscale-autosubmit       74 manager-tokens
+ssh-access-sync            6 manager-security
+slack-relay-sec           74 manager-security
+agent-outbox-pull          2 manager-agentic
+agent-log-collect         26 manager-agentic
+cass-maintenance          74 manager-agentic
+claude-transcript-vault    2 manager-agentic
+claude-persist-snapshot    2 manager-agentic
+claude-version-restart     6 manager-agentic
+session-reaper             6 manager-agentic
+space-wake-due             2 manager-agentic
+space-kill-drain          50 manager-agentic
+kb-index-refresh          50 manager-agentic
+managers-lane-sync         6 manager-agentic
+desktop-master-sync        6 manager-agentic
+agent-run@job-system      26 manager-agentic
+agent-run@pr-fixer        26 manager-agentic
+agent-run@if-budget-sync  50 manager-agentic
+jobd-vega-sweep           50 job-system
+job-system-repo-copy      50 job-system
+tl-git-gc                 74 manager-office
+disk-guard                 2 manager-office
+boost-clear                2 manager-office
+chrome-idle-close          6 manager-office
+cargo-target-prune         6 manager-office
+agent-hub-target-cap       6 manager-office
+session-rest               6 manager-office
+grove-snap@desktop         6 manager-office
+grove-autoreap            50 manager-office
+grove-gc                 200 manager-office
+build-sweep               74 manager-office
+tmp-janitor               74 manager-office
+wine-test-prefix-prune    74 manager-office
+weekly-prune             200 manager-office
+desktop-git-repack       200 manager-office
+scale-storage-check       50 manager-office
+ifb-onchange-daily        50 manager-office
+wherdr-cert               74 manager-office
+tailnet-cert@sheepdog     74 manager-office
+tailnet-cert@shepherdr    74 manager-office
+ft-sync                   26 manager-office
+claude-desktop-update     50 manager-office
+morning-syncs             50 manager-home
+whatsapp-sync             50 manager-home
+music-sync-office          6 manager-home
+mem-defrag                 6 manager-home
+'
+MM_WATCH=${MM_WATCH-$MM_WATCH_DEFAULT}
+MM_WATCH_HOUR=${MM_WATCH_HOUR:-8}
+# One name in this file gets every line, for example manager-home on the home desktop.
+MM_WATCH_OWNER=${MM_WATCH_OWNER-$(cat "$HOME/.config/machine-monitor/watch-owner" 2>/dev/null)}
+MM_INBOX=${MM_INBOX:-$HOME/bin/agent-inbox}
 
 MM_SWAP_BANDS=${MM_SWAP_BANDS:-75 85}
 MM_SWAP_HYST=${MM_SWAP_HYST:-8}
@@ -579,9 +645,9 @@ check_timers() {
       prev=$(state_get "run_$u")
       if [[ $run != "$prev" ]]; then
         if [[ $res != success ]]; then
-          emit warn TIMER "$u.service did not run cleanly: result $res"
+          MM_NOTIFY=0 emit warn TIMER "$u.service did not run cleanly: result $res"
         elif [[ $cond == no ]]; then
-          emit warn TIMER "$u.service was skipped: a condition failed"
+          MM_NOTIFY=0 emit warn TIMER "$u.service was skipped: a condition failed"
         fi
         state_set "run_$u" "$run"
       fi
@@ -613,6 +679,54 @@ check_timers() {
     [[ -e $f ]] || continue
     name=${f##*/failed_}
     [[ $live == *" $name "* ]] || rm -f -- "$f"
+  done
+}
+
+# Jobs without a good run for too long. A good run ended by itself with exit 0; systemd
+# forgets it at a reboot and at the next failure, so its time is kept in good_<service>.
+check_watch() {
+  local t svc hours owner props good day up text
+  t=$(now)
+  declare -A late=()
+  while read -r svc hours owner; do
+    [[ -n $svc ]] || continue
+    props=$(mm_user_show "$svc.service" --timestamp=unix -p Result -p ActiveState \
+      -p ExecMainStatus -p ExecMainExitTimestamp -p TriggeredBy)
+    good=
+    if grep -qx 'Result=success' <<< "$props" && grep -qx 'ActiveState=inactive' <<< "$props" \
+       && grep -qx 'ExecMainStatus=0' <<< "$props"; then
+      good=$(sed -n 's/^ExecMainExitTimestamp=@\([0-9]*\)$/\1/p' <<< "$props")
+    fi
+    if [[ -n $good ]]; then
+      state_set "good_$svc" "$good"
+    else
+      good=$(state_get "good_$svc")
+      if [[ -z $good ]]; then
+        # Never seen a good run: count from now, but only where its timer is on.
+        good=$(sed -n 's/^TriggeredBy=\([^ ]*\).*/\1/p' <<< "$props")
+        [[ -n $good && $(mm_user_active "$good") == active ]] || continue
+        good=$t; state_set "good_$svc" "$t"
+      fi
+    fi
+    (( t - good > hours * 3600 )) || continue
+    late[${MM_WATCH_OWNER:-$owner}]+="$svc (since $(date -d "@$good" '+%F %H:%M'), limit $hours h); "
+  done <<< "$MM_WATCH"
+
+  day=$(date -d "@$t" +%F)
+  (( 10#$(date -d "@$t" +%H) >= MM_WATCH_HOUR )) || return 0
+  # After a start, give the jobs that were missed two hours to catch up.
+  up=$(cut -d. -f1 "$MM_PROC/uptime" 2>/dev/null); (( ${up:-0} >= 7200 )) || return 0
+  for owner in "${!late[@]}"; do
+    [[ $(state_get "told_$owner") == "$day" ]] && continue
+    text="Timer jobs on $(uname -n) without a good run for too long: ${late[$owner]%; }. Look with: journalctl --user -u NAME.service -n 50. Repair the job, or switch its timer off and take its line out of MM_WATCH_DEFAULT in ~/.dotfiles/bin/machine-monitor. You get this once a day while it lasts."
+    if PATH=$HOME/bin:$HOME/.local/bin:$PATH timeout 60 "$MM_INBOX" "$owner" "$text" --from machine-monitor > /dev/null 2>&1; then
+      state_set "told_$owner" "$day"
+      MM_NOTIFY=0 emit warn WATCH "told $owner: ${late[$owner]%; }"
+    elif [[ $(state_get "untold_$owner") != "$day" ]]; then
+      # The next pass tries again. If no message goes out at all, the screen is the way left.
+      state_set "untold_$owner" "$day"
+      emit warn WATCH "could not tell $owner: ${late[$owner]%; }"
+    fi
   done
 }
 
@@ -670,7 +784,7 @@ main() {
       check_disk; check_oom; check_cass; check_procs; check_tasks; check_dup_sessions
     fi
     (( n % 4 == 0 )) && check_slab
-    (( n % 20 == 0 )) && { check_btrfs; check_timers; check_target_growth; }
+    (( n % 20 == 0 )) && { check_btrfs; check_timers; check_watch; check_target_growth; }
     if (( t - $(state_get heartbeat 0) >= 3600 )); then heartbeat; state_set heartbeat "$t"; fi
     n=$((n + 1))
     sleep "$MM_TICK"

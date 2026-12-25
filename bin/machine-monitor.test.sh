@@ -316,6 +316,65 @@ test_failed_units_info_once() {
   [[ $(nevents 'info TIMER obex.service is in the failed state') == 1 && $(nevents 'udev-settle') == 1 && $(nevents 'wtr-a1') == 0 && $(nevents 'run-p1') == 0 ]]
 }
 
+# ---- jobs without a good run ----
+# show_unit RESULT STATUS EXIT_EPOCH: what systemctl prints for a job with a timer.
+show_unit() {
+  local st=inactive ts=; [[ $1 == success || $1 == exec-condition ]] || st=failed
+  [[ -z ${3:-} ]] || ts=@$3
+  printf 'TriggeredBy=x.timer\nResult=%s\nActiveState=%s\nExecMainStatus=%s\nExecMainExitTimestamp=%s\n' "$1" "$st" "$2" "$ts"
+}
+watch_setup() {
+  setup "$1"
+  printf '#!/bin/sh\necho "$1|$2" >> %s/inbox\nexit ${INBOX_RC:-0}\n' "$T" > "$T/agent-inbox"; chmod +x "$T/agent-inbox"
+  MM_INBOX=$T/agent-inbox MM_WATCH_OWNER=
+  echo '99999.0 1.0' > "$MM_PROC/uptime"
+  MM_NOW=$(date -d '2026-12-25 09:00' +%s)
+}
+told() { grep -c "^$1|" "$T/inbox" 2>/dev/null; }
+test_watch_tells_each_owner_once_a_day() {
+  watch_setup watch1
+  MM_WATCH=$'kb 50 manager-office\nskipped 50 manager-agentic\ngood 50 manager-office'
+  state_set good_kb $((MM_NOW - 9 * 86400)); state_set good_skipped $((MM_NOW - 3 * 86400)); state_set good_good $((MM_NOW - 9 * 86400))
+  mm_user_show() {
+    case $1 in
+      kb.service) show_unit exit-code 1 $((MM_NOW - 60)) ;;
+      skipped.service) show_unit exec-condition 0 "" ;;
+      good.service) show_unit success 0 $((MM_NOW - 60)) ;;
+    esac
+  }
+  check_watch; check_watch
+  [[ $(told manager-office) == 1 && $(told manager-agentic) == 1 ]] || return 1
+  grep -q '^manager-office|.*kb (since 2026-12-16' "$T/inbox" && ! grep -q 'good (since' "$T/inbox" || return 1
+  MM_NOW=$((MM_NOW + 86400)); check_watch
+  [[ $(told manager-office) == 2 && $(told manager-agentic) == 2 ]]
+}
+test_watch_waits_for_the_morning_and_after_a_start() {
+  watch_setup watch2
+  MM_WATCH='kb 50 manager-office'; state_set good_kb $((MM_NOW - 9 * 86400))
+  mm_user_show() { show_unit exit-code 1 5; }
+  MM_NOW=$((MM_NOW - 7200)); check_watch          # 07:00
+  MM_NOW=$((MM_NOW + 7200)); echo '60.0 1.0' > "$MM_PROC/uptime"; check_watch   # just started
+  [[ ! -e $T/inbox ]] || return 1
+  echo '7300.0 1.0' > "$MM_PROC/uptime"; check_watch
+  [[ $(told manager-office) == 1 ]]
+}
+test_watch_leaves_out_jobs_this_machine_never_ran() {
+  watch_setup watch3
+  MM_WATCH=$'other-machine 1 manager-office\nhangs 1 manager-office'
+  mm_user_show() { [[ $1 == hangs.service ]] && printf 'TriggeredBy=hangs.timer\nResult=success\nActiveState=activating\nExecMainStatus=0\nExecMainExitTimestamp=\n'; }
+  check_watch; MM_NOW=$((MM_NOW + 7200)); check_watch   # hangs: two hours in one run
+  [[ $(told manager-office) == 1 ]] && grep -q 'hangs (since' "$T/inbox" && ! grep -q other-machine "$T/inbox"
+}
+test_watch_tries_again_when_the_message_fails() {
+  watch_setup watch4
+  MM_WATCH='kb 50 manager-office'; state_set good_kb $((MM_NOW - 9 * 86400))
+  mm_user_show() { show_unit exit-code 1 5; }
+  export INBOX_RC=2; check_watch; check_watch
+  [[ $(told manager-office) == 2 && $(nevents 'could not tell manager-office') == 1 ]] || return 1
+  export INBOX_RC=0; check_watch; check_watch
+  [[ $(told manager-office) == 3 ]]
+}
+
 # ---- output ----
 test_emit_formats() {
   setup emit
