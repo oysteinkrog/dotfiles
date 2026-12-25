@@ -9,7 +9,8 @@ The full guide is in the monorepo: `docs/infra/research-servers-usage.md`
 (https://github.com/InitialForce/monorepo/blob/master/docs/infra/research-servers-usage.md).
 Read it before you start work on these servers. Its setup facts (hardware, encryption, Ray
 cluster, access) are in `docs/infra/gpu-compute-servers.md` next to it. Jonatan Riise
-maintains both servers, and every change to the servers themselves goes through him.
+maintains both servers. The guide says agents never run `sudo` there. Oystein's own agents
+have an exception, see the `sudo` rule below.
 
 The rules that cause the most trouble when missed:
 
@@ -28,6 +29,9 @@ The rules that cause the most trouble when missed:
 - IPN study data may be processed on rigel or vega, only through Slurm as yourself, never
   through Ray.
 - Check `nvidia-smi` before GPU work. Never kill a process you did not start.
-- Agents never run `sudo` or change server settings there. Requests go to Oystein, who
-  takes them to Jonatan.
+- Oystein's agents may run `sudo` there (Oystein, 2026-12-25), for access and config fixes
+  their task needs. Tell manager-security what you changed. Root does not widen the other
+  rules here: leave other people's jobs, processes and data alone, and follow the data rules
+  and any data hold. Changes to services, disks, Slurm or Ray settings still go through
+  Jonatan, unless Oystein asked for that change. A reboot needs Oystein's yes first.
 - When a project ends, follow the guide's cleanup steps.
