@@ -6,6 +6,7 @@
 # Why: Oystein, 2026-11-20: transcripts must never be lost. That day a frozen session's
 # transcript was deleted at home by something unknown, and only an hourly snapshot had it.
 # The vault never deletes. A transcript replaced by a new file keeps the old one as .replaced-*.
+# Exit 1 when a transcript that still exists could not be linked. Test: claude-transcript-vault.test.sh.
 # Restore: cp --reflink=auto -p VAULT/<project>/<id>.jsonl ~/.claude/projects/<project>/
 set -u
 SRC="$HOME/.claude/projects"
@@ -14,14 +15,15 @@ VAULT="${CLAUDE_TRANSCRIPT_VAULT:-$HOME/.local/share/claude-transcript-vault}"
 mkdir -p "$VAULT"
 # Same filesystem only: a hard link cannot cross filesystems.
 [ "$(stat -c %d "$SRC")" = "$(stat -c %d "$VAULT")" ] || { echo "claude-transcript-vault: $VAULT is on another filesystem" >&2; exit 1; }
-n=0
+n=0 bad=0
 while IFS= read -r -d '' rel; do
   f="$SRC/$rel"; v="$VAULT/$rel"
   if [ -e "$v" ]; then
     [ "$(stat -c %i "$f")" = "$(stat -c %i "$v")" ] && continue
     mv -n "$v" "$v.replaced-$(date +%Y%m%d-%H%M%S)"
   fi
-  mkdir -p "${v%/*}" && ln "$f" "$v" && n=$((n + 1))
+  if mkdir -p "${v%/*}" && ln "$f" "$v"; then n=$((n + 1))
+  elif [ -e "$f" ]; then bad=$((bad + 1)); fi   # gone again since the listing is not a fault
 done < <(
   # Files whose vault copy is missing or is another inode: compare both trees by inode.
   awk -v RS='\0' -v ORS='\0' 'FILENAME == ARGV[1] { have[$0]=1; next } !($0 in have) { sub(/^[0-9]+ /, ""); print }' \
@@ -29,4 +31,5 @@ done < <(
     <(cd "$SRC" && find . -type f -name '*.jsonl' -printf '%i %P\0')
 )
 [ "$n" -gt 0 ] && echo "claude-transcript-vault: linked $n"
+[ "$bad" -eq 0 ] || { echo "claude-transcript-vault: $bad transcript(s) NOT linked" >&2; exit 1; }
 exit 0
