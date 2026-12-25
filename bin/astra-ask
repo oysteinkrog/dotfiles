@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Ask Astra one question, with its tools and MCP servers off.
+
+  astra-ask FOLDER [--image FILE] [--effort low|medium|high] [--reason TEXT] [--time-limit SECONDS]
+
+FOLDER holds prompt.md, and the pictures that --image names. Nothing else.
+The answer comes in FOLDER/out.md, the log in FOLDER/run.log.
+
+Exit codes: 0 answer is there, 1 fault in this script, 2 bad use, 3 the check that all is off
+failed (no model call was made), 4 the call failed or gave no answer, 124 time limit,
+128+N stopped by signal N.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+MODEL = "gpt-6.3-astra"
+# Used once when Codex says that MODEL "is not supported" for the account.
+OLDER_MODEL = "gpt-6.2-astra"
+
+# Codex features to turn off: the three tools, then the servers from the ChatGPT login and plugins.
+FEATURES_OFF = ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins"]
+
+WARN_BYTES = 240_000  # about 60k tokens
+MAX_BYTES = 1_000_000
+CHECK_SECONDS = 60  # for each question to codex before the call
+BAD_USE, CHECK_FAILED, CALL_FAILED, TIME_LIMIT = 2, 3, 4, 124
+
+
+class Stop(Exception):
+    """End with this exit code and message."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Signalled(BaseException):
+    """A signal asked this script to stop."""
+
+
+def say(text):
+    print(f"astra-ask: {text}", file=sys.stderr, flush=True)
+
+
+def run(command, folder, seconds, stdin, stdout, stderr):
+    """Run COMMAND in its own process group. Return its exit code, or None at the time limit.
+
+    The whole group is stopped before this returns, so no child is left.
+    """
+    end = time.monotonic() + seconds
+    process = subprocess.Popen(
+        command, cwd=folder, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True
+    )
+
+    def ended():
+        # WNOWAIT keeps the process number taken, so killpg can not hit a stranger.
+        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+    in_time = False
+    try:
+        while time.monotonic() < end:
+            if ended():
+                in_time = True
+                break
+            time.sleep(0.05)
+    finally:
+        os.killpg(process.pid, signal.SIGTERM)
+        grace = time.monotonic() + 5
+        while not ended() and time.monotonic() < grace:
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        while time.monotonic() < grace + 5:  # wait until the group is empty
+            try:
+                os.killpg(process.pid, 0)
+            except OSError:
+                break
+            time.sleep(0.02)
+    return process.returncode if in_time else None
+
+
+def ask_codex(codex, folder, args):
+    """Return what `codex ARGS` prints. Its text can hold keys: keep it in memory, never show it."""
+    what = f"`codex {args[0]} {args[1]}`"
+    with os.fdopen(os.memfd_create("codex-output"), "w+b") as output:
+        code = run(
+            [codex, *args], folder, CHECK_SECONDS, subprocess.DEVNULL, output, subprocess.DEVNULL
+        )
+        if code is None:
+            raise Stop(CHECK_FAILED, f"{what} took over {CHECK_SECONDS} seconds")
+        if code != 0:
+            raise Stop(CHECK_FAILED, f"{what} ended with code {code} (its text can hold keys, so it is not shown)")
+        output.seek(0)
+        return output.read().decode("utf-8", "replace")
+
+
+def server_states(codex, folder, options):
+    """Return {server name: is it on}. Only names and states leave this function."""
+    text = ask_codex(codex, folder, ["mcp", "list", *options, "--json"])
+    states = {}
+    try:
+        for server in json.loads(text):
+            name, enabled = server["name"], server["enabled"]
+            if not isinstance(name, str) or not isinstance(enabled, bool) or name in states:
+                raise ValueError
+            states[name] = enabled
+    except (ValueError, KeyError, TypeError):
+        # "from None": the first error holds the text that was read.
+        raise Stop(CHECK_FAILED, "the server list from codex can not be read") from None
+    return states
+
+
+def features_on(codex, folder, options):
+    """Return the names in FEATURES_OFF that codex does not report as off."""
+    states = {}
+    for line in ask_codex(codex, folder, ["features", "list", *options]).splitlines():
+        words = line.split()
+        if len(words) >= 2:
+            states[words[0]] = words[-1]
+    still_on = [name for name in FEATURES_OFF if states.get(name) != "false"]
+    # Codex 0.170.0 always reports unified_exec as on, also right after it was turned off. With
+    # shell_tool off it offers the model no command tool (measured, see notes.md), so that is enough.
+    if "shell_tool" not in still_on and states.get("unified_exec") == "true":
+        still_on.remove("unified_exec")
+    return still_on
+
+
+def options_with_all_off(codex, folder):
+    """Return the codex options that turn all off, after codex confirmed that they do."""
+    options = [word for name in FEATURES_OFF for word in ("--disable", name)]
+    names = list(server_states(codex, folder, options))
+    if names:
+        # One table with quoted names. `mcp_servers.NAME.enabled=false` breaks on a name with a dot.
+        table = ",".join(f"{json.dumps(name, ensure_ascii=False)}={{enabled=false}}" for name in names)
+        options += ["-c", f"mcp_servers={{{table}}}"]
+
+    after = server_states(codex, folder, options)
+    still_on = [json.dumps(name) for name, on in after.items() if on]
+    if still_on:
+        raise Stop(CHECK_FAILED, "these MCP servers stay on: " + ", ".join(still_on))
+    if set(after) != set(names):
+        raise Stop(CHECK_FAILED, "the list of MCP servers changed during the check, try again")
+    still_on = features_on(codex, folder, options)
+    if still_on:
+        raise Stop(CHECK_FAILED, "codex does not report these as off: " + ", ".join(still_on))
+    return options, len(names)
+
+
+def check_folder(folder, images):
+    """Refuse a folder that is not ready. Return the picture names, relative to the folder."""
+    if not folder.is_dir():
+        raise Stop(BAD_USE, f"no such folder: {folder}")
+    names = []
+    for image in images:
+        # A bare name means a file in FOLDER. A path must point into FOLDER.
+        path = folder / image if os.sep not in image else Path(os.path.abspath(image))
+        if path.parent.resolve() != folder or not path.is_file() or path.is_symlink():
+            raise Stop(BAD_USE, f"--image must be a file that lies in the folder itself: {image}")
+        if "," in path.name:
+            raise Stop(BAD_USE, f"codex splits picture names at a comma, rename it: {path.name}")
+        names.append(path.name)
+
+    if os.path.lexists(folder / "out.md"):
+        raise Stop(BAD_USE, "out.md is there already. Use a new folder, so no answer is lost")
+    prompt = folder / "prompt.md"
+    if not prompt.is_file() or prompt.is_symlink():
+        raise Stop(BAD_USE, "the folder has no prompt.md")
+
+    # Refuse, not warn: Codex may still open a file next to the prompt, and a stray file often
+    # means that another review uses this folder.
+    extra = sorted(set(os.listdir(folder)) - {"prompt.md", "run.log", *names})
+    if extra:
+        raise Stop(BAD_USE, "the folder may hold only prompt.md and the --image files. Also found: " + ", ".join(extra))
+
+    size = prompt.stat().st_size
+    if size == 0:
+        raise Stop(BAD_USE, "prompt.md is empty")
+    if size > MAX_BYTES:
+        raise Stop(BAD_USE, f"prompt.md has {size} bytes, the limit is {MAX_BYTES}")
+    if size > WARN_BYTES:
+        say(f"warning: prompt.md has {size} bytes, over about 60k tokens. Cut it if you can")
+    return names
+
+
+def open_log(folder):
+    """Open run.log to add to it, and hold it, so two calls can not share a folder."""
+    try:
+        log = os.open(folder / "run.log", os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise Stop(BAD_USE, f"can not write run.log: {error.strerror}") from None
+    try:
+        fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise Stop(BAD_USE, "another astra-ask works in this folder") from None
+    if os.path.lexists(folder / "out.md"):
+        raise Stop(BAD_USE, "out.md is there already. Use a new folder, so no answer is lost")
+    return log
+
+
+def not_supported(log, start):
+    """Did Codex say, after byte START of the log, that MODEL is not supported?"""
+    size = os.fstat(log).st_size
+    text = os.pread(log, size - start, start).decode("utf-8", "replace")
+    return any(MODEL in line and "is not supported" in line for line in text.splitlines())
+
+
+def call(codex, folder, options, model, args, images, log, seconds):
+    """Make one model call. Return the exit code of codex, or None at the time limit."""
+    command = [codex, "exec", *options, "-m", model, "-c", f"model_reasoning_effort={args.effort}"]
+    for name in images:
+        command += ["-i", f"./{name}"]
+    command += ["-s", "read-only", "--skip-git-repo-check", "-o", "out.md", "-"]
+    with open(folder / "prompt.md", "rb") as prompt:
+        return run(command, folder, seconds, prompt, log, log)
+
+
+def ask(args):
+    if args.effort == "high" and not args.reason.strip():
+        raise Stop(BAD_USE, 'effort high needs --reason "..."')
+    if args.time_limit < 1:
+        raise Stop(BAD_USE, "--time-limit must be 1 second or more")
+    folder = Path(args.folder).resolve()
+    images = check_folder(folder, args.image)
+    codex = shutil.which("codex")
+    if codex is None:
+        raise Stop(CHECK_FAILED, "codex is not on PATH")
+    codex = os.path.abspath(codex)  # it runs from FOLDER
+
+    log = open_log(folder)
+
+    def note(text):
+        os.write(log, f"astra-ask: {text}\n".encode())
+
+    note(time.strftime("%Y-%m-%d %H:%M:%S") + f" effort {args.effort}" + (f", reason: {args.reason}" if args.reason else ""))
+    try:
+        options, count = options_with_all_off(codex, folder)
+    except Stop as stop:
+        note("the check failed, no model call was made")
+        stop.args = (f"{stop}. No model call was made",)
+        raise
+    note(f"checked: {count} MCP servers, apps, plugins and the three tools are off")
+
+    end = time.monotonic() + args.time_limit
+    model, start = MODEL, os.fstat(log).st_size
+    note(f"model {model}")
+    code = call(codex, folder, options, model, args, images, log, args.time_limit)
+    if code not in (0, None) and not_supported(log, start):
+        model = OLDER_MODEL
+        say(f"Codex does not support {MODEL} for this account, trying {model}")
+        note(f"model {model}")
+        code = call(codex, folder, options, model, args, images, log, end - time.monotonic())
+
+    if code is None:
+        note("time limit")
+        raise Stop(TIME_LIMIT, f"stopped at the time limit of {args.time_limit} seconds")
+    if code != 0:
+        raise Stop(CALL_FAILED, f"codex ended with code {code}. See {folder}/run.log")
+    out = folder / "out.md"
+    if not out.is_file() or not out.read_text("utf-8", "replace").strip():
+        raise Stop(CALL_FAILED, f"no answer: out.md is empty or missing. See {folder}/run.log")
+    say(f"{model} answered in {out}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="astra-ask", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("folder", metavar="FOLDER")
+    parser.add_argument("--image", action="append", default=[], metavar="FILE", help="a picture in FOLDER, may be given again")
+    parser.add_argument("--effort", choices=["low", "medium", "high"], default="medium")
+    parser.add_argument("--reason", default="", metavar="TEXT", help="why this needs effort high")
+    parser.add_argument("--time-limit", type=int, default=900, metavar="SECONDS", help="for the model call, default 900")
+    args = parser.parse_args()
+
+    stop_signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def on_signal(number, frame):
+        for other in stop_signals:  # a second signal must not break off the clean-up
+            signal.signal(other, signal.SIG_IGN)
+        raise Signalled(number)
+
+    for number in stop_signals:
+        signal.signal(number, on_signal)
+    try:
+        ask(args)
+        return 0
+    except Stop as stop:
+        say(str(stop))
+        return stop.code
+    except Signalled as stop:
+        say("stopped by a signal")
+        return 128 + stop.args[0]
+    except Exception as error:
+        # No traceback: it could show text that came from codex.
+        say(f"fault in this script ({type(error).__name__}). Do not trust out.md")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
