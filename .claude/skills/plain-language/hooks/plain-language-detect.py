@@ -246,6 +246,38 @@ def from_gog(cmd: str) -> tuple[str, str] | None:
     return None
 
 
+def _own_text(tail: str) -> str:
+    """The part of TAIL that belongs to this git or gh command, with its own heredoc.
+
+    TAIL runs to the end of the shell text, so the file or heredoc of a later command was
+    scored as the commit message when the real message was short.
+    """
+    if re.match(r"[^\n]*\$\(\s*cat\s*<<", tail):
+        return tail  # -m "$(cat <<'EOF' ...)": the quotes cannot be paired safely
+    i, n = 0, len(tail)
+    while i < n:
+        ch = tail[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "\"'":
+            j = i + 1
+            while j < n and tail[j] != ch:
+                j += 2 if (tail[j] == "\\" and ch == '"') else 1
+            i = j + 1
+            continue
+        if ch in ";|\n" or (ch == "&" and tail[i - 1 : i] not in (">", "<")):
+            break
+        i += 1
+    own = tail[:i]
+    tag = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)", own)
+    if tag:
+        end = re.search(rf"\n\s*{tag.group(1)}\b", tail[i:])
+        if end:
+            own += tail[i : i + end.end()]
+    return own
+
+
 def from_bash(cmd: str) -> tuple[str, str] | None:
     """Pull the commit message or pull request body out of a shell command.
 
@@ -266,7 +298,7 @@ def from_bash(cmd: str) -> tuple[str, str] | None:
         return None
     at = (m_pr or m_commit).end()
     label = "pull request body" if m_pr else "commit message"
-    tail = cmd[at:]
+    tail = _own_text(cmd[at:])
 
     if m_pr:
         # -F is the documented short form of --body-file for the pull request

@@ -34,10 +34,106 @@ SEPARATOR_RE = re.compile(r"&&|\|\||\||;|\$\(|`|\n")
 
 WRAPPERS = {"time", "command", "env", "nice", "nohup"}
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+HOME_RE = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
+
+
+def quote_end(text, i):
+    """The position of the quote that closes the one at I, or the end of TEXT."""
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\" and text[i] == '"':
+            j += 2
+            continue
+        if text[j] == text[i]:
+            break
+        j += 1
+    return j
+
+
+def brace_end(text, i):
+    """The position after the } that closes the ${ at I, or None when it stays open."""
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "\"'":
+            i = quote_end(text, i) + 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def blank_comments(text):
+    """Replace shell comments with spaces, preserving length and position.
+
+    The one place that knows what a comment is. As in the shell, a # opens one
+    only at the start of a word: not in `fix#12`, `$#`, `${x#y}`, `$(cmd)#x`,
+    after an escaped space, or in quotes.
+    """
+    out = list(text)
+    i = 0
+    n = len(text)
+    word_start = True
+    parens = []  # for each open (, True when it belongs to a $( ) or <( ) inside a word
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            if text[i + 1 : i + 2] != "\n":  # an escaped line break only joins two lines
+                word_start = False
+            i += 2
+            continue
+        if ch in "\"'":
+            i = quote_end(text, i) + 1
+            word_start = False
+            continue
+        if text.startswith("${", i):
+            end = brace_end(text, i)
+            if end is None:
+                break  # broken text: what follows is not known to be a comment
+            i = end
+            word_start = False
+            continue
+        if ch == "#" and word_start:
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        if ch == "(":
+            parens.append(text[i - 1 : i] in ("$", "<", ">"))
+        if ch == ")":
+            # With no ( in TEXT it is not known which kind it closes: no comment then.
+            word_start = not parens.pop() if parens else False
+        else:
+            word_start = ch in " \t\n;&|("
+        i += 1
+    return "".join(out)
+
+
+def split_words(text):
+    """`shlex.split` for shell text: comments are dropped, a # inside a word is
+    kept. Use this instead of `shlex.split(text, comments=True)`, which cuts
+    `fix#12 DIR` to `fix`. Text with an open quote or a last backslash after
+    the # is cut there all the same. Raises ValueError when that fails too.
+    """
+    try:
+        return shlex.split(blank_comments(text))
+    except ValueError:
+        return shlex.split(text, comments=True)
 
 
 def blank_quotes(text):
-    """Replace quoted spans with spaces, preserving length and position."""
+    """Replace comments and quoted spans with spaces, preserving length and
+    position. An apostrophe in a comment opens no quote, and a ; in it ends no
+    command."""
+    text = blank_comments(text)
     out = list(text)
     i = 0
     n = len(text)
@@ -47,14 +143,7 @@ def blank_quotes(text):
             i += 2
             continue
         if ch in "\"'":
-            j = i + 1
-            while j < n:
-                if text[j] == "\\" and ch == '"':
-                    j += 2
-                    continue
-                if text[j] == ch:
-                    break
-                j += 1
+            j = quote_end(text, i)
             for k in range(i, min(j + 1, n)):
                 out[k] = " "
             i = j + 1
@@ -80,7 +169,8 @@ def blank_data_regions(text):
             else:
                 body[idx] = True
             continue
-        m = HEREDOC_RE.search(line)
+        # Comments first: `# see <<EOF` starts no heredoc.
+        m = HEREDOC_RE.search(blank_comments(line)) if "<<" in line else None
         if m:
             pending = m.group(1)
 
@@ -107,6 +197,266 @@ def split_segments(original, blanked):
     return segments
 
 
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+
+
+def nested_command(segment):
+    """The text that one simple command hands to another shell on this machine
+    (`sh -c TEXT` or `eval TEXT`), or None. Raises ValueError on an open quote.
+    """
+    tokens = split_words(segment)
+    for i, token in enumerate(tokens):
+        name = os.path.basename(token.lstrip("({"))
+        if name == "eval":
+            return " ".join(tokens[i + 1 :])
+        if name in SHELLS:
+            rest = tokens[i + 1 :]
+            for j, arg in enumerate(rest):
+                if arg.startswith("-") and not arg.startswith("--") and "c" in arg:
+                    return next((a for a in rest[j + 1 :] if not a.startswith("-")), None)
+            return None
+    return None
+
+
+# --- text that is surely data -------------------------------------------------
+#
+# trauma_guard.py and wine-prefix-detect.py judge the whole text of a command.
+# without_data takes out only a commit message, and a note written with
+# `cat > FILE`. It reads a small part of the shell language. Anything else in
+# the command, and it takes out nothing.
+
+DATA_SIZE_MAX = 20_000
+# A command that has any other program in it is judged whole, because that
+# program could run the text: a shell, ssh, xargs, a script, `$S -c`.
+DATA_HEADS = {
+    "git", "cat", "cd", "echo", "printf", "ls", "mkdir", "pwd", "true", "head",
+    "tail", "wc", "date", "sha256sum",
+}  # fmt: skip
+BARE_RE = re.compile(r"[A-Za-z0-9_@%+=:,./~^-]+|\$[A-Za-z_][A-Za-z0-9_]*")
+SINGLE_RE = re.compile(r"'([^']*)'")
+DOUBLE_RE = re.compile(r'"((?:[^"\\]|\\.)*)"', re.S)
+# The end word must be quoted as a whole, so the shell takes the body as it is.
+DATA_HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\\$`\n]+)\")(?=[ \t\n;&|>]|$)")
+DATA_REDIRECT_RE = re.compile(r"&>>?|\d?>&\d|\d?>>?|\d?<")
+# Files that git itself could run: hooks and its own config.
+RUN_BY_GIT_RE = re.compile(r"\.git|hook")
+# Only these options of `git commit` are known not to take the next word.
+COMMIT_FLAGS = {
+    "-a", "--all", "-s", "--signoff", "-q", "--quiet", "-v", "--verbose", "-n",
+    "--no-" "verify", "--amend", "--no-edit", "--allow-empty", "--dry-run",
+}  # fmt: skip
+
+
+class NotSure(Exception):
+    """The text has something that without_data does not know."""
+
+
+def without_data(command):
+    """COMMAND with the text that is surely data replaced by spaces, else
+    COMMAND itself. Data is only:
+
+      - the value of -m or --message of `git commit`, in quotes
+      - a heredoc body with a quoted end word, for `git commit -F -` or
+        `cat > FILE`, where the name of FILE ends in .md or .txt
+
+    and never text with `$(` or a backtick.
+    """
+    if len(command) > DATA_SIZE_MAX:
+        return command
+    try:
+        spans = data_spans(command)
+    except Exception:  # NotSure, or a bug here: judge everything
+        return command
+    out = list(command)
+    for start, end in spans:
+        for k in range(start, end):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+def data_spans(text):
+    """The (start, end) of each data text. Raises NotSure."""
+    spans = []
+    simple = []  # the words of the current command: (text, span inside one pair of quotes)
+    files = []  # its redirects to and from a file: (operator, target)
+    own = False  # the current command has a heredoc
+    heredoc = None  # (strips tabs, end word) of the heredoc whose body comes next
+    i = 0
+    n = len(text)
+
+    def end_command():
+        nonlocal simple, files, own
+        if simple or files or own:
+            spans.extend(command_data(simple, files, own))
+        simple, files, own = [], [], False
+
+    while i < n:
+        ch = text[i]
+        if ch in " \t":
+            i += 1
+        elif ch == "\n":
+            end_command()
+            i += 1
+            if heredoc is not None:
+                body, i = heredoc_body(text, i, *heredoc)
+                spans.append(body)
+                heredoc = None
+        elif ch == "\\" and text[i + 1 : i + 2] == "\n" and heredoc is None:
+            i += 2
+            if i < n and text[i] not in " \t\n":
+                raise NotSure  # the line break may be inside a word
+        elif ch == "#":
+            stop = text.find("\n", i)
+            stop = n if stop < 0 else stop
+            # Plain words only, so it does not matter if this is a comment or not.
+            if heredoc is not None or re.search(r"[^\w .,:;!?/+=-]", text[i + 1 : stop]):
+                raise NotSure
+            i = stop
+        elif m := DATA_HEREDOC_RE.match(text, i):
+            if heredoc is not None:
+                raise NotSure
+            heredoc = (m.group(1) == "-", m.group(2) or m.group(3))
+            own = True
+            i = m.end()
+        elif text.startswith("<<", i):
+            raise NotSure
+        elif m := DATA_REDIRECT_RE.match(text, i):
+            op = m.group(0)
+            i = m.end()
+            if re.fullmatch(r"\d?>&\d", op):
+                if text[i : i + 1] not in ("", " ", "\t", "\n", ";", "|", "&"):
+                    raise NotSure
+                continue
+            while text[i : i + 1] in (" ", "\t"):
+                i += 1
+            word, _, i = data_word(text, i, heredoc is not None)
+            files.append((op, word))
+        elif ch in ";|&":
+            end_command()
+            i += 1
+        else:
+            word, span, i = data_word(text, i, heredoc is not None)
+            simple.append((word, span))
+    end_command()
+    if heredoc is not None:
+        raise NotSure  # no body
+    return spans
+
+
+def data_word(text, i, one_line):
+    """One word from position I: (text, span or None, position after it). SPAN
+    is the inside of the last quoted part, when the word ends with it."""
+    value = ""
+    span = None
+    start = i
+    while i < len(text) and text[i] not in " \t\n;|&<>":
+        if text[i] == "#" and i > start:
+            value += "#"
+            span = None
+            i += 1
+            continue
+        if m := BARE_RE.match(text, i):
+            value += m.group(0)
+            span = None
+        elif m := SINGLE_RE.match(text, i) or DOUBLE_RE.match(text, i):
+            inside = m.group(1)
+            if "$(" in inside or "`" in inside or (one_line and "\n" in inside):
+                raise NotSure
+            value += inside
+            span = (m.start(1), m.end(1))
+        else:
+            raise NotSure
+        i = m.end()
+    if i == start:
+        raise NotSure
+    return value, span, i
+
+
+def heredoc_body(text, i, strip_tabs, end_word):
+    """((start, end) of the body, position of the end word's line end). Only a
+    line that is exactly the end word ends it, as in the shell."""
+    start = i
+    while i <= len(text):
+        stop = text.find("\n", i)
+        stop = len(text) if stop < 0 else stop
+        line = text[i:stop]
+        if (line.lstrip("\t") if strip_tabs else line) == end_word:
+            if "$(" in text[start:i] or "`" in text[start:i]:
+                raise NotSure
+            return (start, i), stop
+        i = stop + 1
+    raise NotSure
+
+
+def command_data(simple, files, has_heredoc):
+    """The data spans in the words of one command. Raises NotSure for a command
+    that could run a text, and for a heredoc that is no data.
+    """
+    words = [w for w, _ in simple]
+    if not words or words[0] not in DATA_HEADS:
+        raise NotSure
+    if words[0] == "cd" and any(RUN_BY_GIT_RE.search(w) for w in words):
+        raise NotSure
+    if words[0] == "cat" and has_heredoc:
+        # Exactly `cat > FILE <<'END'`, and FILE is a note: its name, without the
+        # quotes, ends in .md or .txt. The text of any other file can run later.
+        if len(words) > 1 or [op for op, _ in files] != [">"]:
+            raise NotSure
+        name = files[0][1]
+        if not re.search(r"\w\.(?:md|txt)\Z", name):
+            raise NotSure
+        if not re.fullmatch(r"[\w./~ -]+", name) or RUN_BY_GIT_RE.search(name):
+            raise NotSure
+        if re.match(r"/+(dev|proc)\b", name):
+            raise NotSure
+        return []
+    i = 1
+    while words[0] == "git" and words[i : i + 1] == ["-C"]:
+        if any("$" in w and not whole_quote(w, s) for w, s in simple[i + 1 : i + 2]):
+            raise NotSure
+        i += 2
+    if words[0] != "git" or words[i : i + 1] != ["commit"]:
+        if has_heredoc:
+            raise NotSure
+        return []
+    spans = []
+    from_input = False
+    i += 1
+    while i < len(simple) and words[i] != "--":
+        word, span = simple[i]
+        if word in ("-m", "--message", "-F", "--file"):
+            if i + 1 == len(simple):
+                raise NotSure
+            value, inside = simple[i + 1]
+            quoted = whole_quote(value, inside)
+            if "$" in value and not quoted:
+                raise NotSure  # it may become more than one word
+            if word in ("-F", "--file"):
+                from_input = value == "-"
+            elif quoted:
+                spans.append(inside)
+            i += 2
+            continue
+        if word.startswith("--message="):
+            if whole_quote(word[len("--message=") :], span):
+                spans.append(span)
+        elif word.startswith("-"):
+            if word not in COMMIT_FLAGS:
+                raise NotSure  # it may take the next word
+        elif "$" in word:
+            raise NotSure
+        i += 1
+    if has_heredoc and (not from_input or any(op.endswith("<") for op, _ in files)):
+        raise NotSure
+    return spans
+
+
+def whole_quote(value, span):
+    """True when VALUE is one quoted text and nothing else."""
+    return span is not None and span[1] - span[0] == len(value)
+
+
 def strip_wrappers(tokens):
     i = 0
     while i < len(tokens):
@@ -131,6 +481,16 @@ def resolve_dir(value, base):
     return os.path.normpath(os.path.join(base, value))
 
 
+def known_dir(value, base):
+    """`resolve_dir` for a word as it was typed: ~ and $HOME are filled in, and
+    a value that starts with another variable gives None (indeterminate).
+    """
+    value = HOME_RE.sub(lambda m: os.path.expanduser("~"), value)
+    if value.startswith(("$", "~")):  # also `~-`, the folder before this one
+        return None
+    return resolve_dir(value, base)
+
+
 def derive_clone_dirname(source):
     """Mirror git's own rule for the implicit clone destination: the
     basename of the source (URL, scp-like remote, or local path), with a
@@ -150,17 +510,20 @@ def parse_git(tokens, payload_cwd):
     alone here).
     """
     i = 1
-    cwd = payload_cwd
+    base = payload_cwd  # where git runs, or None when that is not known
+    cwd = payload_cwd  # the last folder that was known
     while i < len(tokens):
         t = tokens[i]
         if t == "-C":
             if i + 1 >= len(tokens):
                 return None
-            cwd = resolve_dir(tokens[i + 1], cwd)
+            base = known_dir(tokens[i + 1], base)
+            cwd = base or cwd
             i += 2
             continue
         if t.startswith("-C") and len(t) > 2:
-            cwd = resolve_dir(t[2:], cwd)
+            base = known_dir(t[2:], base)
+            cwd = base or cwd
             i += 1
             continue
         break
@@ -173,34 +536,75 @@ def parse_git(tokens, payload_cwd):
         # Only `worktree add` creates a directory outside the registry;
         # list/status/prune/remove/lock/unlock are read/maintenance ops.
         if i + 1 < len(tokens) and tokens[i + 1] == "add":
-            return finish_target("worktree_add", tokens[i + 2 :], cwd, is_clone=False)
+            return finish_target("worktree_add", tokens[i + 2 :], base, cwd)
         return None
     if sub == "clone":
-        return finish_target("clone", tokens[i + 1 :], cwd, is_clone=True)
+        return finish_target("clone", tokens[i + 1 :], base, cwd)
     return None
 
 
-def finish_target(kind, args, cwd, is_clone):
+def finish_target(kind, args, base, cwd):
     # For `worktree add`, worktree_add_path skips options and their values
     # and takes the first remaining argument, so a trailing commit-ish is
-    # never read as the path. For `clone`, the candidate is the last non-flag
-    # argument:
-    # a trailing --branch/--depth style flag+value pair never displaces the
-    # true positional args, because flag values don't start with '-' but
-    # they're never LAST when a real destination or source follows them.
-    positional = [a for a in args if not a.startswith("-")]
-    if is_clone:
-        if len(positional) >= 2:
-            resolved = resolve_dir(positional[-1], cwd)
-        elif len(positional) == 1:
-            derived = derive_clone_dirname(positional[0])
-            resolved = resolve_dir(derived, cwd) if derived else None
-        else:
-            resolved = None
+    # never read as the path. For `clone`, see clone_target.
+    if kind == "clone":
+        resolved = clone_target(clone_positionals(args, CLONE_VALUE_OPTS), base)
     else:
         path = worktree_add_path(args)
-        resolved = resolve_dir(path, cwd) if path else None
-    return (kind, resolved, cwd)
+        resolved = known_dir(path, base) if path else None
+    # With an unknown target the caller falls back on the last known folder.
+    # With a known one it must not take that folder for the repo git runs in.
+    return (kind, resolved, base if resolved else cwd)
+
+
+def clone_target(positional, base):
+    """Where a clone lands: `URL DIR`, or a folder named after URL."""
+    if len(positional) == 1:
+        derived = derive_clone_dirname(positional[0])
+        return known_dir(derived, base) if derived else None
+    if not positional:
+        return None
+    # More than two means that an option not listed here took a value. The
+    # folder is then most likely the last one.
+    return known_dir(positional[1 if len(positional) == 2 else -1], base)
+
+
+# `git clone` options that take a value in the next token.
+CLONE_VALUE_OPTS = {
+    "-b", "--branch", "-o", "--origin", "-u", "--upload-pack", "-c", "--config",
+    "--depth", "--reference", "--reference-if-able", "--separate-git-dir",
+    "--template", "-j", "--jobs", "--filter", "--shallow-since",
+    "--shallow-exclude", "--server-option", "--bundle-uri", "--ref-format",
+    "--revision",
+}  # fmt: skip
+GH_CLONE_VALUE_OPTS = {"-u", "--upstream-remote-name"}
+
+
+def takes_next(option, value_opts):
+    """True when OPTION takes the next token as its value: `--depth`, `-b`, and
+    also `-qb`, where the last letter of a group is the option."""
+    if option in value_opts:
+        return True
+    if not re.fullmatch(r"-[A-Za-z]{2,}", option):
+        return False
+    first = next((k for k, c in enumerate(option[1:], 1) if "-" + c in value_opts), None)
+    return first == len(option) - 1
+
+
+def clone_positionals(args, value_opts):
+    """The arguments that are not an option or an option's value."""
+    out = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return out + args[i + 1 :]
+        if a.startswith("-"):
+            i += 2 if takes_next(a, value_opts) else 1
+            continue
+        out.append(a)
+        i += 1
+    return out
 
 
 # `git worktree add` options that take a value in the next token.
@@ -230,16 +634,12 @@ def worktree_add_path(args):
 def parse_gh(tokens, payload_cwd):
     if len(tokens) < 3 or tokens[1] != "repo" or tokens[2] != "clone":
         return None
+    # Git's own options come after `--`: `gh repo clone o/r DIR -- --depth 1`.
     args = tokens[3:]
-    positional = [a for a in args if not a.startswith("-")]
-    if len(positional) >= 2:
-        resolved = resolve_dir(positional[-1], payload_cwd)
-    elif len(positional) == 1:
-        derived = derive_clone_dirname(positional[0])
-        resolved = resolve_dir(derived, payload_cwd) if derived else None
-    else:
-        resolved = None
-    return ("gh_clone", resolved, payload_cwd)
+    if "--" in args:
+        args = args[: args.index("--")]
+    positional = clone_positionals(args, GH_CLONE_VALUE_OPTS)
+    return ("gh_clone", clone_target(positional, payload_cwd), payload_cwd)
 
 
 GROVE_HELP_FLAGS = {"-h", "--help"}
@@ -277,7 +677,7 @@ def parse_grove(tokens):
 
 def classify_segment(raw_segment, payload_cwd):
     try:
-        tokens = shlex.split(raw_segment)
+        tokens = split_words(raw_segment)
     except ValueError:
         return None
     tokens = strip_wrappers(tokens)
@@ -312,6 +712,84 @@ def find_guard(path, workdirs):
     return None
 
 
+# What `cd` may have beside the folder: its options and a redirect like 2>/dev/null.
+CD_RE = re.compile(r"(?:cd|pushd|popd)(?:\s|$)")
+CD_SKIP_RE =re.compile(r"-[LPe@]+$|--$|(?:\d*|&)[<>]+&?[^<>&]")
+
+
+def cwd_after(segment, cwd, start):
+    """The cwd after SEGMENT. Only `cd`, `pushd` and `popd` change it. A folder
+    that is not known (a variable, `cd -`, `popd`) gives START, so the check
+    judges as if there was no `cd`.
+    """
+    try:
+        tokens = split_words(segment)
+    except ValueError:
+        return start
+    if tokens[:1] == ["popd"] or tokens == ["pushd"]:
+        return start
+    if not tokens or tokens[0] not in ("cd", "pushd"):
+        return cwd
+    args = [t for t in tokens[1:] if not CD_SKIP_RE.match(t)]
+    if len(args) > 1 or (args and args[0][0:1] in ("-", "+")):
+        return start
+    return known_dir(args[0] if args else "~", cwd) or start
+
+
+def segments_with_cwd(command, start):
+    """Yields (segment, cwd it runs in). A `cd` counts for what follows it, and
+    one inside `( )`, `$( )` or backticks only until that part ends.
+    """
+    blanked = blank_data_regions(command)
+    bounds = [(m.start(), m.end(), m.group(0)) for m in SEPARATOR_RE.finditer(blanked)]
+    bounds.append((len(command), len(command), ""))
+    cwd = start
+    outer = []  # (what opened it, the cwd before it)
+    pos = 0
+    before = ""
+    for begin, end, sep in bounds:
+        part = blanked[pos:begin]
+        # `( cmd`, `{ cmd`: the command starts after the bracket. Look for it in
+        # the original text, where a quoted first word is not blank.
+        raw = command[pos:begin]
+        lead = len(raw) - len(raw.lstrip("({ \t"))
+        outer += [("(", cwd)] * part[:lead].count("(")
+        # The command ends at the first ) that closes something opened before it.
+        depth = 0
+        stop = len(part)
+        for k in range(lead, len(part)):
+            if part[k - 1 : k] == "\\":
+                continue  # an escaped bracket
+            depth += {"(": 1, ")": -1}.get(part[k], 0)
+            if depth < 0:
+                stop = k
+                break
+        if part[lead:stop].strip():
+            segment = command[pos + lead : pos + stop]
+            yield segment, cwd
+            if stop == len(part) and sep in ("$(", "`"):
+                # `cd $(cmd)`: the rest of this command is not known. The cwd
+                # counts again after the matching ).
+                if CD_RE.match(segment):
+                    cwd = start
+            elif "|" not in (before, sep):  # each side of a pipe is its own shell
+                cwd = cwd_after(segment, cwd, start)
+        for ch in part[stop:]:
+            if ch == "(":
+                outer.append(("(", cwd))
+            elif ch == ")" and outer and outer[-1][0] == "(":
+                cwd = outer.pop()[1]
+        if sep == "$(":
+            outer.append(("(", cwd))
+        elif sep == "`":
+            if outer and outer[-1][0] == "`":
+                cwd = outer.pop()[1]
+            else:
+                outer.append(("`", cwd))
+        pos = end
+        before = sep
+
+
 def main():
     command = os.environ.get("GROVE_GUARD_COMMAND", "")
     payload_cwd = os.environ.get("GROVE_GUARD_CWD", "") or None
@@ -319,14 +797,13 @@ def main():
     if not command or not workdirs:
         return 0
 
-    blanked = blank_data_regions(command)
-    for raw_segment in split_segments(command, blanked):
-        result = classify_segment(raw_segment, payload_cwd)
+    for segment, cwd in segments_with_cwd(command, payload_cwd):
+        result = classify_segment(segment, cwd)
         if result is None:
             continue
         kind, resolved, effective_cwd = result
         if kind.startswith("grove_"):
-            print(f"{kind}\t{raw_segment.strip()}")
+            print(f"{kind}\t{segment.strip()}")
             return 0
         if resolved is not None:
             guard = find_guard(resolved, workdirs)

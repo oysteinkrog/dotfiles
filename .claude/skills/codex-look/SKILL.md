@@ -12,7 +12,7 @@ allowed-tools:
 
 # codex-look — Image Second Opinion via Codex CLI
 
-Use the `codex` CLI (OpenAI Codex) to analyze an image for a second opinion.
+Use `astra-ask` (it calls OpenAI Codex) to analyze an image for a second opinion.
 Useful when you (Claude / Opus) have already looked at an image and the user wants
 verification from a different model, or when the user explicitly asks Codex.
 
@@ -24,83 +24,43 @@ verification from a different model, or when the user explicitly asks Codex.
 
 ## The exact command
 
-```bash
-codex exec -m gpt-6.3-astra \
-  --skip-git-repo-check \
-  --sandbox read-only \
-  -o /tmp/codex-look-out.txt \
-  "<your prompt about the image>" \
-  -i "<absolute path to image>" \
-  >/dev/null 2>&1
-cat /tmp/codex-look-out.txt
-```
-
-Then `Read` or `cat` `/tmp/codex-look-out.txt` to get Codex's reply.
-
-### Why this exact form
-
-- `--skip-git-repo-check` — Codex normally refuses to run outside a git repo; this lets it run from any working directory.
-- `--sandbox read-only` — keeps Codex from running commands; we only want a description. The image still arrives, because `-i` attaches it to the prompt (verified on WSL1, 2026-09-23). On WSL1 the sandbox cannot start, so Codex cannot read any other file. That is fine here, but never copy this flag into a command that needs Codex to read the repo (see `consult-oracles`).
-- `-o /tmp/codex-look-out.txt` — writes only Codex's final answer to a file. Cleaner than parsing stdout.
-- **Prompt comes BEFORE `-i`.** `codex exec -i FILE "prompt"` is parsed as `-i [FILE, "prompt"]` and Codex then reads from stdin and finds nothing. Always put the prompt first, image flag last.
-- Redirect stdout/stderr to `/dev/null` — Codex prints MCP startup chatter and a session header. The `-o` file holds the only thing worth keeping.
-
-## Examples
-
-### Basic second opinion
+One Bash call per step, with full literal paths. The folder holds only the image and the prompt:
 
 ```bash
-codex exec -m gpt-6.3-astra --skip-git-repo-check --sandbox read-only \
-  -o /tmp/codex-look-out.txt \
-  "Describe what is in this image in 2-3 sentences." \
-  -i /path/to/screenshot.png \
-  >/dev/null 2>&1
-cat /tmp/codex-look-out.txt
+mkdir /var/tmp/claude/astra/<session>-look-<n>   # without -p: it must fail when the name is in use
+cp /full/path/screenshot.png /var/tmp/claude/astra/<session>-look-<n>/picture.png
 ```
 
-### Targeted question
+Write the question to `prompt.md` in that folder with the Write tool. Then:
 
 ```bash
-codex exec -m gpt-6.3-astra --skip-git-repo-check --sandbox read-only \
-  -o /tmp/codex-look-out.txt \
-  "I think this UI has a contrast problem in the header. Do you agree, and if so, what specifically?" \
-  -i ~/Pictures/screenshot.png \
-  >/dev/null 2>&1
-cat /tmp/codex-look-out.txt
+astra-ask /var/tmp/claude/astra/<session>-look-<n> --image picture.png
 ```
 
-### Pin a specific model
+Read `out.md` in the folder for the answer.
 
-Add `-m <model>` if the user asked for a specific Codex model. Use full model
-IDs from `codex debug models`, never a bare version alias. On 2026-12-11 the
-current ones are `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6.1-terra` (Terra is
-the one OpenAI tunes for visual understanding):
-
-```bash
-codex exec --skip-git-repo-check --sandbox read-only \
-  -m gpt-6.1-terra \
-  -o /tmp/codex-look-out.txt \
-  "..." \
-  -i /path/to/image.png \
-  >/dev/null 2>&1
-```
+- `astra-ask` turns off the shell tools, the apps, the plugins and every MCP server, and checks that
+  before the call. It also picks the model.
+- **Give Codex only the attached image and `prompt.md`.** Do not count on it to open another file, crop
+  or zoom. Make a crop yourself and attach it as a second image. Paste any text it needs into `prompt.md`.
+- More images: copy each one into the folder and repeat `--image`. A file without `--image` is refused.
+- Each look needs a new folder. `astra-ask` never writes over an answer.
 
 ## Workflow
 
 1. Confirm the image path exists (`ls -la <path>`). Resolve `~` to absolute first.
 2. If the user has not already given a prompt, frame one that mirrors what *you* were
    asked about the image — Codex needs to know what to look for.
-3. Run the command above. It typically takes 10-60s.
-4. `Read` `/tmp/codex-look-out.txt` and present Codex's answer to the user, clearly
+3. Run the commands above. A look typically takes 10-60s.
+4. Read `out.md` in the folder and present Codex's answer to the user, clearly
    labelled as "Codex says:" so they can compare against your own analysis.
 5. If your reading and Codex's disagree, note the disagreement explicitly — that's
    the whole value of a second opinion.
 
 ## Notes
 
-- Multiple images: pass `-i FILE1 -i FILE2` (repeat the flag) or `-i FILE1 FILE2`.
 - Supported formats: anything Codex / the upstream model accepts (PNG, JPG, WEBP, etc.).
-- If Codex output is empty, check `/tmp/codex-look-out.txt` exists and re-run without
-  the stderr redirect to see startup errors.
+- If `astra-ask` does not end with 0, there is no answer. Its last line says why, and `run.log` in the
+  folder has the text from Codex. Exit code 3 means that a tool or server was still on: no call was made.
 - Codex login state is per-user; if you get an auth error, ask the user to run
   `! codex login` themselves.

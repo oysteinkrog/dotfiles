@@ -32,7 +32,6 @@ it print nothing (fail open).
 import importlib.util
 import os
 import re
-import shlex
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -462,6 +461,12 @@ def check_command(
     head = os.path.basename(tokens[i])
     args = tokens[i + 1 :]
 
+    # `rg --version` in ~ reads no files. Only as the one argument: in
+    # `rg -e --version` it is the pattern.
+    if args in (["--help"], ["--version"]):
+        return None
+    if head in ("rg", "fd", "fdfind") and args in (["-V"], ["-h"]):
+        return None
     if head in SHELLS and depth < 3:
         for j, a in enumerate(args):
             if a == "-c" or (a.startswith("-") and not a.startswith("--") and "c" in a):
@@ -503,6 +508,37 @@ def check_command(
 REDIRECT_RE = re.compile(r"^(?:\d*|&)(?:>>?|<<?<?|>&|<&|&>>?)(.*)$")
 
 
+# `<` or `0<`, but not `3<`, `\<` or `<(`.
+STDIN_RE = re.compile(r"(?<![\\\d<>])0?<(?!\()")
+
+
+DEVICE_RE = re.compile(r"(?:^|/)(?:dev|proc)(?:/|$)")
+
+
+def reads_stdin(raw: str, blanked: str) -> bool:
+    """True when RAW gives rg a file, a pipe, a here-string or a heredoc to
+    read: it then reads that, not the cwd. BLANKED is RAW with the quotes
+    blanked: the < in `rg '<div>'` is part of the pattern.
+
+    False for a device such as /dev/null, for `<&-` and for a file that is not
+    known (`< "$F"`). rg 15.2 searches the cwd then, tried on 2026-12-25.
+    """
+    found = False
+    for m in STDIN_RE.finditer(blanked):
+        rest = raw[m.end() :]
+        if rest.startswith("<") or rest.lstrip().startswith("<("):
+            found = True
+            continue
+        try:
+            target = next(iter(seg_mod.split_words(rest)), "")
+        except ValueError:
+            return False
+        if rest[:1] in ("&", ">") or not target or "$" in target or DEVICE_RE.search(target):
+            return False
+        found = True
+    return found
+
+
 def drop_redirects(tokens: list[str]) -> list[str]:
     """Remove `2>/dev/null`, `> out`, `<in` and the like, so a redirect
     target is never read as a search path."""
@@ -538,22 +574,23 @@ def check_text(command: str, cwd: str | None, depth: int = 0) -> tuple[str | Non
     blanked = seg_mod.blank_data_regions(command)
     pos = 0
     sep = ""
-    pieces: list[tuple[str, str]] = []
+    pieces: list[tuple[str, str, str]] = []
     for m in seg_mod.SEPARATOR_RE.finditer(blanked):
         if blanked[pos : m.start()].strip():
-            pieces.append((sep, command[pos : m.start()]))
+            pieces.append((sep, command[pos : m.start()], blanked[pos : m.start()]))
         sep = m.group(0)
         pos = m.end()
     if blanked[pos:].strip():
-        pieces.append((sep, command[pos:]))
-    for sep, raw in pieces:
+        pieces.append((sep, command[pos:], blanked[pos:]))
+    for sep, raw, bare in pieces:
         stripped = raw.strip().lstrip("({ ").rstrip(")} ").strip()
         if not stripped:
             continue
         try:
-            tokens = shlex.split(stripped, comments=True)
+            tokens = seg_mod.split_words(stripped)
         except ValueError:
             continue
+        stdin_given = sep == "|" or reads_stdin(raw, bare)
         tokens = drop_redirects(tokens)
         if not tokens:
             continue
@@ -564,7 +601,7 @@ def check_text(command: str, cwd: str | None, depth: int = 0) -> tuple[str | Non
             if not (raw_s.startswith("(") and raw_s.endswith(")")):
                 cwd = after
             continue
-        root = check_command(tokens, cwd, sep == "|", depth)
+        root = check_command(tokens, cwd, stdin_given, depth)
         if root:
             return root, stripped
     return None, ""

@@ -60,7 +60,7 @@ then (2) iterative hardening loop until findings converge to near-zero.
 ### Setup
 
 Run 2 concurrent oracle sessions:
-- **Default tier:** two bounded Astra runs (`codex exec -m gpt-6.3-astra`, effort `medium`, `-o <scratchpad>/oracle-{for,against}.md`), one FOR stance, one AGAINST stance, made in a single message. See `/swarm-oracle` Step 2 for the exact command and prompts
+- **Default tier:** two bounded Astra runs (`astra-ask`, effort `medium`, one folder each), one FOR stance, one AGAINST stance, made in a single message. See `/swarm-oracle` Step 2 for the exact command and prompts
 - **Opus (design and plan targets):** one neutral Opus 5.6 run at effort `xhigh` (`/consult-oracles`, Opus run) in the same message, with the same prompt and excerpts. Skip it for beads and security targets. See `/swarm-oracle` Step 2
 - **Neon tiebreaker:** one `mcp__pal__chat` call with `model: "gemini-4-neon"` and all the oracle answers, when Astra and Opus disagree on something that matters
 - **Codex fallback:** two Opus 5.6 runs at effort `xhigh`, one FOR, one AGAINST, in a single message, as the whole debate when Codex fails. Fable only when Opus also fails

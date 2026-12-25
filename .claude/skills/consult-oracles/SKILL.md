@@ -62,7 +62,7 @@ one high-stakes question, and say why.
 | Oracle | How to reach | When to Use |
 |--------|--------------|-------------|
 | **Opus 5.6 at `xhigh`** (`claude-opus-5-6`) | `claude -p` with tools off (see "Opus run"), or a fresh `Agent` subagent with `model: "opus"` and `effort: "xhigh"` | **Default in every decision consult**, beside Astra. In a review: the fallback when Codex fails, and the cross-check when Astra's reasoning looks wrong |
-| **GPT-6.3 Astra** (`gpt-6.3-astra`) | Codex CLI, always the bounded command under "Bounded Astra run". A PreToolUse hook (`astra-guard.py`) blocks Astra with the shell tool on | **Default in every decision consult and every review.** Beside Opus in a decision consult, alone in a review. Not reachable via PAL. Pass the explicit tier ID; do not rely on the bare `gpt-6` alias |
+| **GPT-6.3 Astra** (`gpt-6.3-astra`) | Always `astra-ask` (see "Bounded Astra run"). A PreToolUse hook (`astra-guard.py`) blocks a bare Codex call to Astra with the shell tool on | **Default in every decision consult and every review.** Beside Opus in a decision consult, alone in a review. Not reachable via PAL. `astra-ask` picks the model version |
 | **Gemini 4 Neon** (`gemini-4-neon`) | `mcp__pal__chat` | **Tiebreaker** when Opus and Astra disagree. Stands in for either one in a decision consult. In reviews only for English text or design, never for security |
 | Fable 5.2 (`claude-fable-5-2`) | The Opus run with `--model claude-fable-5-2`, or an `Agent` subagent with `model: "fable"` | Last fallback, when Neon also fails. Flag the substitution |
 | **Gemini 4 Carbon** (`gemini-4-carbon`) | `mcp__pal__chat` | Fourth oracle, the "ultra" option. Only when Oystein asks for it. $2 in and $10 out per 1M tokens, but long thinking at `max` makes each call large |
@@ -117,10 +117,12 @@ Astra run. Read both answers before you decide.
 A fresh process with no tools gives an independent read, not an echo of your session:
 
 ```bash
-cd /var/tmp/claude/astra/<task>-<n> && timeout 900 claude -p --model claude-opus-5-6 \
-  --effort xhigh --tools "" --strict-mcp-config < prompt.md > opus.md
+mkdir /var/tmp/claude/astra/<task>-<n>-opus
+cd /var/tmp/claude/astra/<task>-<n>-opus && timeout 900 claude -p --model claude-opus-5-6 \
+  --effort xhigh --tools "" --strict-mcp-config < /var/tmp/claude/astra/<task>-<n>/prompt.md > opus.md
 ```
 
+- Opus gets a folder of its own, because `astra-ask` refuses a folder with other files in it.
 - `--effort xhigh` is required. It is the reason Opus is preferred over Fable.
 - `--strict-mcp-config` is required. A `claude -p` call without it loaded 437k tokens of
   connector text on 2026-12-22. With it, the fixed part was 26k tokens and a short
@@ -135,29 +137,23 @@ cd /var/tmp/claude/astra/<task>-<n> && timeout 900 claude -p --model claude-opus
 ### Bounded Astra run
 
 ```bash
-cd /var/tmp/claude/astra/<task>-<n> && timeout 900 codex exec -m gpt-6.3-astra \
-  -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \
-  --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md 2>/dev/null
+astra-ask /var/tmp/claude/astra/<task>-<n>
 ```
 
-- Replace `medium` only when the `--effort` flag says so (see Arguments).
-- `- < prompt.md` feeds the prompt on stdin. Without a stdin source `codex exec` blocks
-  forever on "Reading additional input from stdin" and looks like a slow model.
-- `--disable shell_tool --disable unified_exec --disable code_mode_host` turns off file
-  reading. All three are needed: with only the first two, Astra still runs shell commands
-  through the JavaScript tool (`tools.exec_command`). On 2026-10-30 one review that way
-  made 12 such calls and read 433k. A reading cap written in the prompt does not hold: on
-  2026-10-24 reviewers told to stop at about 40 reads ran 100 to 756 each.
-- `--skip-git-repo-check` is required outside a git repo root. Without it `codex exec`
-  refuses to start.
-- `2>/dev/null` drops Codex's stderr noise. Drop it only to debug a run that returned
-  nothing.
-- `-o <file>` captures the final message; read the file instead of parsing stdout. An
-  empty file after exit 0 means the run failed: use the fallback.
-- If Codex says the model "is not supported" for the account, run the same command with
-  `gpt-6.2-astra`.
-- At most 4 Astra runs at once. Background them with Claude Code's own
-  `run_in_background`, not `nohup ... &`.
+- The folder holds only `prompt.md`. The answer comes in `out.md`, the log in `run.log`.
+- `astra-ask` turns off the shell tools, the apps, the plugins and every MCP server of this
+  PC. It checks that with Codex before it calls the model. Without that, Astra reads files
+  by itself (one review on 2026-10-30 read 433k tokens), and Codex starts the servers for
+  Slack, GitHub, Zendesk and more. A reading cap written in the prompt does not hold.
+- Add `--effort low`, or `--effort high --reason "<why>"`, only when the `--effort` flag says
+  so (see Arguments). Without it, the effort is `medium`.
+- For a picture, put it in the folder and add `--image picture.png`.
+- Exit codes: 0 the answer is there, 1 a fault in the script, 2 wrong use, 3 the check failed and no model call was
+  made, 4 the call failed or gave no answer, 124 the time limit (900 seconds, change it with
+  `--time-limit`). For 1, 3, 4 and 124, use the fallback. Never call Codex by hand instead.
+- It never writes over an `out.md`. Use a new folder for each question.
+- Use the Bash tool's `run_in_background`: a run may take longer than a foreground call may.
+- At most 4 Astra runs at once. Do not use `nohup ... &`.
 
 An answer that cites no excerpt was given too little. Add the missing excerpt and rerun;
 do not turn file reading back on. Follow the `/codex` skill for prompting discipline and
@@ -172,6 +168,8 @@ Astra effort guide:
   OpenAI weekly room on 2026-10-22.
 - `ultra`: fans out subagents and burns plan quota fast. Only when Oystein asks for it and
   the question splits into independent sub-analyses.
+
+`astra-ask` refuses every level above `high`. If Oystein asks for one, tell him so.
 
 ### Gemini 4 Neon and Carbon (PAL)
 
@@ -261,10 +259,9 @@ When they disagree on something that matters, do NOT silently pick one:
 - Weigh concrete evidence (references, reproducible reasoning) over confidence
 - Do not favour Opus because you are Claude too
 - Ask Neon to break the tie: the brief, both answers and the point in dispute
-- If Neon does not settle it, consider a rebuttal round
-  (`codex exec resume <session-id> "<rebuttal>"` keeps Astra's context, and the session id
-  is in the run header; PAL's `continuation_id` keeps Neon's), then take it to Oystein if
-  they still disagree
+- If Neon does not settle it, consider a rebuttal round (for Astra, a new `astra-ask`
+  folder with the brief, its first answer and the rebuttal in `prompt.md`; PAL's
+  `continuation_id` keeps Neon's context), then take it to Oystein if they still disagree
 - A difference in emphasis that does not change the decision is not a disagreement. Note
   it and act
 

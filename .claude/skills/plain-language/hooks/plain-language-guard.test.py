@@ -77,7 +77,7 @@ NORWEGIAN = (
 # declared skip the documented way was scored anyway. A generated report whose
 # text is table cells and CSS comments can never pass, so without the escape the
 # gate stops saying anything about that file at all.
-ART_DIR = Path("/tmp/plainlang-artifact-cases")
+ART_DIR = Path(os.environ.get("TMPDIR", "/tmp")) / "plainlang-artifact-cases"
 ART_DIR.mkdir(parents=True, exist_ok=True)
 ART_SLOP = ART_DIR / "slop.html"
 ART_SLOP.write_text(f"<title>x</title>\n<p>{SLOP}</p>\n", encoding="utf-8")
