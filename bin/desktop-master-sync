@@ -5,57 +5,106 @@
 # It only ever moves a detached HEAD forward. It skips the run, and says why,
 # when that could touch anyone's work:
 #   - HEAD has commits that if/master does not (someone committed here)
-#   - a tracked file has local edits that differ from if/master
+#   - a tracked file differs from HEAD, or anything is staged, also when it equals if/master
 #   - a git lock exists, or a repack or build is running in the checkout
 # Untracked files are never touched.
+#
+# A skip ends well for MAX_BEHIND_H hours, and as an error after that. The time counts from the
+# first run that found the checkout behind (or could not look), kept in $SINCE, and starts again
+# when the checkout has caught up. Commit dates are no measure: after a quiet weekend one new
+# commit looks days old. Why: an index.lock left on 2026-11-11 held the checkout for 44 days,
+# and every run said "skipping" and ended with 0. Test: desktop-master-sync.test.sh.
 set -u
 repo="$HOME/work/desktop/master"
-g() { git -C "$repo" -c maintenance.auto=false -c gc.auto=0 "$@"; }
+MAX_BEHIND_H=${MAX_BEHIND_H:-48}
+g() { git -C "$repo" -c maintenance.auto=false -c gc.auto=0 "$@" 9>&-; }   # 9: a git helper that stays must not keep the lock
+SINCE=$HOME/.local/state/desktop-master-sync/behind-since
+LOCK=${SINCE%/*}/lock   # holds the start time of the run that has it. Opened with >>, which keeps that text.
+mkdir -p "${SINCE%/*}" && exec 9>> "$LOCK" || { echo "cannot open $LOCK" >&2; exit 1; }
+flock -n 9
+case $? in
+  0) date +%s > "$LOCK" || { echo "cannot write $LOCK" >&2; exit 1; } ;;
+  1) sleep 1   # that run may be writing its start time just now
+     started=$(cat "$LOCK") now=$(date +%s)
+     [[ $started =~ ^[1-9][0-9]{0,11}$ ]] && [ "$started" -le "$now" ] ||
+       { echo "another run is going, and $LOCK holds no usable start time" >&2; exit 1; }
+     [ $((now - started)) -lt 7200 ] ||
+       { echo "another run is going for $(( (now - started) / 60 )) minutes: needs a person" >&2; exit 1; }
+     echo "another run is going, nothing done"; exit 0 ;;
+  *) echo "flock failed" >&2; exit 1 ;;
+esac
+FETCHED=0
+# Never write FETCH_HEAD: people and agents use this checkout, and a git command of theirs that
+# reads FETCH_HEAD next would get our commit.
+fetch() { g fetch -q --no-write-fetch-head if master || { echo "fetch failed" >&2; exit 1; }; FETCHED=1; }
+caught_up() { rm -f "$SINCE" || exit 1; }
+skip() {
+  local since now
+  if [ "$FETCHED" = 1 ]; then
+    g merge-base --is-ancestor if/master HEAD
+    case $? in
+      0) caught_up; echo "$1, but if/master has nothing new"; exit 0 ;;
+      1) ;;
+      *) echo "$1, and git cannot compare HEAD with if/master" >&2; exit 1 ;;
+    esac
+  fi
+  now=$(date +%s)
+  if [ -e "$SINCE" ]; then
+    since=$(cat "$SINCE") && [[ $since =~ ^[1-9][0-9]{0,11}$ ]] && [ "$since" -le "$now" ] ||
+      { echo "$1, and $SINCE holds no usable time (unreadable, no number, or in the future)" >&2; exit 1; }
+  else
+    since=$now
+    { echo "$now" > "$SINCE.new" && mv "$SINCE.new" "$SINCE"; } || { echo "$1, and $SINCE cannot be written" >&2; exit 1; }
+  fi
+  if [ $((now - since)) -gt $((MAX_BEHIND_H * 3600)) ]; then
+    echo "$1, and the checkout has been behind for $(( (now - since) / 3600 )) hours: needs a person" >&2; exit 1
+  fi
+  echo "$1, skipping"; exit 0
+}
 
 if [ -e "$repo/.git/index.lock" ] || [ -e "$(g rev-parse --git-dir)/index.lock" ]; then
-  echo "index.lock exists, skipping"; exit 0
+  fetch
+  skip "index.lock exists (since $(date -r "$(g rev-parse --absolute-git-dir)/index.lock" '+%F %H:%M' 2>/dev/null))"
 fi
 # Only a repack of this repo's object store matters. Its worktrees all live
 # under the parent folder; other repos run their own maintenance.
 root=$(dirname "$repo")
 for pid in $(pgrep -f "git.*(repack|gc|maintenance)"); do
   cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)
-  case "$cwd" in "$root"/*) echo "git repack/gc running in $cwd (pid $pid), skipping"; exit 0 ;; esac
+  case "$cwd" in "$root"/*) skip "git repack/gc running in $cwd (pid $pid)" ;; esac
   if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF "$root/"; then
-    echo "git repack/gc running for $root (pid $pid), skipping"; exit 0
+    skip "git repack/gc running for $root (pid $pid)"
   fi
 done
 # Match process names, not whole command lines: agent shells often only mention
 # a build (for example a loop tailing a heavy-build log).
 for pid in $(pgrep -x 'dotnet|cargo|rustc|MSBuild|msbuild|ninja|cmake|heavy-build|build\.sh|run-tests\.sh'); do
   case "$(readlink "/proc/$pid/cwd" 2>/dev/null)" in
-    "$repo"|"$repo"/*) echo "build running in checkout (pid $pid), skipping"; exit 0 ;;
+    "$repo"|"$repo"/*) skip "build running in checkout (pid $pid)" ;;
   esac
 done
 
-g fetch -q if master || { echo "fetch failed"; exit 1; }
-target=$(g rev-parse if/master)
-head=$(g rev-parse HEAD)
-[ "$head" = "$target" ] && exit 0
+fetch
+target=$(g rev-parse if/master) || exit 1
+head=$(g rev-parse HEAD) || exit 1
+[ "$head" = "$target" ] && { caught_up; exit 0; }
 
 if g symbolic-ref -q HEAD >/dev/null; then
-  echo "HEAD is on a branch, not detached, skipping"; exit 0
+  skip "HEAD is on a branch, not detached"
 fi
 if ! g merge-base --is-ancestor HEAD "$target"; then
-  echo "HEAD has commits not on if/master, skipping"; exit 0
+  skip "HEAD has commits not on if/master"
 fi
 
-# Local edits are fine only when they already match if/master (for example a
-# hook copied from master by hand). Put those back to HEAD so checkout can move.
-mapfile -t dirty < <(g diff --name-only HEAD)
-if [ "${#dirty[@]}" -gt 0 ]; then
-  if ! g diff --quiet "$target" -- "${dirty[@]}"; then
-    echo "local edits differ from if/master, skipping: $(g diff --name-only "$target" -- "${dirty[@]}" | tr '\n' ' ')"
-    exit 0
-  fi
-  g restore --staged --worktree --source=HEAD -- "${dirty[@]}" || exit 1
-fi
+# Nothing here may overwrite a change. The checkout below has no --force, so git refuses by itself
+# when a file changes after this check, and it leaves an ignored file in the way alone too.
+changed=$(g diff --name-only HEAD) || { echo "git diff failed" >&2; exit 1; }
+staged=$(g diff --cached --name-only HEAD) || { echo "git diff --cached failed" >&2; exit 1; }
+[ -z "$changed$staged" ] || skip "tracked files are changed or staged: $(printf '%s\n' "$changed" "$staged" | sort -u | tr '\n' ' ')"
 
-behind=$(g rev-list --count HEAD.."$target")
-g checkout -q --detach "$target" || { echo "checkout failed"; exit 1; }
+behind=$(g rev-list --count HEAD.."$target") || exit 1
+now_at=$(g rev-parse HEAD) || exit 1
+[ "$now_at" = "$head" ] && ! g symbolic-ref -q HEAD >/dev/null || skip "somebody moved HEAD during this run"
+g checkout -q --detach --no-overwrite-ignore "$target" || { echo "checkout failed"; exit 1; }
+caught_up
 echo "moved ${head:0:11} -> ${target:0:11} ($behind commits)"
