@@ -29,31 +29,47 @@ STATE=$HOME/.local/state/aiolos-room-wake
 mkdir -p "$STATE"
 log() { echo "$(date -u +%FT%TZ) $*" >> "$STATE/log"; [ $DRY = 1 ] && echo "$*"; }
 
-poll() {
+# Only plain numbers go on to awk, and as values, never as program text.
+number() { [[ $1 =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; }
+number "$MIN" || { echo "aiolos-room-wake: AIOLOS_ROOM_WAKE_MIN is not a plain number" >&2; exit 1; }
+at_least() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 >= b + 0) }'; }
+
+poll() {   # pipefail is on, so a failed curl reaches the caller
   with-secrets ANTHROPIC_BASE_URL AIOLOS_API_KEY -- sh -c \
     'curl -s -m 20 -H "x-api-key: $AIOLOS_API_KEY" "$ANTHROPIC_BASE_URL/dashboard/api/accounts/pool-data?pool=anthropic"' \
-    | jq -r '.capacity.now_avail // empty' 2>/dev/null
+    | jq -r '.capacity.now_avail // empty | tonumber | (. * 1000 | round) / 1000' 2>/dev/null   # never 1e-05
 }
 
+bad=0   # 1: a small state file could not be written. The run goes on and ends as an error.
+unsaved() { echo "aiolos-room-wake: cannot write $STATE/$1" >&2; bad=1; }
 best=
 for i in 1 2 3; do
-  v=$(poll)
-  if [ -n "$v" ]; then
-    if [ -z "$best" ] || awk "BEGIN{exit !($v > $best)}"; then best=$v; fi
+  v=$(poll) || v=   # an error code is no reading, whatever was printed
+  if number "$v"; then
+    if [ -z "$best" ] || at_least "$v" "$best"; then best=$v; fi
   fi
-  [ $i -lt 3 ] && sleep 20
+  [ $i -lt 3 ] && sleep "${AIOLOS_ROOM_WAKE_GAP:-20}"
 done
-if [ -z "$best" ]; then log "no reading from aiolos"; exit 0; fi
-if awk "BEGIN{exit !($best >= $MIN)}"; then
+if [ -z "$best" ]; then
+  # One miss is normal. After 6 runs in a row (30 minutes) this guard is blind: say so.
+  miss=$(( $(cat "$STATE/misses" 2>/dev/null || echo 0) + 1 ))
+  log "no reading from aiolos ($miss in a row)"
+  [ $DRY = 1 ] && exit 0
+  echo "$miss" > "$STATE/misses" || unsaved misses   # unsaved, every miss would count as the first
+  [ "$miss" -lt 6 ] && exit $bad
+  echo "aiolos-room-wake: no reading from aiolos for $miss runs" >&2; exit 1
+fi
+[ $DRY = 1 ] || rm -f "$STATE/misses" || unsaved misses
+if at_least "$best" "$MIN"; then
   [ $DRY = 1 ] && echo "room $best >= $MIN, nothing to do"
-  exit 0
+  exit $bad
 fi
 
 last=$(cat "$STATE/last-fire" 2>/dev/null || echo 0)
 now=$(date +%s)
 if [ $((now - last)) -lt $((COOLDOWN * 60)) ]; then
   log "room $best < $MIN, cooldown (last fire $(( (now - last) / 60 )) min ago)"
-  exit 0
+  exit $bad
 fi
 
 # Find the session's terminal and space from claude-persist (newest entry with that name).
@@ -62,20 +78,34 @@ entry=$(for f in "$HOME"/.local/state/claude-persist/sessions/*.json; do
     | sed "s|^|$(stat -c %Y "$f")\t|"
 done | sort -rn | head -1)
 space=$(echo "$entry" | cut -f2); term=$(echo "$entry" | cut -f3)
-if [ -z "$space" ]; then log "room $best < $MIN, but no session named $NAME found"; exit 0; fi
+# Room is low and nobody could be woken: an error, and no cooldown, so the next run tries again.
+not_woken() { log "room $best < $MIN, NOT woken: $1"; echo "aiolos-room-wake: room $best < $MIN, $NAME not woken: $1" >&2; exit 1; }
+[ -n "$space" ] || not_woken "no session by that name found"
 
-if bash "$F" list 2>/dev/null | grep -q "$space"; then
+# Exactly one JSON list. Without it nobody knows whether the space is frozen, so send nothing:
+# the terminal of a frozen session can belong to something else by now.
+frozen=$(bash "$F" list) && jq -es 'length == 1 and (.[0] | type == "array")' <<<"$frozen" >/dev/null ||
+  not_woken "cannot read the list of frozen spaces"
+jq -e --arg s "$space" 'any(.[]; .space == $s)' <<<"$frozen" >/dev/null; listed=$?
+[ $listed -le 1 ] || not_woken "cannot search the list of frozen spaces"   # 1: not in it. Above: jq failed
+if [ $listed = 0 ]; then
   log "room $best < $MIN, space $space frozen: space-wake"
-  [ $DRY = 1 ] || space-wake "$space" "$PROMPT"
+  [ $DRY = 1 ] || space-wake "$space" "$PROMPT" || not_woken "space-wake failed"
 else
-  status=$(hc get "$term" --json 2>/dev/null | jq -r 'if (.status|type)=="object" then .status.state else .status end // empty')
+  info=$(hc get "$term" --json 2>/dev/null)
+  # Terminal ids are used again: type only into one that still belongs to that space.
+  [ "$(jq -r '.labels["herdr.space"] // empty' <<<"$info" 2>/dev/null)" = "$space" ] ||
+    not_woken "$term does not carry the label of space $space, or gave no answer"
+  status=$(jq -r 'if (.status|type)=="object" then .status.state else .status end // empty' <<<"$info")
   case $status in
     idle|done)
       log "room $best < $MIN, $term $status: sending loop prompt"
-      [ $DRY = 1 ] || hc send "$term" "$PROMPT" ;;
+      [ $DRY = 1 ] || hc send "$term" "$PROMPT" || not_woken "hc send to $term failed" ;;
+    '') not_woken "$term gave no status" ;;
     *)
-      log "room $best < $MIN, $term status '${status:-unknown}': left alone"
-      exit 0 ;;
+      log "room $best < $MIN, $term status '$status': left alone"
+      exit $bad ;;
   esac
 fi
-[ $DRY = 1 ] || echo "$now" > "$STATE/last-fire"
+[ $DRY = 1 ] || echo "$now" > "$STATE/last-fire" || unsaved last-fire
+exit $bad
