@@ -16,7 +16,11 @@
       "skills_dir": "skills",
       "exclude": [
         "agent-mail",
-        "agent-mail-ops"
+        "agent-mail-ops",
+        "caam",
+        "ru",
+        "slb",
+        "wezterm"
       ]
     }
   ]
