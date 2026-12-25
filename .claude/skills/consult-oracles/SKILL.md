@@ -141,10 +141,13 @@ astra-ask /var/tmp/claude/astra/<task>-<n>
 ```
 
 - The folder holds only `prompt.md`. The answer comes in `out.md`, the log in `run.log`.
-- `astra-ask` turns off the shell tools, the apps, the plugins and every MCP server of this
-  PC. It checks that with Codex before it calls the model. Without that, Astra reads files
-  by itself (one review on 2026-10-30 read 433k tokens), and Codex starts the servers for
-  Slack, GitHub, Zendesk and more. A reading cap written in the prompt does not hold.
+- `astra-ask` turns off the shell tools, web search, sub-agents, the apps, the plugins and
+  every MCP server of this PC. It checks that with Codex before it calls the model. Without
+  that, Astra reads files by itself (one review on 2026-10-30 read 433k tokens), and Codex
+  starts the servers for Slack, GitHub, Zendesk and more. A reading cap written in the prompt
+  does not hold.
+- Astra may still name a tool `exec` or `functions.exec`. Only the name is left: Codex answers
+  each call with "code-mode host is disabled". This is known, so do not report it.
 - Add `--effort low`, or `--effort high --reason "<why>"`, only when the `--effort` flag says
   so (see Arguments). Without it, the effort is `medium`.
 - For a picture, put it in the folder and add `--image picture.png`.
