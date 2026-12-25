@@ -1420,7 +1420,19 @@ case "${1:-}" in
   hook-start) [ -d /run/systemd/system ] && hook_start ;;
   hook-end)   [ -d /run/systemd/system ] && hook_end ;;
   capture)    capture "${2:-}" ;;
-  snapshot)   snapshot ;;
+  snapshot)   snapshot
+              # restore reads $LIVE after a reboot. snapshot gives up without a word when the mux
+              # server is off or does not answer, and this script ends with 0: so check the result.
+              # 15 minutes, because one missed answer (or a restart of the server) is normal.
+              # Only with --check, which the timer's service passes. Never for the ExecStop of
+              # frankenterm-mux.service: a failed ExecStop makes Restart=on-failure start the
+              # server again after it ended well. The check only reads; it changes no file.
+              [ "${2:-}" = --check ] || exit 0
+              age=$(( $(date +%s) - $(stat -c %Y "$LIVE" 2>/dev/null || echo 0) ))
+              # After a boot the list is from before it: count from the boot (tests set the uptime).
+              up=${CLAUDE_PERSIST_UPTIME:-$(cut -d. -f1 /proc/uptime)}
+              [ "$age" -le "$up" ] || age=$up
+              [ "$age" -lt 900 ] || { echo "claude-persist: the list of running sessions was not saved for $((age / 60)) minutes" >&2; exit 1; } ;;
   plan)       plan ;;
   panes)      ft list --json 2>/dev/null | { l=$(cat); pane_rows "$l"; } ;;
   restore)    restore ;;

@@ -202,6 +202,30 @@ check "entry is stamped by this server" '[ "$(jq -r .mux "$f")" = "$NEW" ]'
 check "session is in the live list" 'grep -qx nosf "$S/live"'
 check "the recording is logged" 'grep -q "recorded nosf .*Claude pid $cpid in pane 3 had no entry with its pid" "$S/events.log"'
 
+# --- 8b. a snapshot that saves nothing for 15 minutes is an error, one miss is not
+setup snapshot-stuck
+mkdir -p "$H/.local/bin"
+printf '#!/bin/sh\nexit 1\n' > "$H/.local/bin/frankenterm-gui"; chmod +x "$H/.local/bin/frankenterm-gui"
+snap() { HOME=$H XDG_STATE_HOME=$T/state CLAUDE_PERSIST_MUX_ID=$1 bash "$T/hooks/claude-persist.sh" snapshot ${2:-} 2>/dev/null; rc=$?; }
+# every saved file with its text and its time, without the empty lock file
+saved() { (cd "$S" && find . -type f ! -name .lock -printf '%p %T@\n' -exec sha256sum {} + | sort); }
+entry keep1 "$H/projects/life" 3 "$NEW"; entry keep2 "$H/projects/xpeng" 4 "$NEW"
+tab_order "$NEW" 3 4; printf 'mux %s\n0\t3\tshell\t%s\t\n' "$NEW" "$H/projects/life" > "$S/panes"
+printf 'mux %s\nkeep1\nkeep2\n' "$NEW" > "$S/live"
+snap "$NEW" --check; check "one missed answer ends with 0" '[ "$rc" = 0 ]'
+touch -d '20 minutes ago' "$S/live"; before=$(saved)
+snap "$NEW" --check; check "20 minutes without an answer is an error" '[ "$rc" = 1 ]'
+snap "" --check;     check "20 minutes without a server is an error" '[ "$rc" = 1 ]'
+export CLAUDE_PERSIST_UPTIME=60
+snap "$NEW" --check; check "an old list one minute after a boot ends with 0" '[ "$rc" = 0 ]'
+export CLAUDE_PERSIST_UPTIME=1000
+snap "$NEW" --check; check "still nothing saved 16 minutes after a boot is an error" '[ "$rc" = 1 ]'
+unset CLAUDE_PERSIST_UPTIME
+snap "$NEW"; r1=$rc; snap ""; check "without --check (the server's ExecStop) it ends with 0" '[ "$r1$rc" = 00 ]'
+check "the saved list, entries, tabs and panes are untouched" '[ -n "$before" ] && [ "$(saved)" = "$before" ]'
+printf '#!/bin/sh\necho "[{\\"window_id\\":0,\\"pane_id\\":3},{\\"window_id\\":0,\\"pane_id\\":4}]"\n' > "$H/.local/bin/frankenterm-gui"
+snap "$NEW" --check; check "an answer again: saved, and 0" '[ "$rc" = 0 ] && [ $(( $(date +%s) - $(stat -c %Y "$S/live") )) -lt 60 ]'
+
 # --- 9. late sessions go back to their old places, not to the end in id order
 # (2026-11-05: the mux server crashed after a reboot, 22 Claudes outlived it,
 # and snapshot appended them sorted by session id)
