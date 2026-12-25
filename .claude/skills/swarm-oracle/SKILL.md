@@ -87,31 +87,28 @@ The evaluation prompt must be self-contained — models do not share context bet
 
 ### Step 2: Configure Stances
 
-**Default tier (GPT-6.3 Astra):** run two bounded `codex exec` runs in a single message,
+**Default tier (GPT-6.3 Astra):** run `astra-ask` twice in a single message,
 one FOR and one AGAINST. Each prompt file is self-contained: the evaluation prompt,
 the stance, and the excerpts it needs pasted in with paths and line numbers (about
 60k tokens at most). The two runs share no context. Astra is not reachable through
-PAL, and the explicit tier ID is required (the bare `gpt-6` alias hangs). See the
-`/codex` skill for prompting and exec pitfalls.
+PAL. See `/consult-oracles`, Bounded Astra run, for the exit codes and the rules.
 
 `medium` is the default effort. Use `high` only for one high-stakes question, and say
 why. `xhigh`, `max` and `ultra` only when Oystein asks for them:
 
 ```bash
-mkdir -p /var/tmp/claude/<task>/astra-empty && cd /var/tmp/claude/<task>/astra-empty
-codex exec -m gpt-6.3-astra -c model_reasoning_effort=medium \
-  --disable shell_tool --disable unified_exec --disable code_mode_host \
-  --skip-git-repo-check \
-  -o <scratchpad>/oracle-for.md - < <scratchpad>/prompt-for.md 2>/dev/null
-codex exec -m gpt-6.3-astra -c model_reasoning_effort=medium \
-  --disable shell_tool --disable unified_exec --disable code_mode_host \
-  --skip-git-repo-check \
-  -o <scratchpad>/oracle-against.md - < <scratchpad>/prompt-against.md 2>/dev/null
+mkdir /var/tmp/claude/astra/<session>-<task>-for /var/tmp/claude/astra/<session>-<task>-against
 ```
 
-The prompt goes in on stdin (`- < file`); without a stdin source `codex exec` blocks
-forever. The shell tools are off, so Astra answers from the pasted text only. `-o
-<file>` captures the final message; an empty file after exit 0 means the run failed.
+Write each prompt to `prompt.md` in its folder. Then, as two Bash calls in one message:
+
+```bash
+astra-ask /var/tmp/claude/astra/<session>-<task>-for
+astra-ask /var/tmp/claude/astra/<session>-<task>-against
+```
+
+The answers come in `out.md` in each folder. The tools and MCP servers are off, so Astra
+answers from the pasted text only. Any exit code but 0 means that there is no answer.
 A stance answer that cites none of the pasted excerpts was given too little: add the
 excerpt and rerun.
 
