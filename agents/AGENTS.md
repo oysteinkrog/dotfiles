@@ -25,7 +25,7 @@ The rules name some tools by their Claude Code names. In other harnesses, use th
   Codex runs only the hooks in `~/.codex/hooks.json` (today `slow-loop-detect` and
   `cmd-timing`). Where no hook guards you, follow the rule by hand.
 - **If you are Codex, you are Astra.** When a rule says to ask Astra or Codex for a second
-  opinion, give your own answer and do not call `codex exec`. If you need a second opinion,
+  opinion, give your own answer and do not call `codex exec` or `astra-ask`. If you need a second opinion,
   ask Claude with `claude -p`.
 
 ## Writing for people
@@ -433,33 +433,31 @@ These rules hold whether or not a skill is loaded:
   | Lookup, classify, list files, check one fact, format output | `haiku` |
   | Search, read and summarise, explore, mechanical edits, builds, tests, UI checks, log scraping | `sonnet` |
   | Writing real code, normal debugging, coordinating lanes, the session's own main thread | `opus` |
-  | Decision points: design choices, root cause of a tricky bug, risky changes, "which approach?", plans, research questions | Ask two oracles in parallel with the same short, self-contained brief: Opus 5.6 at effort `xhigh` (the `claude -p` command below) and Astra (`codex exec -m gpt-6.3-astra`, effort `medium`). If they agree, act. If they disagree on something that matters, one Gemini 4 Neon call (PAL `chat`, `gemini-4-neon`, Vertex AI) with both answers breaks the tie. Neon also stands in when Opus or Astra is unavailable. `fable` is the last fallback. Gemini 4 Carbon is the rare fourth ("ultra") oracle, only on request. The answer comes back as text; the lane carries on on its own model |
-  | Review agents: PR review, security review, plan or bead polish review and verify | Codex/Astra alone at effort `medium`, with the diff and the named files pasted into one prompt of about 60k tokens. Use the bounded command below. Add Neon only where English text or a design is judged (docs, user-facing text, plain-language, plan or PRD reviews), never to a security review. Fall back to `sonnet` (verify) or `opus` at effort `xhigh` (review) when Codex fails |
+  | Decision points: design choices, root cause of a tricky bug, risky changes, "which approach?", plans, research questions | Ask two oracles in parallel with the same short, self-contained brief: Opus 5.6 at effort `xhigh` (the `claude -p` command below) and Astra (`astra-ask`, effort `medium`). If they agree, act. If they disagree on something that matters, one Gemini 4 Neon call (PAL `chat`, `gemini-4-neon`, Vertex AI) with both answers breaks the tie. Neon also stands in when Opus or Astra is unavailable. `fable` is the last fallback. Gemini 4 Carbon is the rare fourth ("ultra") oracle, only on request. The answer comes back as text; the lane carries on on its own model |
+  | Review agents: PR review, security review, plan or bead polish review and verify | Codex/Astra alone at effort `medium`, with the diff and the named files pasted into one prompt of about 60k tokens. Use `astra-ask`, see below. Add Neon only where English text or a design is judged (docs, user-facing text, plain-language, plan or PRD reviews), never to a security review. Fall back to `sonnet` (verify) or `opus` at effort `xhigh` (review) when Codex fails |
   | A whole long-running lane on `fable` | Only for frontier-hard work; say why in the spawn |
 
-  **Every Astra call uses the bounded command**, run from a folder that holds only the prompt,
-  with the tools off. Use a fixed folder per review, written out in full, never a `mktemp`
-  folder in a variable: dcg blocks a redirect into `$D/prompt.md`
+  **Every agent except Codex calls Astra through `astra-ask`** (since 2026-12-25; it replaces the long `codex exec`
+  command). It turns off the shell tools, the apps, the plugins and every MCP server, checks that with
+  Codex, and makes no call when something is still on. The long command left the servers for Slack,
+  GitHub, Zendesk and more switched on. Use a fixed folder per review, written out in full, never a
+  `mktemp` folder in a variable: dcg blocks a redirect into `$D/prompt.md`
   (`core.filesystem:redirect-truncate-dynamic-path`). One Bash call per step:
 
   ```sh
   mkdir /var/tmp/claude/astra/<session>-<task>-<n>   # without -p: it must fail when the name is in use
   git -C <repo> diff <base>..<head> > /var/tmp/claude/astra/<session>-<task>-<n>/prompt.md   # then >> for more
-  cd /var/tmp/claude/astra/<session>-<task>-<n> && timeout 900 codex exec -m gpt-6.3-astra \
-    -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \
-    --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md
+  astra-ask /var/tmp/claude/astra/<session>-<task>-<n>   # the answer is in out.md; --image FILE for a picture
   ```
 
-  Give each review a new `<session>-<task>-<n>` folder, so Astra never sees an old prompt or answer
-  and no session writes over another one's (that happened on 2026-12-23).
+  Give each review a new `<session>-<task>-<n>` folder that holds only `prompt.md` (and the pictures),
+  so Astra never sees an old prompt or answer and no session writes over another one's (that happened on
+  2026-12-23). Give the Opus run a folder of its own. Exit code 0 means that the answer is there. On any
+  other code use the fallback, and never call Codex by hand instead. `astra-ask` picks the model:
+  `gpt-6.3-astra`, or `gpt-6.2-astra` when the account does not have it.
 
-  GPT-6.3 Astra since 2026-12-11. If Codex answers that the model "is not supported" for the
-  account, run the same command with `gpt-6.2-astra`; the rollout reaches accounts gradually.
-
-  Put everything Astra needs into `prompt.md`. With tools on (`-s read-only`, or run
-  from a repo) Astra opens files by itself, and a prompt that asks it to read only some
-  files does not stop it. On 2026-11-01 two reviews run that way read 264k and 342k
-  tokens instead of about 60k.
+  Put everything Astra needs into `prompt.md`. On 2026-11-01 two reviews that ran with tools on opened
+  files by themselves and read 264k and 342k tokens instead of about 60k.
 
   **A `claude -p` oracle or review call runs with its tools off**, from an empty folder:
   `claude -p --model claude-opus-5-6 --effort xhigh --tools "" --strict-mcp-config < prompt.md`.

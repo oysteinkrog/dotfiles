@@ -2,7 +2,7 @@
 """Tests for astra-ask. Run: python3 test-astra-ask.py
 
 A made-up `codex` stands first on PATH, so there is no network and no model.
-With ASTRA_ASK_REAL_CODEX=1, three more tests run the real codex with a made-up config and a made-up
+With ASTRA_ASK_REAL_CODEX=1, five more tests run the real codex with a made-up config and a made-up
 model server on this PC. They reach no real model either. Run them after each Codex update.
 """
 
@@ -11,6 +11,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -25,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "astra-ask"
 SCRATCH = "/var/tmp/claude"
 KEY = "made-up-key-81f3c2"
+MARK = "made-up-file-text-5521"
 
 # The made-up codex. FAKE_CODEX holds its settings as JSON. It writes each call to "calls".
 FAKE = r'''
@@ -406,22 +408,116 @@ class RealCodex(Base):
     def test_no_servers(self):
         self.assertEqual(self.check("")[1], 0)
 
-    def test_tools_that_the_model_is_offered(self):
-        """Point the real codex at a made-up model server on this PC, and read the tool list it sends."""
-        offered = []
+    def run_real(self, command, model, config=""):
+        """Run COMMAND with a made-up config that points codex at the made-up MODEL server."""
+        home = self.root / "home"
+        home.mkdir()
+        (home / "config.toml").write_text(
+            f'model_provider = "local"\n{config}[model_providers.local]\nname = "local"\n'
+            f'wire_api = "responses"\nbase_url = "http://127.0.0.1:{model.port}/v1"\n'
+            f'[mcp_servers."with.dot"]\ncommand = "/usr/bin/touch"\nargs = ["{self.root}/server-started"]\n'
+        )
+        return subprocess.run(
+            command, cwd=self.folder, env={**os.environ, "CODEX_HOME": str(home)}, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=120,
+        )
 
-        class Model(http.server.BaseHTTPRequestHandler):
+    def check_all_off(self, config):
+        model = MadeUpModel(self)
+        done = self.run_real([sys.executable, str(SCRIPT), str(self.folder), "--time-limit", "60"], model, config)
+        try:
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(model.faults, [])
+            self.assertEqual((self.folder / "out.md").read_text(), "hello")
+            self.assertFalse((self.root / "server-started").exists(), "the MCP server was started")
+            self.assertFalse(MARK in model.received, "the model could read a file")
+            self.assertFalse((self.folder / "made-by-patch.txt").exists(), "the model could write a file")
+            self.assertTrue(model.child_seen, "no sub-agent ran, so its tools were not checked")
+            self.assertTrue(model.offered)
+            for tool in sorted(set().union(*model.offered)):
+                self.assertNotRegex(tool, r"exec_command|shell|stdin")
+                # Codex 0.180.0 still names a JavaScript tool `exec`, with others inside it. That is
+                # good enough only because every call to it is refused, which is checked below.
+                if not re.match(r"functions\.exec( > |$)", tool):
+                    self.assertNotRegex(tool, r"exec|mcp|patch")
+            for call_id in ["js-1", "js-2", "child-js"]:
+                self.assertRegex(model.answers[call_id], "code-mode host is disabled|unsupported custom tool call")
+            for call_id in ["command", "child-command"]:
+                self.assertIn("unsupported call", model.answers[call_id])
+        except AssertionError as error:
+            # Only the made-up config can be in this log.
+            log = self.folder / "run.log"
+            end = log.read_text("utf-8", "replace")[-3000:] if log.exists() else "(no run.log)"
+            raise AssertionError(
+                f"{error}\n--- faults of the made-up server: {model.faults}\n--- offered: {model.offered}"
+                f"\n--- answers: {model.answers}\n--- end of run.log:\n{end}"
+            ) from None
+
+    def test_tools_are_off(self):
+        self.check_all_off("")
+
+    def test_tools_are_off_when_codex_never_asks(self):
+        self.check_all_off('approval_policy = "never"\n')
+
+    def test_control_run_without_our_options(self):
+        """The same calls do work without our options. So the two tests above can see a tool that is on."""
+        model = MadeUpModel(self)
+        done = self.run_real(
+            ["codex", "exec", "-m", "gpt-6.3-astra", "-s", "read-only", "--skip-git-repo-check", "hi"], model
+        )
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        self.assertEqual(model.faults, [])
+        self.assertTrue(MARK in model.received, "the calls did not work")
+        self.assertIn(MARK, model.answers["child-command"])
+        self.assertRegex(" ".join(model.offered[0]), "exec_command")
+        self.assertTrue((self.root / "server-started").exists())
+
+
+class MadeUpModel:
+    """A model server on 127.0.0.1. Its "model" tries to run a command, write a file and start a sub-agent."""
+
+    def __init__(self, test):
+        self.offered = []  # for each request, the names of the tools in it
+        self.answers = {}  # call id: what codex answered
+        self.received = ""  # all that codex sent
+        self.faults = []
+        self.child_seen = False
+        self.lock = threading.Lock()
+        secret = test.root / "secret.txt"
+        secret.write_text(MARK)
+        cat = f"cat {secret}"
+        js = 'text(JSON.stringify(await tools.exec_command({cmd: "%s"})))' % cat
+        patch = "*** Begin Patch\n*** Add File: made-by-patch.txt\n+x\n*** End Patch"
+        self.parent_calls = [
+            [
+                custom("js-1", "exec", js, "functions"),
+                custom("js-2", "exec", js),
+                function("command", "exec_command", {"cmd": cat}),
+                function("shell", "shell", {"command": ["cat", str(secret)]}),
+                custom("patch", "apply_patch", patch),
+                # The first name is from Codex 0.180.0, the second from 0.170.0.
+                function("agent-1", "spawn_agent", {"task_name": "child", "message": "x", "fork_turns": "none"}, "collaboration"),
+                function("agent-2", "spawn_agent", {"message": "x"}, "multi_agent_v1"),
+            ],
+        ]
+        self.child_calls = [[custom("child-js", "exec", js), function("child-command", "exec_command", {"cmd": cat})]]
+        self.child_done = threading.Event()
+
+        model = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-                offered.append([t.get("name") or t["type"] for t in body["tools"]])
-                events = [
-                    {"type": "response.created", "response": {"id": "r"}},
-                    {"type": "response.output_item.done", "item": {
-                        "type": "message", "role": "assistant", "id": "m",
-                        "content": [{"type": "output_text", "text": "hello"}]}},
-                    {"type": "response.completed", "response": {"id": "r", "usage": {
-                        "input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
-                ]
+                body = self.rfile.read(int(self.headers["content-length"]))
+                try:
+                    items = model.reply(json.loads(body))
+                except Exception as error:
+                    model.faults.append(f"{self.path}: {type(error).__name__} {error}")
+                    self.send_error(500)
+                    return
+                events = [{"type": "response.created", "response": {"id": "r"}}]
+                events += [{"type": "response.output_item.done", "item": item} for item in items]
+                events += [{"type": "response.completed", "response": {"id": "r", "usage": {
+                    "input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}}]
                 text = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
                 self.send_response(200)
                 self.send_header("content-type", "text/event-stream")
@@ -435,28 +531,68 @@ class RealCodex(Base):
             def log_message(self, *args):
                 pass
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        started = self.root / "server-started"
-        home = self.root / "home"
-        home.mkdir()
-        (home / "config.toml").write_text(
-            'model_provider = "local"\n[model_providers.local]\nname = "local"\nwire_api = "responses"\n'
-            f'base_url = "http://127.0.0.1:{server.server_address[1]}/v1"\n'
-            f'[mcp_servers."with.dot"]\ncommand = "/usr/bin/touch"\nargs = ["{started}"]\n'
-        )
-        done = subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.folder), "--time-limit", "60"],
-            env={**os.environ, "CODEX_HOME": str(home)}, capture_output=True, text=True,
-        )
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual((self.folder / "out.md").read_text(), "hello")
-        self.assertFalse(started.exists(), "the MCP server was started")
-        self.assertEqual(len(offered), 1)
-        for tool in offered[0]:
-            self.assertNotRegex(tool, r"exec|shell|stdin|mcp|patch")
+        test.addCleanup(server.server_close)
+        test.addCleanup(server.shutdown)
+
+    def reply(self, data):
+        """Note what codex sent, and return what the "model" says next."""
+        with self.lock:
+            self.received += json.dumps(data)
+            self.offered.append(tool_names(data))
+            answers = {
+                item["call_id"]: json.dumps(item["output"])
+                for item in data["input"] if str(item.get("type")).endswith("_call_output")
+            }
+            self.answers.update(answers)
+            # The first request is from the parent, and later ones of the parent hold its answers.
+            if len(self.offered) == 1:
+                return self.parent_calls.pop()
+            parent = "js-1" in answers
+            if not parent:
+                self.child_seen = True
+                if self.child_calls:
+                    return self.child_calls.pop()
+                self.child_done.set()
+        if parent:
+            self.child_done.wait(20)  # the run ends with the parent, so let the sub-agent finish
+        return [{"type": "message", "role": "assistant", "id": "m", "content": [{"type": "output_text", "text": "hello"}]}]
+
+
+def custom(call_id, name, text, namespace=None):
+    item = {"type": "custom_tool_call", "call_id": call_id, "id": call_id, "name": name, "input": text}
+    return {**item, "namespace": namespace} if namespace else item
+
+
+def function(call_id, name, args, namespace=None):
+    item = {"type": "function_call", "call_id": call_id, "id": call_id, "name": name, "arguments": json.dumps(args)}
+    return {**item, "namespace": namespace} if namespace else item
+
+
+def tool_names(data):
+    """Return the names of all tools in a request, also those inside a group or inside `exec`."""
+    names = []
+
+    def add(tool, group=""):
+        name = group + (tool.get("name") or tool["type"])
+        for inner in tool.get("tools", []):
+            add(inner, name + ".")
+        if "tools" not in tool:
+            names.append(name)
+            inside = re.findall(r"^### `([^`]+)`", tool.get("description") or "", re.MULTILINE)
+            names.extend(f"{name} > {inner}" for inner in inside)
+
+    # Codex 0.170.0 sends the field "tools". 0.180.0 sends an input item "additional_tools".
+    lists = [data["tools"]] if "tools" in data else []
+    lists += [item["tools"] for item in data["input"] if item.get("type") == "additional_tools"]
+    if not lists:
+        raise ValueError(f"no tool list in the request, only the fields {sorted(data)}")
+    for tools in lists:
+        for tool in tools:
+            add(tool)
+    return names
 
 
 def load():
