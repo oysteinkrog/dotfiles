@@ -248,14 +248,16 @@ minutes, needs 8 GiB or less, uses only public or self-generated data, and nobod
 waits for it:
 
 ```bash
-d=/var/tmp/claude/<task>; mkdir -p "$d"; rm -f "$d/home.exit"
+mkdir /var/tmp/claude/<task>-1
 systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
   --slice=background.slice -p MemoryMax=1G -E PATH -E HOME -E HEAVY_BUILD_SESSION=<your session> \
-  bash -c 'job run --on home --when-away --when-away-timeout 1800 --mem 4 --cores 4 --wall 3600 \
-    --artifact out -- ./run.sh > "$0.log" 2>&1; echo $? > "$0.exit"' "$d/home"
-# then wait until $d/home.exit exists
+  bash -c 'job run --on home --when-away --when-away-timeout 1800 --mem 4 --cores 4 --wall 3600 --artifact out -- ./run.sh > /var/tmp/claude/<task>-1/home.log 2>&1; echo $? > /var/tmp/claude/<task>-1/home.exit'
+# then wait until /var/tmp/claude/<task>-1/home.exit exists
 ```
 
+- **Write every path out in full,** with no variable in it. dcg stops a redirect into a path like `"$0.log"`
+  (`redirect-truncate-dynamic-path`). Use a new folder for each send (`-2`, `-3`), so an old `home.exit` never
+  looks like the new one. Run the `mkdir` in a call of its own.
 - **Why its own unit:** the sender only waits and copies files, so it must not stand in the office line. Under
   `job submit` one stood 60th there while home had free memory (2026-12-22). This form is only for
   `job run --on home --when-away`: home itself checks that Oystein is away, its memory and its own queue.
