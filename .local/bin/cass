@@ -2,33 +2,568 @@
 # cass: stops read commands (search, pack, TUI) from starting background index runs
 # inside the caller's cgroup. Indexing runs only from cass-maintenance.service.
 # Set CASS_AUTO_REFRESH=1 in front of a command to allow one on purpose.
-# Read-only query commands also run in their own transient systemd scope with a
-# memory cap, so the mmapped index pages they touch are reclaimed inside that
-# scope and not from other sessions. Set CASS_NO_SCOPE=1 to skip the scope,
-# CASS_SCOPE_MEMHIGH to change the cap (default below).
-# A query that needs more memory than the cap stalls there and never ends, so the
-# scope is stopped after CASS_SCOPE_MAXSEC seconds (default 300).
+# Read-only query commands also run in their own transient systemd scope with a soft
+# memory limit (MemoryHigh). Above it the kernel slows the search and takes back the index
+# pages of that scope, not those of other sessions. It is no ceiling: a search can go over
+# it. A search that stalls there is ended by CASS_SCOPE_MAXSEC. Set CASS_NO_SCOPE=1 to
+# skip the scope.
+#
+# A search that does not finish is an error, never an empty result. cass itself answers
+# "hits: []" with exit code 0 when its time budget runs out. This wrapper then prints
+# "search failed, not empty" and ends with an error:
+#   10   the time limit was reached, or the list for --sessions-from is empty or holds
+#        the error text of an earlier search
+#   74   the answer is cut off, could not be checked, or could not be written. Answers in
+#        json need jq for the check: without it the search does not start
+#   129, 130, 131, 143   stopped by a signal (hangup, Ctrl-C, quit, terminate)
+#   141  the reader of the output went away
+#   any other code comes from cass itself
+#
+# Every search first reads the whole index (70 GiB in December 2026), so it takes
+# minutes. Do not put a short `timeout` in front of it.
+#
+#   CASS_SCOPE_MEMHIGH   soft memory limit, default 4G. The query reads one index segment
+#                        per thread. 4 threads (RAYON_NUM_THREADS) need at most 2.3 GiB at
+#                        once. The default 32 threads can need 9.3 GiB, over any small limit.
+#   CASS_SCOPE_MAXSEC    hard stop in seconds, default 600.
+#   CASS_SEARCH_BUDGET_MS, CASS_PACK_BUDGET_MS
+#                        cass's own limits, default 30 s under the hard stop.
+#   CASS_BIN             the real program, for tests.
+#
+# The command names below follow src/lib.rs of cass commit 6e30bda9. Compare them after
+# every upgrade: a new command that is missing here is handled as a search for that word.
 # See ~/.dotfiles/docs/cass-setup.md.
 : "${CASS_AUTO_REFRESH:=0}"
 export CASS_AUTO_REFRESH
+bin=${CASS_BIN:-/usr/bin/cass}
 
-sub=
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Write an option the way cass reads it: -Json, --JSON and --max_evidence=3 become
+# --json and --max-evidence=3. The result is in $opt.
+norm() {
+  opt=$1
+  case "$opt" in
+    --|-?) return ;;
+    --*) ;;
+    -*) opt=-$opt ;;
+    *) return ;;
+  esac
+  optname=${opt%%=*}
+  case "$optname" in
+    *_*|*[[:upper:]]*)
+      optname=$(lower "$optname" | tr '_' '-')
+      case "$opt" in
+        *=*) opt=$optname=${opt#*=} ;;
+        *) opt=$optname ;;
+      esac
+      ;;
+  esac
+}
+
+# A call for help goes to cass as it is, but only where cass itself reads it as help:
+# - --robot-help, anywhere.
+# - --help or -h, anywhere, when the arguments ask for json or another format for
+#   programs. cass then prints its guide, also when --help comes after --.
+# - --help or -h in front of --, when it cannot be the value of the option before it.
+# In every other place (`cass search -- --help`) it is a word to search for.
+is_format() {
+  case "$1" in json|jsonl|compact|sessions|toon) return 0 ;; esac
+  return 1
+}
+anyhelp='' plainhelp='' structured='' after='' value='' before=''
 for a in "$@"; do
+  norm "$a"
+  if [ -n "$value" ] && is_format "$(lower "$a")"; then structured=1; fi
+  value=''
+  case "$opt" in
+    --robot-help) exec "$bin" "$@" ;;
+    --json|--robot) structured=1 ;;
+    --robot-format|--format|--output|--output-format) value=1 ;;
+    --robot-format=*|--format=*|--output=*|--output-format=*)
+      if is_format "$(lower "${opt#*=}")"; then structured=1; fi ;;
+    --help|-h)
+      anyhelp=1
+      if [ -z "$after" ]; then
+        case "$before" in
+          --json|--robot|--robot-meta|--today|--yesterday|--week|--explain|--dry-run) plainhelp=1 ;;
+          --highlight|--approximate|--rerank|--daemon|--no-daemon|--two-tier) plainhelp=1 ;;
+          --fast-only|--quality-only|--refresh|--catch-up|--no-maintenance|-q|-v) plainhelp=1 ;;
+          --quiet|--verbose|--nowrap|-*=*) plainhelp=1 ;;
+          -*) ;;                  # may be its value: check the answer
+          *) plainhelp=1 ;;
+        esac
+      fi
+      ;;
+    --) after=1 ;;
+  esac
+  before=$opt
+done
+if [ -n "$plainhelp" ] || { [ -n "$anyhelp" ] && [ -n "$structured" ]; }; then
+  exec "$bin" "$@"
+fi
+
+# Find the subcommand and its place. Options in front of it that take a value are skipped.
+sub=''
+pos=0
+skip=''
+for a in "$@"; do
+  pos=$((pos + 1))
+  if [ -n "$skip" ]; then
+    skip=''
+    case "$a" in -*) ;; *) continue ;; esac
+  fi
   case "$a" in
-    -*) ;;
+    -*) norm "$a" ;;
     *) sub=$a; break ;;
   esac
+  case "$opt" in
+    --db|--trace-file|--color|--progress|--wrap|--data-dir) skip=1 ;;
+    --robot-format|--format|--output|--output-format) skip=1 ;;
+    --robot-docs|--robot-docs=*) exec "$bin" "$@" ;;
+  esac
 done
+[ -n "$sub" ] || exec "$bin" "$@"
 
+# cass takes a mistyped command as the nearest one (at most 2 letters different, the first
+# of equals), and any other word as a search. It never guesses `forget` or `upgrade`.
+commands='search pack stats status state health selftest diag storage dedup doctor sessions
+view expand resume index capabilities triage support-bundle onboarding guide introspect
+api-version release-verify robot-docs models fleet lessons quarantine sources analytics
+context swarm timeline mirror export export-html pages bookmarks import daemon schedule
+completions man tui'
+nearest() {
+  CASS_WORD=$1 CASS_NAMES=$commands awk 'BEGIN {
+    w = ENVIRON["CASS_WORD"]; lw = length(w)
+    if (lw < 3 || lw > 20) exit
+    best = 3
+    n = split(ENVIRON["CASS_NAMES"], names)
+    for (k = 1; k <= n; k++) {
+      c = names[k]; lc = length(c)
+      for (j = 0; j <= lc; j++) prev[j] = j
+      for (i = 1; i <= lw; i++) {
+        cur[0] = i
+        for (j = 1; j <= lc; j++) {
+          m = prev[j - 1] + (substr(w, i, 1) != substr(c, j, 1))
+          if (prev[j] + 1 < m) m = prev[j] + 1
+          if (cur[j - 1] + 1 < m) m = cur[j - 1] + 1
+          cur[j] = m
+        }
+        for (j = 0; j <= lc; j++) prev[j] = cur[j]
+      }
+      if (prev[lc] < best) { best = prev[lc]; name = c }
+    }
+    if (best < 3) print name
+  }' </dev/null
+}
+
+# What cass makes of the first word.
+cmd=''
 case "$sub" in
-  search|pack|context|sessions|timeline|expand|view|stats|status|state|diag|storage)
-    if [ -z "${CASS_NO_SCOPE:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] \
-       && [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && command -v systemd-run >/dev/null 2>&1; then
-      exec systemd-run --user --scope --quiet --slice=claude.slice \
-        -p "MemoryHigh=${CASS_SCOPE_MEMHIGH:-3G}" -p MemorySwapMax=0 \
-        -p "RuntimeMaxSec=${CASS_SCOPE_MAXSEC:-300}" \
-        -- /usr/bin/cass "$@"
-    fi
+  help|archive|serve|forget|upgrade) cmd=$sub ;;
+  *[!a-z-]*) ;;
+  *) for c in $commands; do [ "$c" != "$sub" ] || cmd=$sub; done ;;
+esac
+if [ -z "$cmd" ]; then
+  word=$(lower "$sub")
+  case "$word" in
+    find|query|q|lookup|grep) cmd=search ;;
+    answer|evidence|bundle|handoff|why|explain|rca|root-cause|rootcause|summarize|summarise)
+      cmd=pack ;;
+    session|current|current-session|current_session|session-current|session_current)
+      cmd=sessions ;;
+    ls|list|info|summary) cmd=stats ;;
+    st|state) cmd=status ;;
+    show|get|read) cmd=view ;;
+    diagnose|debug|check) cmd=diag ;;
+    reindex|idx|rebuild|caps|cap|ready|preflight|html-export|html_export|exporthtml) cmd=other ;;
+    inspect|intro|docs|help-robot|robotdocs) cmd=other ;;
+    # topics of `cass robot-docs`
+    command|cmds|commands|env|environment|vars|variables|paths|path|dirs|directories) cmd=other ;;
+    schemas|schema|examples|example|contracts|contract|api-contract|api_contract) cmd=other ;;
+    wrap|wrapping|line-wrap|line_wrap|source|remotes|remote|metrics|diagnostics) cmd=other ;;
+    exit-codes|exit_codes|exitcodes|codes|quickstart|quick-start) cmd=other ;;
+    *)
+      # A known command in capitals is a search word for cass, not a mistyped command.
+      for c in $commands forget upgrade; do [ "$c" != "$word" ] || cmd=search; done
+      [ -n "$cmd" ] || cmd=$(nearest "$word")
+      [ -n "$cmd" ] || cmd=search
+      ;;
+  esac
+fi
+
+case "$cmd" in
+  search|pack) ;;
+  context|sessions|timeline|expand|view|stats|status|state|diag|storage) ;;
+  *) exec "$bin" "$@" ;;
+esac
+
+maxsec=${CASS_SCOPE_MAXSEC:-600}
+case "$maxsec" in ''|*[!0-9]*) maxsec=600 ;; esac
+scope=''
+if [ -z "${CASS_NO_SCOPE:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] \
+   && [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && command -v systemd-run >/dev/null 2>&1; then
+  scope=1
+fi
+lead=''       # programs in front of a search, see run_cass
+in_scope() { # COMMAND...: the scope takes the place of this process
+  if [ -n "$scope" ]; then
+    set -- systemd-run --user --scope --quiet --slice=claude.slice \
+      -p "MemoryHigh=${CASS_SCOPE_MEMHIGH:-4G}" -p MemorySwapMax=0 \
+      -p "RuntimeMaxSec=$maxsec" \
+      -- "$@"
+  fi
+  # shellcheck disable=SC2086  # $lead is a list of words
+  exec $lead "$@"
+}
+case "$cmd" in
+  search|pack) ;;
+  *) in_scope "$bin" "$@" ;;
+esac
+
+# From here on: a search or a pack.
+: "${RAYON_NUM_THREADS:=4}"
+: "${CASS_SEARCH_MODE:=lexical}"   # no usable vector index on Linux yet
+export RAYON_NUM_THREADS CASS_SEARCH_MODE
+if [ "$maxsec" -gt 60 ]; then
+  : "${CASS_SEARCH_BUDGET_MS:=$(((maxsec - 30) * 1000))}"
+  : "${CASS_PACK_BUDGET_MS:=$(((maxsec - 30) * 1000))}"
+  export CASS_SEARCH_BUDGET_MS CASS_PACK_BUDGET_MS
+fi
+
+# Read the options that matter here: the output format, the list of sessions, and what
+# decides about --no-maintenance.
+fmt=''        # json, jsonl, compact, sessions, toon, or empty for people
+json=''
+add=1         # add --no-maintenance
+list=''       # value of --sessions-from
+listpos=0     # its place, and the text in front of it in the same word
+listpre=''
+endpos=0      # place of the first --
+want=''
+i=0
+for a in "$@"; do
+  i=$((i + 1))
+  case "$want" in
+    format) want=''; fmt=$a; continue ;;
+    list) want=''; list=$a listpos=$i; continue ;;
+    bare-list)
+      want=''
+      if [ "$a" = - ]; then list=$a listpos=$i; continue; fi
+      ;;
+  esac
+  [ "$endpos" -eq 0 ] || continue
+  norm "$a"
+  case "$opt" in
+    --) endpos=$i ;;
+    --json|--robot) json=json ;;
+    --robot-format|--format|--output|--output-format) want=format ;;
+    --robot-format=*|--format=*|--output=*|--output-format=*) fmt=${opt#*=} ;;
+    --sessions-from) want=list ;;
+    --sessions-from=*|sessions-from=*|sessions_from=*)
+      list=${a#*=} listpos=$i listpre=${a%%=*}= ;;
+    sessions-from|sessions_from) [ "$i" -le "$((pos + 1))" ] || want=bare-list ;;
+    # cass refuses --no-maintenance together with these.
+    --no-maintenance|--refresh|--catch-up|--daemon) add='' ;;
+    # Options that only pack has turn a search into a pack, which has no --no-maintenance.
+    --field-mask|--max-sessions|--max-evidence|--max-excerpt-chars|--freshness-policy) cmd=pack ;;
+    --field-mask=*|--max-sessions=*|--max-evidence=*|--max-excerpt-chars=*) cmd=pack ;;
+    --freshness-policy=*|--freshness-window-seconds|--freshness-window-seconds=*) cmd=pack ;;
+    --include-skill-content|--require-evidence|--explain-selection) cmd=pack ;;
+    field[-_]mask=?*|max[-_]sessions=?*|max[-_]evidence=?*|max[-_]excerpt[-_]chars=?*) cmd=pack ;;
+    freshness[-_]policy=?*|freshness[-_]window[-_]seconds=?*) cmd=pack ;;
+  esac
+done
+[ "$cmd" = search ] || add=''
+
+# cass takes the format from --robot-format, then from these variables, then from --json.
+if [ -z "$fmt" ]; then
+  word=$(lower "${CASS_OUTPUT_FORMAT:-}" | tr -d ' ')
+  case "$word" in json|jsonl|compact|sessions|toon) fmt=$word ;; esac
+fi
+if [ -z "$fmt" ]; then
+  word=$(lower "${TOON_DEFAULT_FORMAT:-}" | tr -d ' ')
+  case "$word" in json|toon) fmt=$word ;; esac
+fi
+fmt=$(lower "${fmt:-$json}")
+
+say() {
+  echo "cass: $cmd failed, not empty: $1. This says nothing about whether earlier work exists."
+}
+fail() { # CODE REASON: before cass has run
+  trap '' PIPE
+  say "$2" 2>/dev/null
+  say "$2" >&2
+  exit "$1"
+}
+
+# An answer in json is read with jq afterwards. Find out now that jq works, not after a
+# search of several minutes.
+case "$fmt" in
+  json|jsonl|compact)
+    [ "$(jq -n 1 2>/dev/null)" = 1 ] \
+      || fail 74 "it did not start, because jq is missing or does not work, and without jq nobody can check the answer. Install jq, or search without --json"
     ;;
 esac
-exec /usr/bin/cass "$@"
+
+tmp=$(mktemp -d -- "${TMPDIR:-/var/tmp}/cass-query.XXXXXX" 2>/dev/null) || fail 74 "no temporary folder"
+case "$tmp" in /*) ;; *) tmp=./$tmp ;; esac
+out=$tmp/out
+pid=''
+group=''      # set while $pid runs cass, which then leads its own process group
+printing=''
+# shellcheck disable=SC2329  # called by the trap
+cleanup() { rm -f "$tmp/out" "$tmp/list"; rmdir "$tmp" 2>/dev/null; }
+# shellcheck disable=SC2329  # called by the traps
+stopped() { # CODE
+  trap '' TERM INT HUP QUIT PIPE
+  # Only a process that this shell started gets a signal: $pid is empty when none runs.
+  # The number of a group is taken as long as one of its processes lives, so it cannot
+  # belong to anybody else. No group yet means that the child has only just begun.
+  # The stop comes first and the message after it, and both have a time limit.
+  if [ -n "$pid" ]; then
+    whom=$pid
+    if [ -n "$group" ] && kill -TERM "-$pid" 2>/dev/null; then
+      whom=-$pid
+    else
+      kill -TERM "$pid" 2>/dev/null
+    fi
+    # Give them 2 seconds to end, then end them, and look for one second more.
+    n=0
+    while [ "$n" -lt 30 ] && kill -0 "$whom" 2>/dev/null; do
+      [ "$n" -ne 20 ] || kill -KILL "$whom" 2>/dev/null
+      n=$((n + 1))
+      sleep 0.1
+    done
+  fi
+  # fd 4 and 5 are the caller's stdout and stderr: the signal can come while this shell
+  # has them turned to a file. A full pipe would block the message, so it gets one second.
+  {
+    [ -z "$printing" ] || echo
+    say "it was stopped before it finished; use no timeout under $maxsec seconds"
+  } 2>/dev/null >&4 &
+  note=$!
+  say "it was stopped before it finished" 2>/dev/null >&5 &
+  for whom in "$note" "$!"; do
+    n=0
+    while [ "$n" -lt 10 ] && kill -0 "$whom" 2>/dev/null; do
+      n=$((n + 1))
+      sleep 0.1
+    done
+    [ "$n" -lt 10 ] || kill -KILL "$whom" 2>/dev/null
+  done
+  exit "$1"
+}
+trap cleanup EXIT
+(exec 3<&0) 2>/dev/null || exec 0</dev/null   # the caller closed them
+(exec 3>&1) 2>/dev/null || exec 1>/dev/full
+(exec 3>&2) || exec 2>/dev/null
+exec 4>&1 5>&2
+trap 'stopped 129' HUP
+trap 'stopped 130' INT
+trap 'stopped 131' QUIT
+trap 'stopped 143' TERM
+trap 'exit 141' PIPE
+
+# Run a command in the background, so that the traps above work at once. fd 3 keeps the
+# caller's stdin, which a background command would lose. The exit code is in $rc.
+exec 3<&0
+bg() {
+  "$@" <&3 3<&- 4>&- 5>&- &
+  pid=$!
+  wait "$pid"
+  rc=$?
+  pid='' group=''
+}
+
+# cass gets its own process group (setsid), so that a stop reaches the processes it starts
+# too. setpriv makes the kernel end cass when this shell is killed with signal 9.
+run_cass() { # ARGUMENTS...
+  if command -v setsid >/dev/null 2>&1; then group=1; lead=setsid; fi
+  if setpriv --pdeathsig keep true 2>/dev/null; then lead="setpriv --pdeathsig KILL $lead"; fi
+  bg in_scope "$bin" "$@"
+}
+
+# A list of sessions that comes from a failed search must not become "no hits". Read it
+# here first, which also keeps the wait for an earlier search out of cass's time limit.
+newlist=''
+if [ "$listpos" -gt 0 ]; then
+  check=$list
+  case "$list" in
+    -|/dev/stdin|/dev/fd/0|/proc/self/fd/0)
+      bg cat >"$tmp/list"
+      [ "$rc" -eq 0 ] || fail 74 "the list of sessions could not be read"
+      check=$tmp/list
+      exec 3<"$check"
+      ;;
+    *)
+      if [ -r "$list" ] && [ ! -f "$list" ] && [ ! -d "$list" ]; then   # a pipe, <(...)
+        bg cat -- "$list" >"$tmp/list"
+        [ "$rc" -eq 0 ] || fail 74 "the list of sessions could not be read"
+        check=$tmp/list
+        newlist=$check
+      fi
+      ;;
+  esac
+  if [ -f "$check" ] && [ -r "$check" ]; then
+    grep -q -e 'cass: .* failed, not empty: ' -- "$check"
+    case $? in
+      0) fail 10 "the search that made the list of sessions failed" ;;
+      1) ;;
+      *) fail 74 "the list of sessions could not be checked" ;;
+    esac
+    grep -Eqv -e '^[[:space:]]*(#|$)' -- "$check"
+    case $? in
+      0) ;;
+      1) fail 10 "the list of sessions is empty, so nothing was searched. The search that made it found nothing or failed: run that one alone to see which" ;;
+      *) fail 74 "the list of sessions could not be checked" ;;
+    esac
+  fi
+fi
+
+# --no-maintenance opens the index once instead of twice and never waits for or starts
+# index work. It goes last (or in front of --), because cass joins loose words to one
+# query only when they come right after the command.
+n=$# i=0
+while [ "$i" -lt "$n" ]; do
+  i=$((i + 1))
+  a=$1
+  shift
+  if [ "$i" -eq "$listpos" ] && [ -n "$newlist" ]; then a=$listpre$newlist; fi
+  if [ "$i" -eq "$endpos" ] && [ -n "$add" ]; then set -- "$@" --no-maintenance; add=''; fi
+  set -- "$@" "$a"
+done
+[ -z "$add" ] || set -- "$@" --no-maintenance
+
+# On a terminal, text for people goes straight to the screen, so its colours and width
+# stay. cass sets itself no time limit then, so the exit code tells the truth. Every other
+# format is checked first, also on a terminal.
+if [ -z "$fmt" ] && [ -t 1 ]; then
+  run_cass "$@"
+  [ "$rc" -eq 0 ] || say "exit code $rc" >&2
+  exit "$rc"
+fi
+
+run_cass "$@" >"$out"
+exec 3</dev/null
+
+# Check the answer. $time gets one of three results: ok (cass finished), late (it ran out
+# of time or skipped the search), or unknown (the answer is cut off, or the check itself
+# did not work). Only ok may end with exit 0. $found says what the answer holds: some
+# hits, an empty list, or none (no list at all).
+time=unknown
+found=none
+
+# The names are the ones cass uses at the top of its answers. jq reads the answer as JSON,
+# so the same words inside a message do not count. An empty list without a word about the
+# time is not trusted.
+# shellcheck disable=SC2016  # the $ signs belong to jq
+read_json='
+reduce inputs as $d ({n: 0, late: false, unsure: false, some: false, empty: false};
+  .n += 1
+  | if ($d | type) != "object" then .unsure = true else
+      ([$d.budget | objects | .timed_out]) as $t
+      | ([$d._meta | objects | .timed_out]) as $m
+      | ([$d.budget | objects | .skipped_sections | arrays | .[]]) as $skipped
+      | ([$d.hits, $d.evidence] | map(arrays | length)) as $lists
+      | (($t + $m) | any(. == true)) as $said_late
+      | if $said_late or ($d | has("_timeout"))
+           or ($skipped | any(. == "search" or . == "search_setup" or . == "sessions_from"))
+        then .late = true else . end
+      | if ($t | any(type != "boolean")) then .unsure = true else . end
+      | if ($lists | any(. > 0)) or (($d.evidence | type) == "object")
+           or ($hitlines == "1" and (["budget", "_meta", "error"] | any(. as $k | $d | has($k)) | not))
+        then .some = true else . end
+      | if ($lists | any(. == 0)) then
+          .empty = true | if $t == [] then .unsure = true else . end
+        else . end
+    end)
+| (if .n == 0 or (.unsure and (.late | not)) then "unknown" elif .late then "late" else "ok" end)
+  + " " + (if .some then "some" elif .empty then "empty" else "none" end)'
+
+toon_has() { # PATTERN: 0 yes, 1 no. A check that did not work leaves $time unknown.
+  grep -Eq -e "$1" -- "$out"
+  case $? in 0) return 0 ;; 1) return 1 ;; esac
+  broken=1
+  return 1
+}
+
+if [ "$(head -c 1 "$out" | tr -d '\0')" = '{' ]; then
+  hitlines=0
+  if [ "$fmt" = jsonl ] && [ "$cmd" = search ]; then hitlines=1; fi
+  if answer=$(jq -rn --arg hitlines "$hitlines" "$read_json" "$out" 2>/dev/null); then
+    case "$answer" in
+      'ok some'|'ok empty'|'ok none'|'late some'|'late empty'|'late none'|'unknown '*)
+        time=${answer% *} found=${answer#* } ;;
+    esac
+  fi
+  isjson=1
+else
+  isjson=''
+  case "$fmt" in
+    json|compact) ;;
+    jsonl) [ -s "$out" ] || time=ok ;;       # jsonl without hits is truly empty
+    toon)
+      broken=''
+      word='^([[:alnum:]_ ]*[ .])?timed_out: '
+      if [ ! -s "$out" ]; then :
+      elif toon_has "${word}true[[:space:]]*\$"; then time=late
+      elif toon_has "$word"; then time=ok
+      elif toon_has '^(hits|evidence)\['; then :
+      else time=ok
+      fi
+      [ -z "$broken" ] || time=unknown
+      if toon_has '^(hits|evidence)\[[1-9]'; then found=some; else found=empty; fi
+      ;;
+    sessions)
+      if [ ! -s "$out" ] || [ "$(tail -c 1 "$out" | wc -l)" -eq 1 ]; then time=ok; fi ;;
+    *) time=ok ;;                            # text for people
+  esac
+fi
+
+if [ "$rc" -eq 0 ] && [ "$time" = ok ]; then
+  printing=1
+  bg cat "$out"
+  case "$rc" in
+    0|141) exit "$rc" ;;
+  esac
+  say "the answer could not be written" >&2
+  exit 74
+fi
+
+if [ "$rc" -eq 0 ] && [ "$time" = late ]; then
+  rc=10 why="the time limit was reached"
+elif [ "$rc" -eq 0 ]; then
+  rc=74 why="the answer is cut off or could not be checked"
+else
+  case "$rc" in
+    124|137|143) why="it was stopped after at most $maxsec seconds (exit code $rc)" ;;
+    *) why="exit code $rc" ;;
+  esac
+fi
+
+# Hits that were found before the limit are real, so show them. Do not show an empty list,
+# or JSON that could not be read.
+show=1
+if [ ! -s "$out" ] || [ "$found" = empty ]; then show=''; fi
+if [ -n "$isjson" ] && [ "$found" != some ] && [ "$time" != ok ]; then show=''; fi
+
+trap '' PIPE      # a reader that went away does not change the exit code of a failure
+final=$rc
+if [ -n "$show" ]; then
+  printing=1
+  bg cat "$out" 2>/dev/null
+  # Whole JSON stays readable for programs. Anything else gets the text below it.
+  if [ -z "$isjson" ] || [ "$time" = unknown ] || [ -z "$fmt" ]; then
+    [ "$(tail -c 1 "$out" | wc -l)" -eq 1 ] || bg echo 2>/dev/null
+    bg say "$why" 2>/dev/null
+  fi
+else
+  bg say "$why" 2>/dev/null
+fi
+if [ "$found" = some ]; then
+  bg say "$why; the hits shown are only a part" >&2
+else
+  bg say "$why" >&2
+fi
+exit "$final"
