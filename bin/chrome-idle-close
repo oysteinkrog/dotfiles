@@ -144,7 +144,9 @@ def read_cmdline(pid: int) -> list[str]:
     if len(argv) == 1 and " --" in argv[0]:
         # Chrome rewrites its process title into one space-joined string.
         # Split before each " --" so "--profile-directory=Profile 1" survives.
-        argv = re.split(r" (?=--)", argv[0])
+        # Also split before a URL: a link given at start follows the last flag
+        # ("--class=chrome-work https://..."), and would hide the profile.
+        argv = re.split(r" (?=--|[a-z][a-z-]*://)", argv[0])
     if len(argv) >= 1 and " " in argv[0] and argv[0].startswith("/"):
         # A rewritten title with plain arguments before any "--" flag, such
         # as "/opt/google/chrome/chrome https://...". URLs hold no spaces.
