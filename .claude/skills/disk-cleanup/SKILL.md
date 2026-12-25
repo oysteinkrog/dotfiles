@@ -9,15 +9,15 @@ description: |
   Use when the user says "disk full", "low on disk space", "free up space",
   "clean up disk", "what's using my disk", "C: drive full", "disk mess",
   "out of space", or "wiztree says". For zombie/stuck PROCESSES use sysperf;
-  for the remote build-server fleet use system-performance-remediation.
+  for rigel and vega use research-servers.
 allowed-tools: [Bash, Read, AskUserQuestion]
 ---
 
 # Disk Cleanup (Windows with WSL1, C: drive)
 
-Scope: **bytes on disk, on a Windows machine with WSL1**. Process cleanup → `sysperf`. Remote
-fleet disk → `system-performance-remediation` (its Disk Cleanup section has the
-generic technique; this skill owns the local WSL1 ground). If a directory grows
+Scope: **bytes on disk, on a Windows machine with WSL1**. Process cleanup → `sysperf`. Disk on
+rigel and vega → `research-servers`. For another server or a pool host, ask the
+session that owns the machine. If a directory grows
 because a process is still writing (stuck build, log-spamming daemon), fix the
 process first via sysperf — reclaimed space refills otherwise (observed: a
 log-spam loop refilling 3.4G/week).
