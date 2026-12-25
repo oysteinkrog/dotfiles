@@ -5,7 +5,6 @@ Only the check functions are called, on text. No codex command runs.
 """
 
 import importlib.util
-import re
 import sys
 from pathlib import Path
 
@@ -14,7 +13,6 @@ spec = importlib.util.spec_from_file_location("astra_guard", SRC)
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
-RULES = Path(__file__).resolve().parents[2] / "agents/AGENTS.md"
 OFF = "--disable shell_tool --disable unified_exec --disable code_mode_host"
 B, OK = True, False
 
@@ -32,6 +30,13 @@ cases = [
     (f"timeout 900 codex exec -m gpt-6.3-astra -c model_reasoning_effort=medium {OFF} -o out.md - < prompt.md", OK),
     (f"codex exec -m gpt-6.3-astra -c model_reasoning_effort=high {OFF} x", OK),
     ("codex exec -m gpt-6.3-astra -c features.shell_tool=false x", OK),
+    # --- the helper ---
+    ("astra-ask /var/tmp/claude/astra/s-t-1", OK),
+    ("timeout 960 ~/.dotfiles/bin/astra-ask /var/tmp/claude/astra/s-t-1 --image a.png", OK),
+    ("astra-ask /var/tmp/claude/astra/s-t-1 --effort high --reason 'codex exec -m gpt-6.3-astra gave no answer'", OK),
+    # --- the helper next to a bare call with tools on ---
+    ("astra-ask /var/tmp/claude/astra/s-t-1; codex exec -m gpt-6.3-astra x", B),
+    ("astra-ask /var/tmp/claude/astra/s-t-1 || codex exec -m gpt-6.3-astra - < prompt.md", B),
     # --- not an Astra call ---
     ("codex exec -m gpt-6.2-sol 'fix the test'", OK),
     ("codex exec --help", OK),
@@ -56,16 +61,15 @@ def main():
             fails += 1
             print(f"FAIL block={got} want={want}  {command!r}")
 
-    # The advice must follow the rule file: same model, a fixed folder, no mktemp folder.
-    advice = guard.BOUNDED.replace("ASTRA_MODEL", guard.astra_model())
-    in_rules = re.search(r"codex exec -m (gpt-[0-9.]+-astra) \\\n", RULES.read_text())
+    # The advice must name the helper, a fixed folder, and no mktemp folder.
+    advice = guard.BOUNDED
     checks = {
-        "the rule file has a recipe": in_rules is not None,
-        "same model as the rule file": bool(in_rules) and in_rules.group(1) in advice,
+        "names the helper": "astra-ask /var/tmp/claude/astra/" in advice,
+        "no bare command": "codex exec" not in advice,
         "fixed folder": "mkdir /var/tmp/claude/astra/" in advice,
         "no mktemp folder": "$(mktemp" not in advice,
         "the advice passes this guard": not blocked(
-            advice[advice.index("cd /var/tmp") :].replace("<", "").replace(">", "")
+            advice[advice.index("astra-ask /var/tmp") :].replace("<", "").replace(">", "")
         ),
     }
     for name, good in checks.items():
