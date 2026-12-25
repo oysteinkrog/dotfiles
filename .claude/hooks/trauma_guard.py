@@ -3,17 +3,20 @@
 Dynamic Trauma Guard for Project Hot Stove.
 Reads from ~/.cass-memory/traumas.jsonl and .cass/traumas.jsonl to enforce safety.
 """
+import importlib.util
 import json
 import sys
 import re
-import os
 from pathlib import Path
 
 GLOBAL_TRAUMA_FILE = Path.home() / ".cass-memory" / "traumas.jsonl"
 
 def find_repo_root():
     """Find the root of the current git repository."""
-    curr = Path.cwd()
+    try:
+        curr = Path.cwd()
+    except OSError:  # the folder is gone
+        return None
     while curr != curr.parent:
         if (curr / ".git").exists():
             return curr
@@ -59,8 +62,23 @@ def load_traumas():
 
     return traumas
 
+def judged_text(command):
+    """The whole COMMAND, so also the text for `sh -c`, `eval`, `ssh` or a heredoc. Only a
+    commit message and a note written with `cat > FILE` are taken out, by the shared parser,
+    and only when it is sure that they are data."""
+    try:
+        path = Path(__file__).with_name("grove-worktree-detect.py")
+        spec = importlib.util.spec_from_file_location("grove_worktree_detect", path)
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        return parser.without_data(command)
+    except Exception:
+        return command
+
+
 def check_command(command, traumas):
     """Check command against trauma patterns."""
+    text = None
     for trauma in traumas:
         if not isinstance(trauma, dict):
             continue
@@ -72,7 +90,10 @@ def check_command(command, traumas):
         try:
             # Case-insensitive match
             if re.search(pattern, command, re.IGNORECASE):
-                return trauma
+                if text is None:
+                    text = judged_text(command)
+                if re.search(pattern, text, re.IGNORECASE):
+                    return trauma
         except re.error:
             continue
     return None
@@ -81,8 +102,8 @@ def main():
     # Read input from Claude/Generic Hook
     try:
         input_data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        # Not a JSON hook input, ignore
+    except ValueError:
+        # Not JSON, or not UTF-8: ignore
         sys.exit(0)
 
     if not isinstance(input_data, dict):
@@ -112,13 +133,6 @@ def main():
         ref = trigger.get("session_path") or "unknown"
         pattern = match.get("pattern") or "<unknown>"
         trauma_id = match.get("id") or "<unknown>"
-
-        use_emoji = os.environ.get("CASS_MEMORY_NO_EMOJI") is None
-        banner = (
-            "\U0001f525 HOT STOVE: VISCERAL SAFETY INTERVENTION \U0001f525"
-            if use_emoji
-            else "[HOT STOVE] VISCERAL SAFETY INTERVENTION"
-        )
         
         # Deny the command
         output = {
@@ -126,12 +140,12 @@ def main():
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason": (
-                    f"{banner}\n\n"
-                    f"BLOCKED: This pattern matches a registered TRAUMA.\n"
-                    f"Pattern: {pattern}\n"
+                    f"BLOCKED by trauma_guard: the command matches a stored rule.\n"
+                    f"Rule: {trauma_id}, pattern: {pattern}\n"
                     f"Reason: {msg}\n"
                     f"Reference: {ref}\n\n"
-                    f"If you MUST run this, heal it first with: cm trauma heal {trauma_id}"
+                    f"Do not change or switch off the rule. If you think it is wrong here, "
+                    f"report it to manager-agentic."
                 )
             }
         }

@@ -25,6 +25,12 @@ cases = [
     ("rg -n foo src/; grep -rn bar foundation/", False),
     ("grep -rn x . ; rg -l y", False),
     ("rg -n a && grep -rln b", False),
+    # found by reading, 2026-12-25: the r is part of an attached value
+    ("rg -trust pat src/", False),
+    ("rg -ttypescript pat src/", False),
+    ("rg -ntrust pat src/", False),
+    ("rg -eerror src/", False),
+    ("rg -nrt pat src/", True),
     # still caught when the cluster really is rg's, in a compound line
     ("grep -n x . ; rg -rln y", True),
     ("ls -la && rg -nr pat src/", True),
@@ -51,7 +57,7 @@ if syntax.returncode != 0:
 fails = 0
 for cmd, expect in cases:
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
-    out = subprocess.run([HOOK], input=payload, capture_output=True, text=True)
+    out = subprocess.run(["bash", HOOK],input=payload, capture_output=True, text=True)
     blocked = bool(out.stdout.strip())
     if blocked != expect:
         fails += 1

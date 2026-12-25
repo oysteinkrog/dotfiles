@@ -96,31 +96,13 @@ if [ -x ".claude/scripts/scan-secrets.sh" ]; then
     fi
 fi
 
-# A git hook script to find and fix trailing whitespace
-# in your commits. Bypass it with the --no-verify option
-# to git-commit
-if git-rev-parse --verify HEAD >/dev/null 2>&1 ; then
-    against=HEAD
-else
-    # Initial commit: diff against an empty tree object
-    against=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+# Report trailing whitespace and conflict markers in what is staged. Report only: a hook must
+# not change or stage a file. This step used to strip the whitespace in the working file and
+# stage the whole file, so changes that nobody had staged went into the commit.
+problems=$(git diff-index --check --cached "$against" -- | sed '/^[+-]/d')
+if [ -n "$problems" ]; then
+    echo "Whitespace or conflict markers in this commit (nothing was changed):" >&2
+    printf '%s\n' "$problems" | head -n 20 >&2
 fi
-
-# Find files with trailing whitespace; fix them and re-stage so the
-# commit reflects the cleaned content (otherwise the index has the old
-# whitespace and the working tree is left dirty after commit).
-for FILE in `exec git diff-index --check --cached $against -- | sed '/^[+-]/d' | sed -r 's/:[0-9]+:.*//' | uniq` ; do
-    # Never rewrite a binary file. git can see a PDF as text (no NUL byte
-    # near the start), and stripping its "whitespace" breaks it: on
-    # 2026-12-15 this removed 55 bytes from a PDF and broke its fonts.
-    case "$(file -b --mime-encoding "$FILE" 2>/dev/null)" in
-        binary) continue ;;
-    esac
-    case "$FILE" in
-        *.pdf|*.png|*.jpg|*.jpeg|*.gif|*.ico|*.woff|*.woff2|*.ttf|*.otf|*.zip|*.gz) continue ;;
-    esac
-    sed -i 's/[[:space:]]*$//' "$FILE"
-    git add "$FILE"
-done
 
 echo "No errors detected."

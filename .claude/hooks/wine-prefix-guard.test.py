@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -110,6 +111,52 @@ def main() -> int:
                 True,
             ),
             ("wine BUILD/x64_Debug/MotionCatalyst.exe", True),
+            # Found by reading, 2026-12-25: text about a Wine call was read as the call.
+            ("cat > note.md <<'EOF'\nwine MotionCatalyst.exe\nEOF", False),
+            ("cat > note.txt <<'EOF'\nwine MotionCatalyst.exe\nEOF", False),
+            # Only .md and .txt are notes: the text of any other file can run later.
+            ("cat > a.sh <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ("cat > a.py <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ("cat > ~/.bashrc <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ("cat > /etc/cron.d/x <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ("cat > a.MD <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ("cat > 'a.md'.sh <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ('git commit -m "docs: a; wine MotionCatalyst.exe; b" -- a.md', False),
+            ("git commit -F - <<'EOF'\nfix: start\n\nwine MotionCatalyst.exe\nEOF", False),
+            ("cat <<'EOF'\nx\nEOF\nwine MotionCatalyst.exe", True),
+            # Text that a shell runs is not just text.
+            ("bash <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ("bash -c 'a; wine MotionCatalyst.exe x; b'", True),
+            ("echo 'a; wine MotionCatalyst.exe x; b' | bash", True),
+            ("bash -c 'wine MotionCatalyst.exe x'", True),
+            ("eval 'wine MotionCatalyst.exe x'", True),
+            # A # inside a word is no comment.
+            (f"env X=fix#12 WINEPREFIX={base}/motioncatalyst-ui-bare wine foo.exe", True),
+            ("wine MotionCatalyst.exe x#'a; b'", True),
+            # What looks like a heredoc hides nothing.
+            ("# see <<EOF\nwine MotionCatalyst.exe", True),
+            ("ls # see <<EOF\nwine MotionCatalyst.exe", True),
+            ("echo $((1<<X))\nwine MotionCatalyst.exe", True),
+            ("cat <<< EOF\nwine MotionCatalyst.exe", True),
+            ("echo '<<EOF'\nwine MotionCatalyst.exe", True),
+            ("cat <<'END-1'\nx\nEND-1\nwine MotionCatalyst.exe", True),
+            ("cat <<'E F'\nx\nE F\nwine MotionCatalyst.exe", True),
+            # Text that the shell runs.
+            ('echo "$(ls; wine MotionCatalyst.exe x; ls)"', True),
+            ('echo "`wine MotionCatalyst.exe`"', True),
+            ("cat <<EOF\n$(wine MotionCatalyst.exe)\nEOF", True),
+            ("cat > note.md <<'EOF'\n$(wine MotionCatalyst.exe)\nEOF", True),
+            ("echo $'\\''; wine MotionCatalyst.exe; echo '", True),
+            ("source /dev/stdin <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            (". /dev/stdin <<'EOF'\nwine MotionCatalyst.exe\nEOF", True),
+            ("cat > n <<'EOF'\nwine MotionCatalyst.exe\nEOF\nbash n", True),
+            # Too long to look at in parts: the whole text.
+            ('git commit -m "a; wine MotionCatalyst.exe; b"\n' + "ls\n" * 7000, True),
+            # An export in a nested shell does not reach the next command.
+            (
+                f"bash -c 'export WINEPREFIX={base}/motioncatalyst'; wine MotionCatalyst.exe",
+                True,
+            ),
             ("WINEPREFIX=/var/tmp/other wine notepad", False),
             ("wine notepad", False),
             (f"WINEPREFIX={base}/motioncatalyst-ui-oldnet wine MotionCatalyst.exe", False),
@@ -127,7 +174,24 @@ def main() -> int:
             if got != want:
                 failed += 1
                 print(f"FAIL want deny={want} got {got}: {command}")
-        print(f"{len(cases) - failed}/{len(cases)} passed")
+        # Slow in an earlier draft. The hook must answer long before Claude Code gives up on it.
+        slow = [
+            ("500 bash -c", "bash -c 'ls'\n" * 500),
+            ("3,000 bash -c", "bash -c 'ls'\n" * 3000),
+            ("5,000 open braces", "${" * 5000),
+            ("3,900 times eval", "eval " * 3900),
+            ("100 calls in a good prefix", f"WINEPREFIX={base}/motioncatalyst wine x\n" * 100),
+        ]
+        for name, command in slow:
+            start = time.monotonic()
+            denied = run(home, f"{command}\nwine MotionCatalyst.exe")
+            took = time.monotonic() - start
+            print(f"{name}: {took:.2f} s")
+            if took > 2 or not denied:
+                failed += 1
+                print(f"FAIL {name}: {took:.2f} s, deny={denied}")
+        total = len(cases) + len(slow)
+        print(f"{total - failed}/{total} passed")
         return 1 if failed else 0
 
 

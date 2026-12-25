@@ -81,6 +81,16 @@ cases = [
     ("systemd-run --user --scope -p MemoryMax=4G python3 -m pytest", CWD, OK),
     (f"systemd-run --user --unit=x {FIX}/runmc.sh # noqa: build-guard", CWD, OK),
     ('echo "systemd-run --user --unit=x wine foo.exe"', CWD, OK),
+    # found by reading, 2026-12-25: the file name was read as a program
+    ("systemd-run --user --unit=x tail -F /var/tmp/claude/headless-mc.log", CWD, OK),
+    ("systemd-run --user --unit=x nice -n 5 tools/wine/headless-mc.sh start one", CWD, B),
+    # a # inside a word is no comment
+    ("cargo test fix#12 --target-dir /tmp/t", CWD, B),
+    # a folder in a variable: judged by the folder the command runs in
+    ('git clone https://github.com/foo/bar.git "$D/bar"', "/tmp/scratch", B),
+    ('git -C "$R" clone https://github.com/foo/bar.git', "/tmp/scratch", B),
+    ('git clone https://github.com/foo/bar.git "$D/bar"', CWD, OK),
+    ("git worktree add --help", "/tmp/scratch", OK),
     ("systemctl --user status jobd", CWD, OK),
     ("journalctl --user -u lane17078-runmc -n 20", CWD, OK),
     # --- light cargo commands: allowed, no warning ---
@@ -304,7 +314,7 @@ def main():
     checks = (
         (
             ("heavy-build cargo test", CWD, True),
-            ("background shell", "systemd-run --user"),
+            ("background shell", "job submit --detach"),
         ),
         (
             ("dotnet build X.csproj --no-incremental", CWD, None),
@@ -380,9 +390,12 @@ def main():
         if want not in err:
             fails += 1
             print(f"FAIL bare systemd-run message lacks {want!r}")
+    if "systemd-run --user --unit=<name>" in err:
+        fails += 1
+        print("FAIL bare systemd-run message still shows a systemd-run form")
     shutil.rmtree(FIX, ignore_errors=True)
 
-    total = len(cases) + len(bg_cases) + 3 + 6 + 1 + 2 + 3 + 4 + 3
+    total = len(cases) + len(bg_cases) + 3 + 6 + 1 + 2 + 3 + 4 + 4
     print(f"{total - fails}/{total} correct")
     sys.exit(1 if fails else 0)
 

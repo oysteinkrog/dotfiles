@@ -45,7 +45,12 @@ cases = [
     ("rg foo ~/.claude/projects/*", CWD, B),
     ("timeout 5 rg foo ~/.claude/projects", CWD, B),
     ("bash -c 'rg foo ~/.claude/projects'", CWD, B),
+    # a # inside a word is no comment
+    ("rg fix#12 ~/.claude/projects", CWD, B),
     # allowed
+    ("grep foo ~/.claude/projects/*/memory/MEMORY.md", CWD, OK),
+    ("rg foo ~/.claude/projects/*/memory", CWD, OK),
+    ("rg --version", H, OK),
     ("rg foo src/", CWD, OK),
     ("rg foo", CWD, OK),
     (f"grep x {S}/abc.jsonl", CWD, OK),

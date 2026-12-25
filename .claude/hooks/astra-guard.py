@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""PreToolUse hook for Bash: keep GPT-6.2 Astra calls bounded.
+"""PreToolUse hook for Bash: keep GPT Astra calls bounded.
 
-Blocks `codex exec -m gpt-6.2-astra` when the shell tool is left on, or when
+Blocks `codex exec -m gpt-<version>-astra` when the shell tool is left on, or when
 the reasoning effort is xhigh or above. With the shell tool on, Astra opens
 files by itself, and a prompt that names a reading list does not stop it:
 on 2026-11-01 reviews run that way read 264k to 342k tokens each instead of
@@ -17,14 +17,30 @@ import json
 import re
 import shlex
 import sys
+from pathlib import Path
 
 # Any Astra version (gpt-6-astra, gpt-6.2-astra, ...), so a model bump keeps the guard.
 ASTRA_RE = re.compile(r"gpt-[0-9][0-9.]*-astra")
 
+
+def astra_model():
+    """The Astra version to name in the advice. The hook must work without the file."""
+    try:
+        models = json.loads((Path.home() / ".dotfiles/agents/models.json").read_text())
+        return models["models"]["oracle-astra"]["id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "gpt-6.3-astra"
+
+
+# The recipe in agents/AGENTS.md, "Every Astra call uses the bounded command".
+FOLDER = "/var/tmp/claude/astra/<session>-<task>-<n>"
 BOUNDED = (
-    'cd "$(mktemp -d -p /var/tmp/claude)" && timeout 900 codex exec -m gpt-6.2-astra \\\n'
-    "  -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \\\n"
-    "  --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md"
+    f"1. mkdir {FOLDER}\n"
+    "     (a new name each time, written out in full, no mktemp and no -p)\n"
+    f"  2. Put the prompt, the diff and the files in {FOLDER}/prompt.md\n"
+    f"  3. cd {FOLDER} && timeout 900 codex exec -m ASTRA_MODEL \\\n"
+    "       -c model_reasoning_effort=medium --disable shell_tool --disable unified_exec \\\n"
+    "       --disable code_mode_host --skip-git-repo-check -o out.md - < prompt.md"
 )
 WRAPPERS = {"timeout", "nohup", "env", "nice", "ionice", "time", "command", "exec"}
 
@@ -86,9 +102,26 @@ def codex_segments(command):
             yield rest
 
 
+def model_of(args):
+    """The model that ARGS names, or None."""
+    model = None
+    for i, a in enumerate(args):
+        value = args[i + 1] if i + 1 < len(args) else ""
+        if a in ("-m", "--model"):
+            model = value
+        elif a.startswith("--model="):
+            model = a.split("=", 1)[1]
+        elif a in ("-c", "--config") and re.match(r"model\s*=", value):
+            model = value.split("=", 1)[1].strip(" '\"")
+    return model
+
+
 def problems(args):
     joined = " ".join(args)
-    if not ASTRA_RE.search(joined) or "--help" in args or "-h" in args:
+    # A prompt for another model may name Astra. Without a model option the whole text counts.
+    model = model_of(args)
+    named = joined if model is None else model
+    if not ASTRA_RE.search(named) or "--help" in args or "-h" in args:
         return []
     out = []
     shell_off = re.search(r"--disable[ =]shell_tool", joined) or re.search(
@@ -125,8 +158,9 @@ def main():
     sys.stderr.write(
         "BLOCKED: unbounded Astra call: " + "; ".join(sorted(set(found))) + ".\n\n"
         "Put the diff and every file Astra needs into prompt.md (about 60k tokens),\n"
-        "then run it from an empty folder with the tools off:\n\n"
-        f"  {BOUNDED}\n\n"
+        "then run it from a folder that holds only the prompt, with the tools off.\n"
+        "One Bash call per step:\n\n"
+        f"  {BOUNDED.replace('ASTRA_MODEL', astra_model())}\n\n"
         "Why: with tools on, reviews read 264k to 342k tokens each (2026-11-01).\n"
         "Rule source: ~/.dotfiles/agents/AGENTS.md, model table. For a deliberate exception\n"
         "append `# noqa: astra-guard` and say why.\n"

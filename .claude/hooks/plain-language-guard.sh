@@ -12,6 +12,12 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # A project that registers its own copy of this hook runs it itself: skip here so
 # the gate runs once. Any doubt or error means run (fail open to the gate).
 payload=$(cat)
+# A shell command matters to the gate only when it names git, gh or gog. All others stop here,
+# before git and three pythons start.
+bash_call='"tool_name"[[:space:]]*:[[:space:]]*"Bash"'
+if [[ $payload =~ $bash_call && $payload != *git* && $payload != *gh* && $payload != *gog* ]]; then
+  exit 0
+fi
 if printf '%s' "$payload" | python3 "$here/../skills/plain-language/hooks/plain-language-project-has-own.py" 2>/dev/null; then
   exit 0
 fi
