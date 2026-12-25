@@ -150,7 +150,7 @@ Each agent prompt MUST include:
 
 ## Pattern 3: Oracle Integration
 
-Use Astra oracles (`codex exec` on `gpt-6.3-astra` via `/swarm-oracle`, effort `medium`,
+Use Astra oracles (`astra-ask` via `/swarm-oracle`, effort `medium`,
 one bounded prompt per run) for adversarial review at decision points. Every review
 and verify stage also runs as bounded Astra runs (see `/consult-oracles`, Bounded Astra
 run; at most 4 at once). An oracle round on a design or plan also gets one neutral

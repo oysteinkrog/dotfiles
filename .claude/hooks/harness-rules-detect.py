@@ -18,7 +18,6 @@ these commands inside another command's argument is never blocked.
 
 import importlib.util
 import os
-import shlex
 import sys
 from pathlib import Path
 
@@ -74,7 +73,7 @@ def main():
     blanked = seg.blank_data_regions(command)
     for raw_segment in seg.split_segments(command, blanked):
         try:
-            tokens = shlex.split(raw_segment)
+            tokens = seg.split_words(raw_segment)
         except ValueError:
             continue
         tokens = seg.strip_wrappers(tokens)

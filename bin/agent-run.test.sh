@@ -24,8 +24,10 @@ ps() { # -u: all of the user; -o ppid=: the parent; else the process itself and 
     return
   fi
   visible && [ "$PS_OK" = yes ] || return 1
+  [ "$1" != -ww ] || shift
   if [ "$2" = ppid= ]; then case $4 in 4242) echo " 41";; 41) echo " $SHELL_PID";; *) echo " 1";; esac; return; fi
-  echo " 4242   41 $COMM"; local k; for k in $KIDS; do echo " 5000 4242 $k"; done
+  echo " 4242   41 $COMM $COMM --x"; local k; for k in $KIDS; do echo " 5000 4242 $k $k"; done
+  [ -z "$KID" ] || echo " 5001 4242 $KID"
 }
 hc() { echo '{"pid":40}'; }
 cat() {
@@ -41,7 +43,7 @@ check() { # NAME WANT COMMAND...
   "$@" && got=yes
   if [ "$got" = "$want" ]; then echo "ok $name"; else echo "FAIL $name: got $got, want $want"; fail=1; fi
 }
-reset() { PIDS=4242 COMM=2.1.358 KIDS= OTHER= HIDDEN=none SHELL_PID=40 SUDO_OK=yes PS_OK=yes; }
+reset() { PIDS=4242 COMM=2.1.358 KIDS= KID= OTHER= HIDDEN=none SHELL_PID=40 SUDO_OK=yes PS_OK=yes; }
 for RUNAS in "" mgr-x; do
   who=${RUNAS:-same user}
   reset; check "$who: own run open" yes own_run_open
@@ -50,6 +52,12 @@ for RUNAS in "" mgr-x; do
     check "$who: child $KIDS is busy" yes has_background abc-1
   done
   reset; KIDS=agent-hub-chann; check "$who: only the Agent Hub channel" no has_background abc-1
+  SHIM="uv              uv run --directory tools/mcp-gateway-shim main.py"
+  reset; KIDS=agent-hub-chann KID="$SHIM whatsapp"; check "$who: an MCP shim" no has_background abc-1
+  for KID in "uv uv run train.py" "$SHIM whatsapp; sleep 9" "bash bash -c uv run --directory tools/mcp-gateway-shim main.py whatsapp"; do
+    check "$who: not a shim: $KID" yes has_background abc-1
+  done
+  reset; KIDS=bash KID="$SHIM whatsapp"; check "$who: a shim and a shell" yes has_background abc-1
   reset; COMM=claude; check "$who: named claude" yes own_run_open
   reset; COMM=bash; check "$who: only a shell matches" no own_run_open
   reset; PIDS=; check "$who: no process" no own_run_open

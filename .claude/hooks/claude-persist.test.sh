@@ -202,6 +202,30 @@ check "entry is stamped by this server" '[ "$(jq -r .mux "$f")" = "$NEW" ]'
 check "session is in the live list" 'grep -qx nosf "$S/live"'
 check "the recording is logged" 'grep -q "recorded nosf .*Claude pid $cpid in pane 3 had no entry with its pid" "$S/events.log"'
 
+# --- 8b. a snapshot that saves nothing for 15 minutes is an error, one miss is not
+setup snapshot-stuck
+mkdir -p "$H/.local/bin"
+printf '#!/bin/sh\nexit 1\n' > "$H/.local/bin/frankenterm-gui"; chmod +x "$H/.local/bin/frankenterm-gui"
+snap() { HOME=$H XDG_STATE_HOME=$T/state CLAUDE_PERSIST_MUX_ID=$1 bash "$T/hooks/claude-persist.sh" snapshot ${2:-} 2>/dev/null; rc=$?; }
+# every saved file with its text and its time, without the empty lock file
+saved() { (cd "$S" && find . -type f ! -name .lock -printf '%p %T@\n' -exec sha256sum {} + | sort); }
+entry keep1 "$H/projects/life" 3 "$NEW"; entry keep2 "$H/projects/xpeng" 4 "$NEW"
+tab_order "$NEW" 3 4; printf 'mux %s\n0\t3\tshell\t%s\t\n' "$NEW" "$H/projects/life" > "$S/panes"
+printf 'mux %s\nkeep1\nkeep2\n' "$NEW" > "$S/live"
+snap "$NEW" --check; check "one missed answer ends with 0" '[ "$rc" = 0 ]'
+touch -d '20 minutes ago' "$S/live"; before=$(saved)
+snap "$NEW" --check; check "20 minutes without an answer is an error" '[ "$rc" = 1 ]'
+snap "" --check;     check "20 minutes without a server is an error" '[ "$rc" = 1 ]'
+export CLAUDE_PERSIST_UPTIME=60
+snap "$NEW" --check; check "an old list one minute after a boot ends with 0" '[ "$rc" = 0 ]'
+export CLAUDE_PERSIST_UPTIME=1000
+snap "$NEW" --check; check "still nothing saved 16 minutes after a boot is an error" '[ "$rc" = 1 ]'
+unset CLAUDE_PERSIST_UPTIME
+snap "$NEW"; r1=$rc; snap ""; check "without --check (the server's ExecStop) it ends with 0" '[ "$r1$rc" = 00 ]'
+check "the saved list, entries, tabs and panes are untouched" '[ -n "$before" ] && [ "$(saved)" = "$before" ]'
+printf '#!/bin/sh\necho "[{\\"window_id\\":0,\\"pane_id\\":3},{\\"window_id\\":0,\\"pane_id\\":4}]"\n' > "$H/.local/bin/frankenterm-gui"
+snap "$NEW" --check; check "an answer again: saved, and 0" '[ "$rc" = 0 ] && [ $(( $(date +%s) - $(stat -c %Y "$S/live") )) -lt 60 ]'
+
 # --- 9. late sessions go back to their old places, not to the end in id order
 # (2026-11-05: the mux server crashed after a reboot, 22 Claudes outlived it,
 # and snapshot appended them sorted by session id)
@@ -462,6 +486,29 @@ check "hc_info fails when hc does not answer" 'printf "%s\n" "$down" | grep -q "
 check "hc_info reads name, space and tab when hc answers" \
   'printf "%s\n" "$up" | grep -q "\"name\":\"cto\",\"space\":\"spA\",\"tab\":\"tbA\"" && printf "%s\n" "$up" | grep -q "rc=0"'
 check "the snapshot skips a failed lookup" 'grep -qF "hinfo=\$(hc_info \"\$epid\") || continue" "$T/hooks/claude-persist.sh"'
+
+# An empty list while terminals run a Claude: Claude's session files cannot be read as expected
+# (here the id has another field name). The old list must stay, or a reboot loses every session.
+setup empty-list
+mkdir -p "$H/.local/bin" "$T/bin" "$T/claude/versions"; cp "$(command -v bash)" "$T/claude/versions/9.9.9"
+printf '#!/bin/sh\necho "[{\\"window_id\\":0,\\"pane_id\\":3}]"\n' > "$H/.local/bin/frankenterm-gui"
+printf '#!/bin/sh\ncase "$*" in *is-system-running*) echo running ;; *is-active*) echo active ;; esac\n' > "$T/bin/systemctl"
+chmod +x "$H/.local/bin/frankenterm-gui" "$T/bin/systemctl"
+HC_TERMINAL_ID=t1 script -qfc "exec $T/claude/versions/9.9.9 -c 'sleep 60; :'" /dev/null </dev/null >/dev/null 2>&1 & BG+=($!)
+cpid=""; for _ in $(seq 50); do cpid=$(pgrep -f "^$T/claude/versions/9.9.9" | head -1); [ -n "$cpid" ] && break; sleep 0.1; done
+entry el1 "$H/projects/life" null "$NEW"
+f=$(ls "$S/sessions/"el1@*.json); jq --argjson p "$cpid" '.pid = $p | .hc = {terminal:"t1"}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+snap13() { PATH=$T/bin:$PATH HOME=$H XDG_STATE_HOME=$T/state CLAUDE_PERSIST_MUX_ID=$NEW CLAUDE_PERSIST_HC_BIN=/nonexistent \
+  bash "$T/hooks/claude-persist.sh" snapshot ${1:-} > /dev/null 2> "$T/err"; rc=$?; }
+echo '{"sessionId":"el1"}' > "$H/.claude/sessions/$cpid.json"; snap13 --check
+check "a recognised session is on the list" '[ "$rc" = 0 ] && grep -qx el1 "$S/live"'
+echo '{"session_id":"el1"}' > "$H/.claude/sessions/$cpid.json"; snap13 --check
+check "none recognised, a terminal runs a Claude: old list kept, error with --check" '[ "$rc" = 1 ] && grep -qx el1 "$S/live"'
+snap13
+check "without --check it ends with 0, and says one line" '[ "$rc" = 0 ] && grep -qx el1 "$S/live" && [ "$(grep -c "the old list is kept" "$T/err")" = 1 ]'
+kill "$cpid"; for _ in $(seq 50); do [ -d "/proc/$cpid" ] || break; sleep 0.1; done
+snap13 --check
+check "no terminal runs a Claude: an empty list is right" '[ "$rc" = 0 ] && [ "$(cat "$S/live")" = "mux $NEW" ]'
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

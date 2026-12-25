@@ -27,6 +27,14 @@ cases = [
     ("ls bv", False),
     ("cat <<EOF\nbv\nEOF", False),
     ("cat <<EOF\nbv\nEOF\nbv", True),
+    # --- found by reading, 2026-12-25: a comment was read as a command ---
+    ("br ready  # plain list; bv would open a window", False),
+    ("bv  # it's the list", True),
+    ("bv  # not --robot-next", True),
+    ("# it's the plain list\nbv", True),
+    ("# see <<EOF\nbv", True),
+    ("ls  # see <<EOF\nbv", True),
+    ("bv --robot-next  # it's the next one", False),
     # --- am is no longer special: the agent-mail binary is gone ---
     ("am doctor fix", False),
     ("git am patch.mbox", False),

@@ -28,6 +28,8 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 payload=$(cat)
+# Most commands do not name rg. Stop here before jq, grep and python start.
+[[ $payload == *rg* ]] || exit 0
 command=$(printf '%s' "$payload" | jq -r '.tool_input.command // ""')
 
 # Explicit opt-out for the rare intentional attached-replacement case.
@@ -54,6 +56,6 @@ jq -n --arg flag "$offender" --arg effect "$effect" '{
   hookSpecificOutput: {
     hookEventName: "PreToolUse",
     permissionDecision: "deny",
-    permissionDecisionReason: ("ripgrep '\''-r'\'' is --replace, not --recursive. `\($flag)` \($effect) — silently, with no error and no clue that anything went wrong. Recursion is already the default in rg, so an r inside a flag cluster is never what you want. Use the flags you actually meant (-l files-with-matches, -n line numbers, -i case-insensitive). For a real replacement write `--replace=X` or a lone `-r X`; to bypass this guard append `# noqa: rg-replace`.")
+    permissionDecisionReason: ("ripgrep '\''-r'\'' is --replace, not --recursive. `\($flag)` \($effect), with no error and no other sign. Recursion is already the default in rg, so an r inside a flag cluster is never what you want. Use the flags you actually meant (-l files-with-matches, -n line numbers, -i case-insensitive). For a real replacement write `--replace=X` or a lone `-r X`; to bypass this guard append `# noqa: rg-replace`.")
   }
 }'

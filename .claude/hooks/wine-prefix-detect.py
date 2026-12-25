@@ -15,6 +15,7 @@ The check itself is the repo's tools/wine/prefix-check.sh, taken from the repo t
 in, else from the master checkout. With neither, nothing is checked.
 """
 
+import importlib.util
 import os
 import re
 import shlex
@@ -61,47 +62,111 @@ def expand(value: str) -> str | None:
     return None if "$" in value else value
 
 
-def words(segment: str) -> list[str]:
+def load_parser():
+    """The shared shell parser, or None when it cannot be loaded."""
+    try:
+        path = Path(__file__).with_name("grove-worktree-detect.py")
+        spec = importlib.util.spec_from_file_location("grove_worktree_detect", path)
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        return parser
+    except Exception:  # noqa: BLE001 - without the parser, the old split is still a check
+        return None
+
+
+PARSER = load_parser()
+
+
+def comments_cut(segment: str) -> list[str]:
+    """The words of SEGMENT up to the first #, also one inside a word."""
     try:
         return shlex.split(segment, comments=True)
     except ValueError:
         return []
 
 
-def wine_calls(command: str):
-    """Yields (prefix or None if unknown, segment text) for each direct Wine call."""
-    exported = os.environ.get("WINEPREFIX") or None
-    for segment in SEPARATOR_RE.split(command):
-        ws = words(segment)
-        if not ws:
+def words(segment: str) -> list[str]:
+    """The words of SEGMENT. A # inside a word, as in `fix#12`, is no comment."""
+    try:
+        return PARSER.split_words(segment) if PARSER else comments_cut(segment)
+    except ValueError:
+        return []
+
+
+def export_after(ws: list[str], exported: str | None) -> str | None:
+    """The exported WINEPREFIX after the command with the words WS."""
+    if ws[:1] == ["export"]:
+        for w in ws[1:]:
+            m = ASSIGN_RE.match(w)
+            if m and m.group(1) == "WINEPREFIX":
+                exported = expand(m.group(2))
+    return exported
+
+
+def wine_prefix(ws: list[str], exported: str | None) -> tuple[bool, str | None]:
+    """(is WS a direct Wine call, its prefix or None if unknown)."""
+    prefix = exported
+    i = 0
+    while i < len(ws):
+        m = ASSIGN_RE.match(ws[i])
+        if m:
+            if m.group(1) == "WINEPREFIX":
+                prefix = expand(m.group(2))
+            i += 1
             continue
-        if ws[0] == "export":
-            for w in ws[1:]:
-                m = ASSIGN_RE.match(w)
-                if m and m.group(1) == "WINEPREFIX":
-                    exported = expand(m.group(2))
+        name = os.path.basename(ws[i])
+        if name in WRAPPERS:
+            i += 1
+            # timeout's duration and nice's -n value
+            while i < len(ws) and (
+                ws[i].startswith("-") or re.fullmatch(r"[0-9.]+[smhd]?", ws[i])
+            ):
+                i += 1
             continue
-        prefix = exported
-        i = 0
-        while i < len(ws):
-            m = ASSIGN_RE.match(ws[i])
-            if m:
-                if m.group(1) == "WINEPREFIX":
-                    prefix = expand(m.group(2))
-                i += 1
-                continue
-            name = os.path.basename(ws[i])
-            if name in WRAPPERS:
-                i += 1
-                # timeout's duration and nice's -n value
-                while i < len(ws) and (
-                    ws[i].startswith("-") or re.fullmatch(r"[0-9.]+[smhd]?", ws[i])
-                ):
-                    i += 1
-                continue
-            break
-        if i < len(ws) and os.path.basename(ws[i]) in WINE_TOOLS:
+        break
+    return i < len(ws) and os.path.basename(ws[i]) in WINE_TOOLS, prefix
+
+
+def split_calls(text: str, exported: str | None):
+    """The Wine calls in TEXT, split at every separator without a look at quotes. So text that
+    a shell may run (a heredoc, `echo ... | bash`, `"$(...)"`) counts too."""
+    cut_exported = exported
+    for segment in SEPARATOR_RE.split(text):
+        ws, cut = words(segment), comments_cut(segment)
+        is_wine, prefix = wine_prefix(ws, exported)
+        if is_wine:
             yield prefix, segment
+        # The two readings differ only for a # inside a word. Either one is enough.
+        if cut != ws or cut_exported != exported:
+            is_wine, prefix = wine_prefix(cut, cut_exported)
+            if is_wine:
+                yield prefix, segment
+        exported = export_after(ws, exported)
+        cut_exported = export_after(cut, cut_exported)
+
+
+def nested_calls(text: str, exported: str | None, depth: int = 0):
+    """The Wine calls in the texts of `sh -c` and `eval`, which split_calls does not see when the
+    call comes right after the opening quote."""
+    if PARSER is None or depth > 3 or len(text) > PARSER.DATA_SIZE_MAX:
+        return
+    for segment in PARSER.split_segments(text, PARSER.blank_data_regions(text)):
+        try:
+            inner = PARSER.nested_command(segment)
+        except ValueError:
+            continue
+        if inner:
+            yield from split_calls(inner, exported)
+            yield from nested_calls(inner, exported, depth + 1)
+        exported = export_after(words(segment), exported)
+
+
+def wine_calls(command: str):
+    """Yields (prefix or None if unknown, segment text) for each direct Wine call. Only text that
+    is surely data, such as a commit message, is left out."""
+    exported = os.environ.get("WINEPREFIX") or None
+    yield from split_calls(PARSER.without_data(command) if PARSER else command, exported)
+    yield from nested_calls(command, exported)
 
 
 def checker(cwd: str) -> Path | None:
@@ -125,6 +190,7 @@ def main() -> int:
     command = os.environ.get("WINE_GUARD_COMMAND", "")
     cwd = os.environ.get("WINE_GUARD_CWD") or os.getcwd()
     script = None
+    checked = set()  # prefixes that are fine
     for prefix, segment in wine_calls(command):
         if prefix is None and "WINEPREFIX" in segment:
             continue  # a value this hook cannot expand; wine-env.sh is the check there
@@ -137,6 +203,9 @@ def main() -> int:
         )
         if not is_mc_prefix and not MC_HINT_RE.search(segment):
             continue
+        if path in checked:
+            continue
+        checked.add(path)
         script = script or checker(cwd)
         if script is None:
             return 0
