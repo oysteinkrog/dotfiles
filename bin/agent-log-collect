@@ -7,8 +7,11 @@
 # A machine that does not answer is named on the page; its entries come back on the next run.
 # The page shows the last $DAYS days, newest first, grouped by manager. Each line opens into
 # its details. It is republished only when the content changed.
+# page/ is what the next publish sends; published.json is a copy of the last page that really
+# went out. Until 2026-12 the new page was compared with one that had failed to publish, so the
+# run after a failure found "no change" and ended well with nothing on the page.
 set -uo pipefail
-DAYS=${AGENT_LOG_DAYS:-14}
+DAYS=${AGENT_LOG_DAYS:-3}   # 14 days was 4,400 entries (2.5 MB), and drawing it mostly ran out of time
 STATE=$HOME/.local/share/manager-agentic/manager-log
 OFFICE=(manager-agentic manager-cto manager-office manager-tokens)
 HOME_AGENTS=(manager-home manager-life)
@@ -50,20 +53,22 @@ jq -R 'fromjson? // empty' "$all" | jq -s --arg since "$since" --argjson missing
               | add))
           | add) end))}' > "$STATE/page/recipe.json.new" || { echo "agent-log-collect: building the page failed" >&2; exit 1; }
 
-if cmp -s "$STATE/page/recipe.json.new" "$STATE/page/recipe.json" 2>/dev/null; then
+if cmp -s "$STATE/page/recipe.json.new" "$STATE/published.json" 2>/dev/null; then
   rm "$STATE/page/recipe.json.new"; exit 0
 fi
 # Only the "Updated" time changed: keep the old page.
 strip() { jq -c 'del(.blocks[0])' "$1" 2>/dev/null; }
-if [ -f "$STATE/page/recipe.json" ] && [ "$(strip "$STATE/page/recipe.json.new")" = "$(strip "$STATE/page/recipe.json")" ]; then
+if [ -f "$STATE/published.json" ] && [ "$(strip "$STATE/page/recipe.json.new")" = "$(strip "$STATE/published.json")" ]; then
   rm "$STATE/page/recipe.json.new"; exit 0
 fi
 mv "$STATE/page/recipe.json.new" "$STATE/page/recipe.json"
 cd "$HOME" || exit 1
 if [ -s "$STATE/id" ]; then
-  herdr-artifact update "$(cat "$STATE/id")" "$STATE/page" --note "new log entries" >/dev/null
+  herdr-artifact update "$(cat "$STATE/id")" "$STATE/page" --note "new log entries" >/dev/null || exit 1
 else
-  herdr-artifact publish "$STATE/page" --title "Manager log" >/dev/null
+  herdr-artifact publish "$STATE/page" --title "Manager log" >/dev/null || exit 1
   id=$(herdr-artifact list | awk '$NF == "log" && $(NF-1) == "Manager" {print $1; exit}')
-  [ -n "$id" ] && echo "$id" > "$STATE/id"
+  [ -n "$id" ] || { echo "agent-log-collect: published, but the page's id was not found" >&2; exit 1; }
+  echo "$id" > "$STATE/id"
 fi
+cp "$STATE/page/recipe.json" "$STATE/published.json"
