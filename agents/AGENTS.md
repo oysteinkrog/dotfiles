@@ -579,11 +579,45 @@ rules.
 
 The monorepo's `tools/qa/lab/LAB-PCS.md` has the command that shows and removes the notice.
 
-**Book the lab PC for the time the runs need, never a whole night.** Oystein, 2026-11-10:
-other agents need the lab too. In Laben, book from the run plan (sessions times pairs, plus
-setup), with a short margin, and put a "no new run after" time in the event. Shorten the
-booking as soon as the runs end, and tell the next booking holder when you finish early.
-If more runs are needed, book a second slot later rather than holding the whole night.
+**Book the lab PC for the time the runs need, never a whole night** (Oystein, 2026-11-10). Follow
+"Reserve machines for as short as possible" below, and put a "no new run after" time in the
+Laben event.
+
+## Reserve machines for as short as possible
+
+Oystein, 2026-12-25: machine reservations are always as small as possible, and never waste machine
+time. This covers every way to keep other work off a machine: a Laben booking, a timed run on a pool
+host, closing a machine to jobs, `--hold`, "alone on the GPU", a Slurm reservation or hold, and a
+place kept free for later.
+
+- **Do you need one at all?** Use the normal queue when the work can share the machine. Reserve only
+  for what other work would spoil, such as a timing run, a test with real devices, or an install.
+- **Reserve only what you need.** If the run needs the graphics card alone, reserve the card and let
+  CPU jobs run beside it. Close the whole machine only when the result needs that.
+- **Get everything ready first.** Build, copy the files, check disk space and try the script before
+  the reservation starts. Work that can run beside other jobs does not go inside it.
+- **Take the length from the run plan:** measured run time times the number of runs, plus setup, plus
+  a margin of about 10 percent (at least 5 minutes). If you have no measured time, do one short run
+  first. Need more later? Book a second, short slot.
+- **Close late, open at once.** Other jobs keep running until just before the start. Stop new jobs
+  only as early as the longest running job needs to finish. Open the machine the minute the run
+  ends, and do not wait for the planned end.
+- **Fill the gap before a reservation** with jobs that end in time. Put reservations back to back
+  when the order allows it, so no short, useless gaps are left between them.
+- **Give it back early.** When you finish early, are delayed, or cancel, shorten or remove the
+  reservation right away and tell the next holder and the machine's owner. If you have not started
+  15 minutes after the start time, give the slot back and book a new one.
+- **A closed machine has a reason, an owner and an opening time.** When the reason is gone, open it
+  the same minute. If another reservation starts later, the machine still opens until then.
+- **If you see a reserved machine standing idle,** ask the holder now, and offer the time to the next
+  one in line.
+
+A person at a machine still comes first, and safety, data and approval rules do not change. A machine
+closed for a security problem stays closed until its owner says the problem is fixed.
+
+Why: on 2026-12-25 mizar was closed at 09:07 for a problem that was fixed at 09:08. It stayed closed
+because a timed run was booked for about 12:00, so it took no jobs for almost three hours while
+about 90 jobs waited at the office.
 
 ## App windows from agents
 
