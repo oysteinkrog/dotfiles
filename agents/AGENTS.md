@@ -615,9 +615,9 @@ place kept free for later.
 A person at a machine still comes first, and safety, data and approval rules do not change. A machine
 closed for a security problem stays closed until its owner says the problem is fixed.
 
-Why: on 2026-12-25 mizar was closed at 09:07 for a problem that was fixed at 09:08. It stayed closed
-because a timed run was booked for about 12:00, so it took no jobs for almost three hours while
-about 90 jobs waited at the office.
+Why: on 2026-12-25 mizar was closed at 09:07 for a problem. It was cleared to take jobs again at
+10:43, but stayed closed because a timed run was booked for about 12:00. It could have worked until
+about 11:30, while about 90 jobs waited at the office.
 
 ## App windows from agents
 
