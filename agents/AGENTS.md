@@ -739,7 +739,8 @@ all on one desktop.
     the job on the office desktop. The recipe is in the `job-system` skill, section 7.
   - Never run R&D work there in any other way.
 - **The office desktop** (RTX 5070 Ti) is for the rest: short jobs, work someone waits for, big
-  GPU jobs, and data that may not leave it.
+  GPU jobs, and data that may not leave it. Never bring athlete or research data
+  here: only what the safety rules and the machine notes above allow.
 - **mizar** is open for jobd jobs since 2026-12-25: `cargo` check, clippy and test, for projects
   on jobd's list. All jobs there share 12 cores and 11 GB, two at a time. No .NET and no normal
   graphics card jobs yet; the card is for booked runs, ask manager-rigs. Run a long job at the
