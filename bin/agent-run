@@ -311,17 +311,18 @@ own_run_open() {
 }
 
 # True when the Claude with session id $1 has a background job, which would stop with it: any
-# child but the Agent Hub channel, the one child an idle Claude keeps. Also true when that
-# cannot be seen: no process found, or ps does not show it. It does not see a helper agent or
+# child but the Agent Hub channel and the MCP gateway's shims, which an idle Claude keeps. Also
+# true when that cannot be seen: no process found, or ps does not show it. It does not see a helper agent or
 # workflow that runs inside the Claude process.
 has_background() {
   local p pids rows
   pids=$(own_pids "$1") && [ -n "$pids" ] || return 0
   for p in $pids; do
-    rows=$(look ps -o pid=,ppid=,comm= -p "$p" --ppid "$p") || return 0
-    rows=$(awk '{print $1, $2, $3}' <<<"$rows")
-    grep -q "^$p " <<<"$rows" || return 0
-    awk -v p="$p" '$2 == p && $3 != "agent-hub-chann" {busy=1} END {exit !busy}' <<<"$rows" && return 0
+    rows=$(look ps -ww -o pid=,ppid=,comm=,args= -p "$p" --ppid "$p") || return 0
+    awk -v p="$p" '$1 == p {seen=1} END {exit !seen}' <<<"$rows" || return 0
+    awk -v p="$p" '$2 != p || $3 == "agent-hub-chann" {next}
+      $3 == "uv" && / uv run --directory tools\/mcp-gateway-shim main\.py [a-z0-9_-]+ *$/ {next}
+      {busy=1} END {exit !busy}' <<<"$rows" && return 0
   done
   return 1
 }
