@@ -1,0 +1,7 @@
+#!/bin/bash
+# Restart fooyin to force a library scan unless something is playing.
+status=$(playerctl --player=fooyin status 2>/dev/null || true)
+if [ "$status" = "Playing" ]; then
+    exit 0
+fi
+/usr/bin/systemctl --user restart fooyin.service
