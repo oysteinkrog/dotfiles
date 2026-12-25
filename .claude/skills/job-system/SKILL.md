@@ -293,6 +293,11 @@ systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
   any hour, without asking Oystein (Oystein, 2026-12-02). Book the slot in Laben
   first. Never run during someone else's Laben booking (`job status trd-lab-pc`
   shows it; never pass `--force`), and never overlap someone's testing.
+- Reserve as little as possible (Oystein, 2026-12-25; AGENTS.md, "Reserve machines for as
+  short as possible"). `job run --on` a test PC books 60 minutes in Laben unless you pass
+  `--hold MIN`, whatever `--wall` says. Always pass `--hold` with your measured run time plus
+  about 5 minutes. The booking grows by itself while the job runs. jobd starts nothing in the
+  15 minutes before and after a booking, so put bookings back to back.
 - Home: its guard holds jobs back while the machine is busy (`frozen` in
   `job status home`). That is normal; do not work around it.
 - Forward environment variables with `-e NAME`, never a secret.
