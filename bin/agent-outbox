@@ -39,16 +39,7 @@ deliver() {  # json -> agent-inbox here; returns 0 when delivered
   "$BIN/agent-inbox" "$name" --text "$text" --from "$from" $urg >/dev/null
 }
 
-term_for() {  # live Claude terminal on this desktop: named NAME, or the first one in space NAME
-  # The exact name goes first: a second session in the same space, with an open question, held back
-  # 55 messages to manager-cto on 2026-12-22.
-  hc ls --json 2>/dev/null | jq -r --arg n "$1" '[(.terminals // .)[] | select(.agent // "" | test("claude"))
-    | select(.address | contains("/") | not)]
-    | (map(select(.name == $n)) + map(select((.where // "") | startswith($n + " /")))) | .[0].address // empty' | grep . && return
-  # A Claude session name (the one SendMessage and ListAgents show) is not an hc name.
-  # claude-persist maps it to the terminal.
-  jq -r --arg n "$1" 'select(.name == $n) | .hc.terminal // empty' ~/.local/state/claude-persist/sessions/*.json 2>/dev/null | grep -v / | head -1
-}
+term_for() { "$BIN/agent-terminal" "$1"; }  # the live Claude terminal of NAME on this desktop
 
 case ${1:-} in
 dispatch)
@@ -94,12 +85,13 @@ pull)
   while IFS= read -r j; do
     f=$(jq -r .file <<<"$j"); [[ $f =~ ^[a-z0-9-]+-[0-9]+-[0-9]+\.json$ ]] || continue
     name=$(jq -r .name <<<"$j"); dir=$name
-    a=$(alias_of "$name"); [ -z "$a" ] || name=$a
+    [ -n "$(term_for "$name")" ] || "$BIN/agent-paths" "$name" >/dev/null || { a=$(alias_of "$name"); [ -z "$a" ] || { name=$a; dir=$a; }; }
     ok_name "$name" || { ok_session "$name" && dir=$(slug "$name") && [ -n "$dir" ]; } || continue
     t=$(term_for "$name")
     # Text typed into a session with an open question would answer that question: wait.
     [ -z "$t" ] || [ "$(hc ls --json 2>/dev/null | jq -r --arg t "$t" '.terminals[] | select(.address == $t) | .status // empty')" != blocked ] || continue
-    if ok_name "$name" && deliver "$j" 2>/dev/null; then
+    # A name without a definition is a plain session: its text goes in below, with one notice.
+    if ok_name "$name" && { "$BIN/agent-paths" "$name" >/dev/null || [ -z "$t" ]; } && deliver "$j" 2>/dev/null; then
       done_files+=("$f"); log "pull $T $f -> $name: delivered"
     elif [ -n "$t" ] && mkdir -p "$A/$dir" && printf -- '- %s from %s: %s\n' "$(date '+%F %H:%M')" \
         "$(jq -r '"\(.from[0:120]) (\(.user)@\(.host))"' <<<"$j" | one_line)" "$(jq -r .text <<<"$j" | one_line)" >> "$A/$dir/inbox.md"; then

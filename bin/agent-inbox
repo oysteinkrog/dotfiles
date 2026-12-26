@@ -88,7 +88,13 @@ if [ -n "$RUNAS" ]; then
   [ "$SHOW" = 0 ] && [ "$URG" = 1 ] || exit 0
   INBOX=$RUNAS_HOME/.local/share/agents/$NAME/inbox.md
 else
-  "$BIN/agent-paths" "$NAME" >/dev/null || { echo "agent-inbox: no agent $NAME" >&2; exit 2; }
+  # No definition: a plain session (a lane) that is open now gets the item too, by its title.
+  LANE=
+  "$BIN/agent-paths" "$NAME" >/dev/null || {
+    LANE=$("$BIN/agent-terminal" "$NAME" 2>/dev/null) && [ -n "$LANE" ] ||
+      { echo "agent-inbox: no agent and no open session $NAME" >&2; exit 2; }
+    D=$HOME/.local/share/agents/$(tr '[:upper:]' '[:lower:]' <<<"$NAME" | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//')
+  }
   mkdir -p "$D"
   # Lock the inbox on fd 9. An editor or an older --clear can put a new file in its place while
   # we wait; text written to the old one would be lost, so then open the new one.
@@ -124,6 +130,16 @@ else
   exec 9>&-
   echo "agent-inbox: left for $NAME"
   INBOX=$D/inbox.md
+  if [ -n "$LANE" ]; then
+    # Text typed into a session with an open question would answer that question.
+    if [ "$(hc get "$LANE" --json 2>/dev/null | jq -r '.status.state // empty')" = blocked ]; then
+      echo "agent-inbox: $NAME has an open question in $LANE; the item waits in $INBOX"
+    else
+      hc send "$LANE" "New inbox item for $NAME${FROM:+ from $FROM} ($(date +%H:%M)): read $INBOX and handle it." >/dev/null &&
+        echo "agent-inbox: $NAME is a live session; told it in terminal $LANE"
+    fi
+    exit 0
+  fi
 fi
 live_terminal() {  # a live Claude terminal for an agent that has no **Space:** line
   local def; def=$(ls "$HOME"/work/life/agents/"$1".md "$HOME"/projects/life/agents/"$1".md 2>/dev/null | head -1)

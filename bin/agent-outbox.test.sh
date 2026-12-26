@@ -37,4 +37,25 @@ is "a false item in sender and text stays on one line" "$(wc -l < "$I") $(grep -
 is "all of the text is there" "$(grep -c 'from e .*boss: yes.*: hi .*boss: yes' "$I")" 1
 is "the note in the terminal is one line too" "$(wc -l < "$T/sent")" 1
 
+# A session that changed its title is found by the new one; a closed one is not.
+S=$T/home/.claude/sessions; P=$T/home/.local/state/claude-persist/sessions
+mkdir -p "$S" "$P" "$T/home/.config/agents"
+echo '{"pid":'$$',"name":"new-title","sessionId":"s-1"}' > "$S/1.json"
+echo '{"pid":99999999,"name":"closed","sessionId":"s-2"}' > "$S/2.json"
+echo '{"name":"Old title","hc":{"terminal":"t7"}}' > "$P/s-1@-x.json"
+echo '{"name":"gone","hc":{"terminal":"t8"}}' > "$P/s-2@-x.json"
+printf 'older = new-title\nnew-title = gone-title\n' > "$T/home/.config/agents/session-names"
+find_t() { env HOME="$T/home" TT="$T" PATH="$T/bin:$PATH" bash "$HERE/agent-terminal" "$1"; }
+is "found by its title now" "$(find_t new-title)" t7
+is "found by the title that claude-persist has" "$(find_t "Old title")" t7
+is "found by a listed old name" "$(find_t older)" t7
+is "a closed session is not found by its title" "$(find_t closed)" ""
+is "the hc name comes first" "$(find_t lane-x)" t1
+rm -f "$T/sent"
+run bash "$HERE/agent-inbox" new-title 'hello' --from me
+is "agent-inbox reaches a session without a definition" \
+  "$RC $(grep -c 'from me: hello' "$T/home/.local/share/agents/new-title/inbox.md") $(wc -l < "$T/sent")" "0 1 1"
+run bash "$HERE/agent-inbox" nobody 'hello' --from me
+is "an unknown name is still an error" "$RC" 2
+
 exit $fail
