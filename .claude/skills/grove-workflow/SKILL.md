@@ -205,12 +205,18 @@ status computation.
    - The registry entry gets an absolute-UTC `expires_at`. Default TTL is
      **14 days** when `--ttl` is omitted; pass `--ttl <DUR>` to override
      (`14d`, `48h`, `30m`, `2w`, `90s` — an integer plus a unit suffix).
-   - Expiry is evaluated **lazily** — nothing fires at the expiry instant.
-     `grove list` marks ephemerals (⏳ unexpired, ⌛ expired) and adds
-     "N ephemeral"/"N expired" to its summary footer; the actual sweep
-     happens whenever `grove gc` next runs. A
-     machine that's off past expiry just delays collection — it doesn't lose
-     the worktree.
+   - **A daily job removes expired lanes.** `grove-autoreap.timer` runs
+     `~/bin/grove-autoreap` every day at about 07:50, in live mode. It runs
+     `grove done <tag> --keep-remote` on each ephemeral lane past its TTL that is
+     clean, pushed and not in use. It keeps a lane that is frozen, dirty,
+     unpushed, in use, or holds a memory dump.
+   - **Copy out ignored files before the TTL ends**, or make the lane with a
+     longer `--ttl`. The job does not look at files that git ignores, so test
+     results, captures and recordings in `artifacts/` go with the lane.
+   - Do not wait for a warning. When the owner session is alive, the job only
+     writes a line in `~/.local/state/grove-autoreap/notices.log` and removes the
+     lane on a run at least 20 hours later. What it removed is in `reaped.log`
+     in the same folder.
    - `grove done <tag>` works on ephemeral worktrees exactly as it does on
      durable ones (dirty/unpushed checks, registry cleanup) — no special
      casing needed.
@@ -250,6 +256,6 @@ It compares against local remote-tracking refs (it never fetches).
 **Weekly scheduled audit**: the systemd user timer `grove-gc.timer` (Sundays
 06:00, plus up to 15 minutes; a missed run starts later) runs
 `~/bin/grove-gc-report`, which writes the output of
-`grove gc --dry-run` to `<work_dir>/.grove/gc-report-<date>.txt`. Report-only;
-it never deletes. Watch the reports: a rising unregistered count means agents
+`grove gc --dry-run` to `<work_dir>/.grove/gc-report-<date>.txt`. This audit only
+reports. The daily `grove-autoreap` job (see the ephemeral rules above) does delete. Watch the reports: a rising unregistered count means agents
 are bypassing grove again.

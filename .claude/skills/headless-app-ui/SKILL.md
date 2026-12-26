@@ -69,18 +69,16 @@ screen was locked.
 driven through its own UI broker, with its own licence mock. Its docs are in
 `tools/wine/README.md`, section "Headless MC on its own display".
 
-It is on master: `start`, `env`, `shot`, `stop` and `reap`. Run it from your own
-worktree. Only the `run` verb is still on branch `kpp` alone (worktree
-`~/work/desktop/kpp`). Check what master has with
-`git show if/master:tools/wine/headless-mc.sh | sed -n 2,12p`.
+It is on master: `start`, `exec`, `run`, `env`, `shot`, `stop`, `reap` and `prune-logs`. Run it
+from your own worktree. An older branch may lack `exec` (added 2026-12-23) or `run` (2026-11-20).
+Check what master has with `git show if/master:tools/wine/headless-mc.sh | sed -n 2,16p`.
 
 ```bash
 K=<your worktree>/tools
 $K/qa/hive/setup-hive.sh /var/tmp/claude/<hive> --profile minimal
 $K/wine/headless-mc.sh start one --hive /var/tmp/claude/<hive> --licence all-features \
     --build-dir <your src/motioncatalyst/BUILD/x64_Debug>
-eval "$($K/wine/headless-mc.sh env one)"    # broker, prefix, display and D-Bus for this shell
-$K/wine/mcpc.py call mc_navigate_to '{"screenName":"UserSelection"}'
+$K/wine/headless-mc.sh exec one -- $K/wine/mcpc.py call mc_navigate_to '{"screenName":"UserSelection"}'
 $K/wine/headless-mc.sh shot one --refresh /var/tmp/claude/<task>/one.png
 $K/wine/headless-mc.sh stop --rm one   # --rm also deletes the prefix and runtime folder
 ```
@@ -112,7 +110,7 @@ There is no KWin and no window manager. DXVK runs on Mesa's software Vulkan
 
 **Proven on 2026-10-11** by the kpp lane impl-licmock: MC renders under Xvfb on DXVK
 with llvmpipe, two licensed instances ran at once (on `:1` and `:2`), and screenshots
-worked while the screen was locked. Lane report: `/var/tmp/claude/impl-licmock-report.md`.
+worked while the screen was locked.
 
 ### Hive, licence and CLI calls
 
@@ -126,12 +124,14 @@ worked while the screen was locked. Lane report: `/var/tmp/claude/impl-licmock-r
   data-sharing consent dialog blocks MC's UI thread, and neither `wpf_click_point`
   nor `WM_CLOSE` gets past it under Wine. If you start MC yourself with
   `mc_connect`, set it first. kpp saw no dialog after 90 s with the setting.
-- For a CLI call or Wine command that goes through `heavy-build`, use `run`. It is on
-  kpp only, so call it by its kpp path. The kpp copy starts kpp's broker build unless
-  you export `MC_BROKER_DIR` first:
+- For a short CLI or Wine call (a broker call, `MotionCatalyst-cli.exe install-license`,
+  `wine reg add`), use `headless-mc.sh exec <name> -- <cmd>`. It runs the command at once with the
+  instance's prefix, display, D-Bus address, broker address and private `XDG_RUNTIME_DIR`.
+  The instance must be running. A call without `exec` or `run` goes to the shared prefix.
+- For a heavy CLI call or Wine command, use `run`. It is the same, but through `heavy-build`:
 
   ```bash
-  ~/work/desktop/kpp/tools/wine/headless-mc.sh run one -- sh -c 'cd "$MC_BUILD_DIR" && wine MotionCatalyst-cli.exe import-takes --dir Z:/var/tmp/claude/takes --hiveDir Z:/var/tmp/claude/<hive>'
+  <your worktree>/tools/wine/headless-mc.sh run one -- sh -c 'cd "$MC_BUILD_DIR" && wine MotionCatalyst-cli.exe import-takes --dir Z:/var/tmp/claude/takes --hiveDir Z:/var/tmp/claude/<hive>'
   ```
 
   `run` starts `heavy-build` with the real `XDG_RUNTIME_DIR=/run/user/$UID` and user
@@ -139,18 +139,9 @@ worked while the screen was locked. Lane report: `/var/tmp/claude/impl-licmock-r
   instance's prefix, display, bus and private `XDG_RUNTIME_DIR`, plus `MC_BUILD_DIR`
   and `MC_BROKER_DIR`. The instance must be running. kpp checked that
   `import-takes` wrote into the instance prefix only.
-- In an agent shell, do not use the `eval` line: dcg cannot check an `eval` and stops the command. Run
-  `headless-mc.sh env <name>` alone, read the values it prints, and put them in front of the call as
-  plain text: `env WINEPREFIX=/full/path DISPLAY=:91 ... wine reg add ...`. Take all the variables
-  it prints, or the call runs in the shared prefix. After a block, follow the dcg rules in
-  `AGENTS.md`; this line is for new commands only.
-- In your own terminal, for a plain call without `heavy-build`, run `eval "$(headless-mc.sh env <name>)"` before any CLI or Wine call
-  (`MotionCatalyst-cli.exe install-license`, `import-takes`, `wine reg add`). It
-  exports `MC_UI_URL`, `XDG_RUNTIME_DIR`, `WINEPREFIX`, `DISPLAY`,
-  `WAYLAND_DISPLAY=no-such-wl`, `XAUTHORITY=/dev/null` and the D-Bus address.
-  Without it the call runs in the shared prefix. kpp checked this on 2026-10-11:
-  after the `eval`, `wine reg add` and `install-license` wrote into
-  `motioncatalyst-ui-<name>` (`/var/tmp/claude/impl-licmock/impl-licmock-envcheck.sh`).
+- In an agent shell, do not use `eval "$(headless-mc.sh env <name>)"`: dcg cannot check an `eval`
+  and stops the command. Use `exec` or `run`. After a block, follow the dcg rules in `AGENTS.md`;
+  this line is for new commands only.
 - Release and ReleaseInternal builds cannot use the licence mock.
 - Each MC opens the hardware its hive enables, and a USB camera or serial port
   serves one process. In a second hive, turn off what the first one owns in
@@ -248,16 +239,15 @@ fails with the misleading "missing an image filename"; you must not capture `:0`
 anyway. Xvfb has no window manager, so
 `_NET_CLIENT_LIST` does not exist and window lookups by title find nothing.
 
-## Second path: nested KWin (waiting for a rebuild)
+## Second path: nested KWin
 
 Use a nested KWin when an app needs a window manager (focus, title bars, window
 placement, fractional scale), a Wayland client, or KWin scripting.
 
-**It does not start on 2026-10-11.** `qt6-base` went from 6.11.2 to 6.12.0 that day,
-and `kwin-local` 6.7.5 is a local build against Qt 6.11 private API, so a new
-`kwin_wayland` exits with `symbol lookup error ... Qt_6_PRIVATE_API`. Another session
-is rebuilding it. Do not try to fix KWin yourself. Check with
-`kwin_wayland --version` before you rely on it.
+**Check that it starts before you rely on it.** On 2026-10-11 a Qt update broke the local
+KWin build (`symbol lookup error ... Qt_6_PRIVATE_API`). It has been rebuilt since: on
+2026-12-26 `kwin_wayland --version` printed 6.8.3 without an error. A real nested start has
+not been tested since the rebuild. If it fails, do not try to fix KWin yourself: report it.
 
 ```bash
 export XDG_CACHE_HOME="$run/kwincache"; mkdir -p "$XDG_CACHE_HOME"   # never share ~/.cache
@@ -269,16 +259,14 @@ dbus-run-session -- kwin_wayland --virtual --xwayland --no-lockscreen \
 KWin exits when `inner.sh` ends. Inside it, `WAYLAND_DISPLAY`, `DISPLAY` (the nested
 Xwayland) and `DBUS_SESSION_BUS_ADDRESS` point at the nested session. Give each
 instance its own `--socket` name. For a long-lived session, make `inner.sh` write
-those three variables to a file and then `exec sleep infinity`, as
-`/var/tmp/claude/qa-capture-ui-rt/kwin-start.sh` does.
+those three variables to a file and then `exec sleep infinity`.
 
 Inside the session:
 
 - Fractional scale: `kscreen-doctor output.Virtual-0.scale.1.1`. The `--scale` flag
   on the virtual backend only enlarges the framebuffer. Two outputs:
   `--output-count 2`.
-- KWin scripts and window helpers: `/var/tmp/claude/ft-text-gamma-scratch/nested/lib.sh`
-  (`nkwin`, `nlaunch`, `ncapture`). Set
+- KWin scripts: set
   `QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES=kwin_scripting.debug=true` so script
   `print()` lands in the KWin log.
 - Screenshots: `spectacle -b -n -f -o out.png` inside the session. With mixed output
@@ -303,9 +291,10 @@ heavy-build `app-run` scope and waits for admission, so call it directly:
 headless-mc.sh start <name> --wait-timeout 600
 ```
 
-Never wrap it in an outer `heavy-build --class app-run`. The inner scope then sits inside the
-outer one, the outer one ends at once, and it kills the broker and MC with it (seen
-2026-11-02, lane ffnew-opens-16735). `--wait-timeout` gives up with exit 77 if the instance
+Never wrap only `start` in an outer `heavy-build --class app-run`. The inner scope then sits inside
+the outer one, the outer one ends when `start` returns, and it kills the broker and MC with it
+(seen 2026-11-02, lane ffnew-opens-16735). One script that does the start, the work and the stop
+can run as one outer job. `--wait-timeout` gives up with exit 77 if the instance
 is not let in in time; `HEADLESS_MC_HEAVY_BUILD=0` starts without heavy-build. Run
 `headless-mc.sh stop --rm <name>` as soon as you are done. `start` can also end with
 heavy-build's exit 75 or 76.

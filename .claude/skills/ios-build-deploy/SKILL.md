@@ -16,6 +16,10 @@ Read `mac-remote` first if you have not. Every command here goes through its
 scripts, and two of the three failures below are connection or session problems
 wearing an Xcode error message.
 
+The commands are not on PATH. `ios-build`, `ios-test` and `ios-install` are in
+`~/.claude/skills/ios-build-deploy/scripts/`, and `mac-signed-run` and the other `mac-*` commands in
+`~/.claude/skills/mac-remote/scripts/`. Call them by their full path.
+
 ## The order that saves time
 
 ```sh

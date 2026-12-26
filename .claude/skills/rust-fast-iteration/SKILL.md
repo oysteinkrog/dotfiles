@@ -279,18 +279,18 @@ directory instead.
   `CARGO_BUILD_BUILD_DIR` or `build.build-dir`. `~/.cargo/config.toml` already points
   `build-dir` at `{workspace-root}/target`. Per-agent target dirs added about 200 GiB
   to this disk in one day (2026-10-02).
-- **A cap with a timer.** Repos under `~/work/*` are covered by
-  `cargo-target-prune.timer` (every 30 min, default cap 60 GiB, per-repo caps in
-  `~/.config/cargo-target-prune.conf`). It does not look in `~/projects`. tasklens has
-  its own `tl-target-cap.timer`: every 30 min, only when no tasklens job is queued,
-  delete incremental sessions older than 6 h, `cargo sweep --time 1`, and above
-  80 GiB clear `target/debug/incremental`. For another repo in `~/projects`, run
-  `cargo-target-prune --targets <repo>/target` from a timer, or copy the tasklens
-  script. Never sweep while that repo's build runs.
+- **A cap with a timer.** `cargo-target-prune.timer` runs every 30 min and covers
+  `~/work/<repo>/target`, with a default cap of 60 GiB. Any other repo must be named after
+  `--also` in `cargo-target-prune.service`, as aiolos and tasklens in `~/projects` are. To
+  add one, put `<repo>/target` there and a line with its cap in GiB in
+  `~/.config/cargo-target-prune.conf`. Monorepo lanes under `~/work/desktop/<lane>/` are one
+  level deeper, so they have no cap. The job takes cargo's own locks before it deletes.
 - **Clean up a merged lane's build output.** When a lane or worktree's work has merged,
-  its owner deletes that worktree's `target/` (and removes the worktree itself once its
-  refs are kept) in the same turn. Keep one warm tree only if it is the next cut, and say
-  so to manager-home. On 2026-11-24 126 lane worktrees under `/var/tmp/claude` held
+  its owner deletes that worktree's `target/` in the same turn, and removes a plain worktree
+  itself once its refs are kept. Remove a grove lane (the monorepo) only with the lane delete
+  command in the `grove-workflow` skill: after 22:00, one at a time, through the lock. Keep one
+  warm tree only if it is the next cut, and say so to the manager of that desktop
+  (manager-office or manager-home). On 2026-11-24 126 lane worktrees under `/var/tmp/claude` held
   473 GB of `target/` and free disk on `/` fell to 493 GB. machine-monitor warns once a
   week when `/` is over 85% used and lists the 10 biggest `target/` dirs.
 - `debug = "line-tables-only"` and dependency `debug = false` are the cheapest disk
@@ -328,7 +328,7 @@ Measure before and after a change, through heavy-build, on the same commit.
 - [ ] Dev aliases (`cargo c`, `cargo t`) with the one feature set.
 - [ ] `testkit` crate when the second crate needs shared fakes.
 - [ ] `AGENTS.md` carries the edit-loop rules from section 6.
-- [ ] target/ cap: under `~/work`, the prune timer covers it; under `~/projects`, add one.
+- [ ] target/ cap: the prune timer covers `~/work/<repo>/target`; add any other repo (section 7).
 
 ### Audit of an existing project
 

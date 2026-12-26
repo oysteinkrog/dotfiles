@@ -84,13 +84,16 @@ Do not put any of these in the repo config:
 
 ## Optional, nightly projects only
 
+Add the flag to the target table above, beside the mold flag:
+
 ```toml
-[build]
-rustflags = ["-Z", "threads=8", "-C", "link-arg=-fuse-ld=mold"]
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold", "-Z", "threads=8"]
 ```
 
 `-Zthreads=8` cut the tasklens UI crate by 20 to 30% (81 to 97 s down to 64 s).
-The `rustflags` key replaces the target one above, so keep the mold flag in it.
+Do not put it under `[build]`. Cargo uses only one source of `rustflags`, and the target table
+comes before `build.rustflags`, so a `[build]` entry is ignored without a warning.
 
 ## `rust-toolchain.toml`
 

@@ -19,14 +19,17 @@ this skill is the working procedure.
 3. Other sessions may be building too. Builds lock per build ID and installs lock per
    install root, so two sessions cannot clobber each other, but check `status` first.
 
-## Change a patches-mode recipe (Wine and similar)
+The Mode column of `INDEX.md` says which of the next two sections a recipe needs. Most recipes,
+Wine included, are fork mode.
+
+## Change a patches-mode recipe (for example relax)
 
 ```sh
-localbuild build wine@taskslinger           # fresh worktree, series applied
-cd "$(localbuild shell wine@taskslinger)"   # edit here, never in ~/src/wine
-localbuild build wine@taskslinger --dev     # rebuild with your edits; cannot be installed
+localbuild build relax             # fresh worktree, series applied
+cd "$(localbuild shell relax)"     # edit here, never in ~/src/relax
+localbuild build relax --dev       # rebuild with your edits; cannot be installed
 # test it ...
-localbuild patch-save wine@taskslinger <slug> -m "<module>: <what it fixes>"
+localbuild patch-save relax <slug> -m "<module>: <what it fixes>"
 ```
 
 Then in `~/src/localbuilds`:
@@ -34,9 +37,11 @@ Then in `~/src/localbuilds`:
 1. Edit the new patch file's message: say why, and add `Upstream-Status: local-only`.
 2. Add a row for it in the recipe `README.md`.
 3. `localbuild index`, then commit with a pathspec.
-4. `localbuild build wine@taskslinger && localbuild install wine@taskslinger`.
+4. `localbuild build relax && localbuild install relax`.
 
-## Change a fork-mode recipe (FrankenTerm and similar)
+## Change a fork-mode recipe (Wine, FrankenTerm and similar)
+
+The Wine recipes are `wine-adobe` and `wine-backblaze`. Their READMEs name the fork branch.
 
 1. Work in `~/src/<name>` on a branch off the fork branch named in the recipe README.
    Other sessions may share that checkout: never reset, rebase or switch its branch under
