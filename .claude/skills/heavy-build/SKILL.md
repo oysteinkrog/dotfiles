@@ -57,10 +57,11 @@ loop. Never cancel a waiting build to resubmit it: it goes to the back of the li
 
 ## 3. Long builds
 
-On the office desktop, heavy-build hands jobs to jobd. There, use
-`job submit --detach -- <cmd>` and `job wait <id>` instead of the wrapper below: the job
-runs in its own unit and survives a dead background shell. The `job-system` skill has the
-details. The wrapper below is for machines without jobd.
+On both desktops, heavy-build hands jobs to jobd. For a long build, use
+`job submit --detach -- <cmd>` and `job wait <id>`: the job runs in its own unit and
+survives a dead background shell. The `job-system` skill has the details. Do not wrap a
+build in `systemd-run` yourself: jobd then cannot see which session asked, and the job can
+lose its project's rank.
 
 Never run heavy-build as a Claude background shell (`run_in_background`) when the build
 can wait in line or take more than 10 minutes. Claude Code kills background shells when
@@ -74,34 +75,8 @@ When your work is about to end (Oystein, 2026-12-14):
 - Before `session-done` or a final report, stop your own background shells and subagents
   with TaskStop. Leftover background work can keep the space from being killed.
 
-`heavy-build --detach` is planned but not shipped yet. Until it is, start the build as
-its own systemd user unit and wait with a `Monitor` until-loop on the exit file:
-
-```bash
-d=/var/tmp/claude/<task>/run-$(date +%Y%m%d-%H%M%S); mkdir -p "$d"; echo "$d"
-systemd-run --user --unit=hb-<task>-$$ --collect --same-dir --quiet -E PATH -E HOME \
-  bash -c 'heavy-build "$@" > "$0.log" 2>&1; echo $? > "$0.exit"' "$d/run" <cmd> <args>
-# then wait until <printed dir>/run.exit exists; the build log is <printed dir>/run.log
-```
-
-Each run gets a fresh directory, so there is no old exit file to delete. Do not add
-`rm -f "$d/run.exit"` back: Claude Code's built-in safety check prompts for an `rm` whose
-target is a shell variable, even in bypass mode, and nobody may be there to answer. On
-2026-10-27 to 10-29 that prompt held 12 sessions for 821 session-minutes a day, up to
-515 minutes at a time. Use the literal printed path in later commands, since shell
-variables do not carry over between tool calls.
-
-- Add `-E AgentOutputSuffix` or `-E WINEPREFIX` only when that variable is set. An unset
-  one arrives in the unit as an empty string, not as unset.
-- To cancel, `systemctl --user stop hb-<task>-<pid>`. A stopped unit writes no exit file.
-- Under `systemd-run`, heavy-build cannot find the calling Claude session, so a
-  `critical` or `low` priority that comes from your session is lost. A `critical`
-  priority that comes from a grove lane still works, because the working directory is
-  in the lane.
-
-Tested on 2026-10-20: the unit kept the working directory and PATH, reached the
-heavy-build queue and logged its wait lines, and a plain command wrote its exit code
-to the exit file.
+Never put a shell variable in the target of an `rm`: Claude Code's safety check then asks,
+even in bypass mode, and nobody may be there to answer.
 
 ## 4. The test loop
 
@@ -214,41 +189,26 @@ at startup with it (vkCreateDevice exception 0xc0000005, 2026-11-06). The
 
 ## 9. Priority
 
-Leave `HEAVY_BUILD_PRIORITY` unset.
+**Oystein's ranking of his projects decides the order** (`JOBD_RANK_ONLY=live`, on both
+desktops since 25 December 2026). jobd finds your job's project from its lane, session,
+owner or folder. The project's place on the list gives the level: high, normal or low.
 
-- `high` only for a P0 bug or the last local check before a PR, with
-  `HEAVY_BUILD_REASON` set. While 2 high builds run, a third high build keeps
-  its high place in line but is judged as a normal build: it starts only when
-  every normal check passes (memory, cores, pressure level). Its reason then
-  ends "so it is judged as a normal build" (since 2026-11-03).
-- `low` for builds that can wait.
-- `critical` comes from `~/.config/machine/sessions.toml` (a critical session, or a
-  grove lane it owns or works in). It cannot be set by hand.
-- Order is critical, then high, then normal, then low (critical before high since
-  2026-11-05), with two age rules:
-  - A critical build that has waited 30 min (`HEAVY_BUILD_CRIT_AGE_SECS`, 1800) goes
-    ahead of other critical builds. When it is first in line and does not fit, nothing passes it,
-    high builds included, until its cores and job slot are free. While it waits for
-    memory, other critical builds that fit may still pass it.
-  - A normal or low build that has waited 60 min (the aging slot) goes ahead of other
-    normal builds, but stays behind critical ones.
-
-### Lane priority (the manager decides)
-
-When `HEAVY_BUILD_LANE_PRIO=1` is set in `~/.config/heavy-build.conf`, the manager
-session sets priority per lane in `~/.config/heavy-build.lanes`. A session does not
-have enough information to rank its own build, so:
-
-- A `HEAVY_BUILD_PRIORITY=high` with no rule for your lane runs as normal. heavy-build
-  says so once. If the build must go first, ask the manager session for a rule.
-- A rule matches a grove lane tag, its grove owner, your session name, or a directory
-  glob such as `/var/tmp/claude/cass*`. Critical from `sessions.toml` still beats it.
-- A waiting build picks up a new or removed rule within one poll and moves in line.
-- Rules are set by Oystein (the Build Queue panel), the manager session or a
-  prioritizer agent: `heavy-build-prio list`, `heavy-build-prio set [--by WHO]
-  <match> high|normal|low [note]`, `heavy-build-prio clear <match>`. The last writer
-  wins; `~/.local/state/heavy-build/lanes.log` records each change. Do not set rules
-  for your own builds.
+- Leave `HEAVY_BUILD_PRIORITY` unset. You can lower your own job with `low` when it can
+  wait. You cannot raise it: `high` and `critical` are ignored.
+- High goes before normal, and normal before low. Inside a level, the higher-ranked project
+  goes first, and a job with no ranked project goes last.
+- A normal or low job that has waited 60 min (the aging slot) goes ahead of other normal
+  jobs, whatever its rank.
+- While 2 high jobs run, a third high job keeps its place in line but must pass every
+  normal check (memory, cores, pressure level).
+- `job prio explain <id>` shows a job's project, its level and why. `job project list`
+  shows the ranking.
+- Only Oystein changes ranks. For work that has no project yet, use `job project propose`:
+  it goes on the list without a rank, and he places it.
+- When Oystein waits for a job right now, ask manager-office for a desk grant
+  (`job-system` skill, section 4).
+- The old lane rules (`heavy-build-prio`, `~/.config/heavy-build.lanes`) and
+  `priority.toml` do not count while the ranking is live.
 - Each job records who submitted it (`session=` and `agent=` in live.log, history
   column 14). Set `HEAVY_BUILD_AGENT=<your name>` so a subagent's builds carry its name.
 
@@ -269,10 +229,11 @@ skill". Do not copy the old `flock ... systemd-run ...` line into prompts.
 ## 12. Where to look
 
 - `heavy-build --help`: the full admission rules, lock keys and environment variables.
-- `~/.local/state/heavy-build/live.log`: every admission decision.
-- `~/.local/state/heavy-build/history.tsv`: one line per finished build (column 4 is
-  wall seconds, not the exit code).
-- Limits: up to 6 builds and 28 cores at once. All builds share `builds.slice`, with
+- `~/.local/state/jobd/live.log`: every admission decision.
+- `~/.local/state/jobd/history.tsv`: one line per finished job that ran on this machine
+  (column 4 is wall seconds, not the exit code). The files with the same names under
+  `~/.local/state/heavy-build/` are written only when jobd does not answer.
+- Limits: up to 9 builds (16 while Oystein is away) and 28 cores at once. All builds share `builds.slice`, with
   `MemoryHigh=40G` and `MemoryMax=50G` (32G and 42G before 2026-10-23). Each build
   gets its own scope with MemoryHigh 16G to 22G from its estimate (it slows down
   there), MemoryMax twice that but no more than the slice's MemoryMax, and
@@ -284,9 +245,8 @@ skill". Do not copy the old `flock ... systemd-run ...` line into prompts.
   whichever is longer. The cores check takes what builds.slice used over the last 30
   to 120 s plus, for each build in its first 2 min, its estimate minus the cores it
   already used in that window, so its CPU is not counted twice (until 2026-10-23 it
-  was the full estimate). The memory check expects a running build to take 25% of its
-  estimate minus what it holds (`HEAVY_BUILD_TC_PCT=25` in the conf file, 50 before
-  2026-10-23). The memory reserve is 5 GiB (`HEAVY_BUILD_MEM_RESERVE_GIB` in `~/.config/heavy-build.conf`,
+  was the full estimate). The memory check expects a running build to take half of its
+  estimate minus what it holds (`HEAVY_BUILD_TC_PCT=50` in the conf file). The memory reserve is 5 GiB (`HEAVY_BUILD_MEM_RESERVE_GIB` in `~/.config/heavy-build.conf`,
   6 before). Waits now read like "slice-cap: needs 6.0 GiB; builds.slice uses 19.3
   GiB and running builds may take 4.1 more, of the 40.0 GiB cap" or "cores: needs
   8.0, 22.0 of 28 in use (builds.slice used 12.0 over the last 30 s, plus 10.0 for
@@ -306,14 +266,9 @@ skill". Do not copy the old `flock ... systemd-run ...` line into prompts.
   (since 2026-10-23, logged as `mem=key-own`). `HEAVY_BUILD_OWN_EST=0` in the conf
   file turns it off.
 - A filtered Wine test run whose tests have fewer than 5 runs is estimated from the
-  class p75 (logged as `mem=class-p75`, p90 before 2026-10-22). Set
-  `HEAVY_BUILD_WINE_FALLBACK_PCT` in the conf file to change it.
+  class p95 (`HEAVY_BUILD_WINE_FALLBACK_PCT=95` in the conf file).
 - Pressure level: heavy-build reads `~/.local/state/pressure/level` from the
-  pressure coordinator. At `slow` it spaces new normal and low builds: one per 30 s
-  while MemAvailable is above 16 GiB, one per 120 s at or below. At `pause` it starts
-  none. High and critical builds are not held by either level. The live.log reason
-  names the free memory and the gap, for example "pressure: level slow, 23.0 GiB free,
-  one new build per 30 s". The settings are `HEAVY_BUILD_SLOW_FAST_GAP_SECS`,
-  `HEAVY_BUILD_SLOW_FAST_MIN_GIB` and `HEAVY_BUILD_SLOW_GAP_SECS` in
-  `~/.config/heavy-build.conf`. A notice hook tells sessions the level before each Bash
+  pressure coordinator. The memory controller spaces new normal and low builds 15, 30
+  or 60 s apart, by free memory. At `pause` none start. High and critical builds are not
+  held by the level. The reason in live.log names the rule that holds a build. A notice hook tells sessions the level before each Bash
   call.

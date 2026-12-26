@@ -143,10 +143,11 @@ replaced: your session submitted the same argv with the same lock key while
 this job still waited, so the newer request runs it. Do not retry on 78.
 A caller that retries on exit 75 must cap its own retries and wait between them: the rerun guard is not there to stop it.
 
-A job estimated at 10 s or less (`wall=` in its submit line) is interactive:
-it skips the line and starts at once while fewer than 3 such jobs run, its
-lock key is free, the pressure level is not `pause` and memory allows. It is
-charged 1 GiB and 1 core. The `JOBD_INTERACTIVE_*` settings are in the README.
+A job estimated at 10 s or less (`wall=` in its submit line) and 2 GiB or less is
+interactive: it skips the line and starts at once while fewer than 3 such jobs run, its
+lock key is free, the pressure level is `normal` and memory allows. For a command of class
+`other` or `wine-script`, the time must come from its own earlier runs or from `--est`.
+The `JOBD_INTERACTIVE_*` settings are in the README.
 
 ### GPU memory (VRAM)
 
@@ -195,7 +196,7 @@ desktop. Tell jobd what your job needs:
   no outside program holds 256 MiB or more (the desktop and ytring.service do not
   count). After 5 minutes of waiting on jobd's own GPU jobs, new VRAM jobs stop
   starting until it has run, but only until it has waited 30 minutes in all. While it runs, VRAM
-  jobs wait with a `gpu-alone:` reason. kpp critical jobs always go first. At most
+  jobs wait with a `gpu-alone:` reason. At most
   4 h of gpu-alone time per day (`job report` shows today's total). Events:
   `event=gpu-alone-start` (with `wait_secs`, `drain_secs`) and `gpu-alone-end`.
   `JOBD_GPU_ALONE=0` turns it off (new submits are refused).
@@ -217,23 +218,27 @@ high rule for work nobody is waiting on. Too many high jobs only reorders the qu
 | `~/.local/state/jobd/events.log` | Submits, starts, ends, jobd restarts, errors, slow passes |
 | `~/.local/state/jobd/history.tsv` | One row per finished job (heavy-build's 14 columns) |
 
-## 6. Jobs jobd sends to the home desktop
+## 6. Jobs jobd sends to another machine
 
-Since 2026-10-28 jobd sends some waiting jobs to the home desktop on its own.
-You see the same output and exit code as at the office. A job goes home when
-all of these hold:
+jobd sends some waiting tests and checks to another machine on its own: to `mizar` and
+the other pool hosts, and to the home desktop. `job check` must accept the tree.
 
-- It is a self-contained test run: `cargo test`, `check`, `clippy` or
-  `nextest`, `dotnet test`, or `tools/wine/run-tests.sh` (once home has its
-  Wine test prefix), without `--no-build`. Builds never go: their output would
-  stay on home.
-- Normal priority, not app-run, and it has waited 60 s at the office.
-- Home has 8 GiB or more free and is not frozen, and runs no other routed job.
-- `job check` accepts the tree.
+- **Pool hosts:** `cargo check`, `clippy` and `test`, on mizar also some pytest runs, and only
+  for the repos on jobd's list. A normal or low job can go at once. High and critical jobs
+  never go to a pool host.
+- **Home:** `cargo test`, `check`, `clippy` or `nextest`, `dotnet test`, `dotnet build` as a
+  compile check, or `tools/wine/run-tests.sh`, without `--no-build`. A job first waits 60 s at
+  the office, a high job 120 s. Wine and dotnet jobs go only while Oystein is away.
 
-To keep a job at the office, set `JOB_LOCAL=1` in its environment. If home
-cannot take a job, it goes back in line at the office. events.log marks a
-routed start with `worker=home`.
+**Only the log and the exit code come back,** and the `.trx` files of a direct `dotnet test`.
+Everything else that the job writes stays on the other machine: a Wine run's reports in
+`artifacts/wine-tests/`, pictures, DLLs and `target/`. The files in your folder are then from
+an older run. Read the result from the log, or set `JOB_LOCAL=1` when you need the files.
+
+To keep a job at the office, set `JOB_LOCAL=1` in its environment. If the other machine cannot
+take a job, it goes back in line at the office. A test that fails on a pool host runs once more
+at the office, and that run gives the result. `events.log` marks a routed start with
+`worker=<machine>`, and `live.log` says why a job stays (`route=skip reason=`).
 
 ## 7. Running a job on another machine yourself
 
@@ -278,7 +283,8 @@ systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
 
 ### Rules, all hard
 
-- `mizar` is closed until manager-rigs opens it. Do not send jobs there.
+- jobd picks the pool host (mizar or another one). For anything there other than the
+  jobs in section 6, ask manager-rigs first. The global AGENTS.md has mizar's current state.
 - Workers: `home` and `office` (the desktops, each the other's worker) and
   `trd-lab-pc` (the lab PC, renamed from Hawk on 2026-11-05; `hawk` still works as
   an alias for now). rigel and vega are not approved.
@@ -294,9 +300,9 @@ systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
   first. Never run during someone else's Laben booking (`job status trd-lab-pc`
   shows it; never pass `--force`), and never overlap someone's testing.
 - Reserve as little as possible (Oystein, 2026-12-25; AGENTS.md, "Reserve machines for as
-  short as possible"). `job run --on` a test PC books 60 minutes in Laben unless you pass
-  `--hold MIN`, whatever `--wall` says. Always pass `--hold` with your measured run time plus
-  about 5 minutes. The booking grows by itself while the job runs. jobd starts nothing in the
+  short as possible"). `job run --on` a test PC books `--wall` plus 5 minutes in
+  Laben, at most 60, or 15 minutes without `--wall`. Pass `--wall` with your measured run
+  time, or `--hold MIN` for another length. The booking grows by itself while the job runs. jobd starts nothing in the
   15 minutes before and after a booking, so put bookings back to back.
 - Home: its guard holds jobs back while the machine is busy (`frozen` in
   `job status home`). That is normal; do not work around it.
