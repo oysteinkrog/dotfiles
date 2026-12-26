@@ -16,8 +16,11 @@
 #      read counts as a user. A process that ends during the look does not,
 #   6. system.reg, user.reg, userdef.reg and .update-timestamp are all at least N days old,
 #   7. it is a real directory directly in the wineprefixes folder, not a link, and not the
-#      shared prefix.
-# Checks 1, 3, 4 and 5 run a second time under the prefix lock, right before the delete.
+#      shared prefix,
+#   8. it holds no video, take, picture or database, or each one has the same sha256 as a file in
+#      the shared prefix (wine-prefix-media-check, beside this script). It follows no links. When
+#      the check cannot read something, or the shared prefix is missing, the prefix stays.
+# Checks 1, 3, 4, 5 and 8 run a second time under the prefix lock, right before the delete.
 # Every prefix gets one log line: "removed" or "kept" with the reason. The log goes to the
 # journal and to ~/.local/state/wine-test-prefix-prune/YYYY-MM-DD.log.
 # Leftover .lock files of removed prefixes are deleted too. Temporary copies in
@@ -30,6 +33,7 @@ set -uo pipefail
 BASE=${WTPP_BASE:-$HOME/.local/share/wineprefixes}
 SHARED=$BASE/motioncatalyst
 DELLOCK=/var/tmp/claude/grove-delete.lock
+MEDIA_CHECK=$(dirname "$(readlink -f "$0")")/wine-prefix-media-check
 LOGDIR=${WTPP_LOGDIR:-$HOME/.local/state/wine-test-prefix-prune}
 JOBDB=${WTPP_DB:-${XDG_RUNTIME_DIR:-/run/user/$UID}/jobd.state/jobd.db}
 AS_ROOT=(sudo -n)
@@ -86,6 +90,18 @@ open_inside() {
         free) ;;
         "") echo "the look in /proc gave no answer" ;;
         *) echo "$out" ;;
+    esac
+}
+
+# Prints why prefix $1 may hold a file that exists nowhere else, or nothing when it may go. The
+# answer must be one of the two words that allow a delete, so a failure of any kind keeps the prefix.
+only_copy() {
+    local out
+    out=$(nice -n 19 ionice -c3 timeout 600 "$MEDIA_CHECK" "$SHARED" "$1" 2>/dev/null)
+    case $out in
+        none$'\t'*|same$'\t'*) ;;
+        "") echo "the media check gave no answer" ;;
+        *) out=${out%$'\t'*}; echo "${out/$'\t'/: }" ;;
     esac
 }
 
@@ -244,6 +260,10 @@ for p in "$BASE"/motioncatalyst-tests-*; do
     if [ -n "$open" ]; then
         log "kept    $name: in use: $open"; kept=$((kept + 1)); continue
     fi
+    media=$(only_copy "$p")
+    if [ -n "$media" ]; then
+        log "kept    $name: media check: $media"; kept=$((kept + 1)); continue
+    fi
     if [ -z "$apply" ]; then
         log "would remove $name (idle $((age / 86400)) d)"; removed=$((removed + 1)); continue
     fi
@@ -257,6 +277,7 @@ for p in "$BASE"/motioncatalyst-tests-*; do
         [ -z "$(job_for "$name")" ] || exit 7
         [ ! -e "$p/.keep" ] && [ ! -L "$p/.keep" ] || exit 10
         [ -z "$(open_inside "$p")" ] || exit 9
+        [ -z "$(only_copy "$p")" ] || exit 11
         flock -w 1800 "$DELLOCK" nice -n 19 ionice -c3 rm -rf -- "$p" || exit 8
         rm -f -- "$p.lock"
     )
