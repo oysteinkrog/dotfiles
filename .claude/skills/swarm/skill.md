@@ -7,8 +7,8 @@ description: Start and manage an execution swarm of Claude Code teammates that e
 
 Start and manage an **execution swarm** — Claude Code teammates implementing beads from
 `br` (beads_rust). See "Multi-agent work" in `~/.dotfiles/agents/AGENTS.md` and the
-`agent-fungibility` skill for why execution teammates are terminal/fungible (NOT continued
-with `SendMessage`).
+`agent-fungibility` skill for why execution teammates are terminal/fungible (one bead each,
+never given a second one).
 
 Each teammate: claims one task → implements one bead → commits to the shared branch →
 closes the bead → marks the task completed → exits. The leader spawns replacements as
@@ -16,7 +16,9 @@ new tasks become unblocked. The one-bead-then-exit pattern keeps each teammate's
 context window clean.
 
 All orchestration uses Claude Code built-ins: `Agent`, `TaskCreate`, `TaskUpdate`,
-`TaskList`, `TaskGet`, `TeamCreate`. `SendMessage` is NOT used for execution teammates.
+`TaskList`, `TaskGet`, `TeamCreate`, `TaskStop`. `SendMessage` has three uses here: a stop
+signal from the leader, a report of a blocked file, and a question to the leader. Never use it
+to give a teammate a second bead or other work.
 
 When `TaskCreate` and `TeamCreate` are not available, skip the task list. The leader
 assigns each bead directly by name: it binds `{BEAD_ID}` in the prompt, spawns one
@@ -25,8 +27,7 @@ teammate per bead, and spawns the next bead's teammate when a completion notice 
 **File coordination is the leader's job.** agent-mail was retired on 2026-11-10, so no
 teammate reserves files. The leader gives each running teammate one bead whose files no
 other running teammate touches, and chains beads that share a file with `blockedBy` (or
-`br dep add`) so they run one after another. Teammates commit with a pathspec. The leader
-and teammates talk through `SendMessage`.
+`br dep add`) so they run one after another. Teammates commit with a pathspec.
 
 ## When to activate
 
@@ -84,12 +85,19 @@ Seed **all open beads in the intended scope** (not just `br ready`) — otherwis
 
 ```bash
 # Write the team name out in full: dcg blocks a redirect into a variable path.
-# a) Dump all open beads in scope (adjust --epic / --status as needed)
-br list --status open --json 2>/dev/null > /var/tmp/claude/<team-name>-beads.json
+# a) Open beads
+br list --status open --limit 0 --json > /var/tmp/claude/<team-name>-beads.json
 
-# b) Dump the dependency graph (bead → bead)
-br dep tree --json 2>/dev/null > /var/tmp/claude/<team-name>-deps.json
+# b) Open blockers
+br blocked --limit 0 --json > /var/tmp/claude/<team-name>-deps.json
 ```
+
+Without `--limit 0` each command returns at most 50 beads. In the first file the beads are
+under `.issues[]`. The second file is a list with an `id` and a `blocked_by` list for each
+blocked bead.
+
+Keep only the beads in the intended scope. If a command prints an error or a file is empty,
+stop and fix that first: without the blockers, teammates claim beads that are not ready.
 
 Then, for each bead, the leader calls `TaskCreate` and keeps the `bead_id → taskId`
 mapping so blockedBy can be translated from bead-space to task-space:
@@ -106,8 +114,11 @@ for bead in beads:
     bead_to_task[bead.id] = t.id
 
 # c) Wire dependencies — TaskUpdate.addBlockedBy takes TASK IDs, not bead IDs
+# blocked_by = {row.id: row.blocked_by} from the deps file; a bead that is not there has no
+# open blocker. If a blocker has no task here (for example, it is in progress elsewhere),
+# do not seed the bead that waits for it. Tell the user.
 for bead in beads:
-    blockers = [bead_to_task[dep] for dep in bead.blocked_by if dep in bead_to_task]
+    blockers = [bead_to_task[dep] for dep in blocked_by.get(bead.id, [])]
     if blockers:
         TaskUpdate({ taskId: bead_to_task[bead.id], addBlockedBy: blockers })
 
@@ -157,8 +168,9 @@ Check related:    bv -robot-related {BEAD_ID} 2>/dev/null | jq '.categories'
 The leader gave you a bead whose files no other running teammate touches. Edit only
 the files the bead names.
 1. Before editing, run `git diff --stat -- <your files>`. If a file already has
-   uncommitted changes that are not yours, do not commit them. Stage only your own
-   hunks (git-partial-stage skill) or stop and report it.
+   uncommitted changes that are not yours, stop and report it to the leader with
+   `SendMessage`. Staging only your own hunks does not help: a commit with a pathspec
+   takes the whole file from the working tree.
 2. There are no file reservations. Commit with a pathspec
    (`git commit -m "..." -- <your files>`). If a file you need is being edited by
    another teammate, stop and report it to the leader with `SendMessage`.
@@ -173,9 +185,13 @@ the files the bead names.
 6. NEVER `git switch`/`git checkout`/`git branch`/`git reset`/`git rebase` in this
    shared checkout — all teammates share one working tree and index; any branch or
    HEAD change corrupts other teammates' in-flight commits. If an acceptance test needs
-   a throwaway branch or a real commit graph, make a scratch clone under the session
-   scratchpad (`git clone . <scratchpad>/scratch-{BEAD_ID}`) and operate there.
+   a throwaway branch or a real commit graph, add a detached worktree
+   (`git worktree add --detach /var/tmp/claude/scratch-{BEAD_ID} HEAD`), operate there, and
+   remove it when the test is done (`git worktree remove /var/tmp/claude/scratch-{BEAD_ID}`).
+   In the monorepo use `grove new --ephemeral` instead. A worktree shares its branches with
+   the real repo. If the repo must not see the test's history, ask the leader.
    Branch/HEAD restore is LEADER-ONLY.
+7. Do not commit `.beads/`. The leader does that for all teammates.
 
 ## Steps
 
@@ -211,19 +227,20 @@ the files the bead names.
 Do NOT go idle or stop with a claimed task in an unfinished state (no idle-in-progress).
 A task is finished ONLY after commit → `br close {BEAD_ID}` → `TaskUpdate({ taskId,
 status: "completed" })`. If you cannot finish (blocked, out of budget), run the
-"On abort / shutdown" path below (commit or revert half-done edits, `TaskUpdate({ taskId,
-owner: null, status: "pending" })`) and exit so the leader reclaims it — never leave
-it idle-in-progress.
+"On abort / shutdown" path below and exit so the leader reclaims it. Never go idle with it.
 
 ## On abort / shutdown (leader sent a stop signal)
 
 Do NOT mark your task completed unless step 8 (br close) succeeded. Instead:
 1. If mid-edit: decide whether the partial work is worth keeping.
    - Keep: finish the write, commit, then follow the completion path above.
-   - Discard: `git restore` the files; proceed to release step.
-3. TaskUpdate({ taskId, owner: null, status: "pending" }) — the leader will
-   reclaim or reassign.
-4. Exit.
+   - Not worth keeping, or not finished: leave the edits as they are. Do not run
+     `git restore`: it can also remove another teammate's edits in the same file.
+2. If you left edits behind, keep the task claimed in your name, so that nobody claims it
+   before the leader has dealt with the files. Otherwise release it:
+   TaskUpdate({ taskId, owner: null, status: "pending" }).
+3. Exit. In your final message, list every file with edits that you did not commit. The
+   leader decides what happens to them.
 ```
 
 Note: `<area>` follows project git conventions (e.g., `test/`, `model/`, `vm/`).
@@ -272,7 +289,7 @@ the leader names the bead in each prompt and picks beads with disjoint files.
 **Targeted assignment** (if you want a specific bead to go to a specific teammate):
 name the bead in its prompt, and pre-set `owner` on the task before spawning:
 `TaskUpdate({ taskId, owner: "swarm-1" })`. Execution teammates are still
-fungible — do not use `SendMessage` to redirect them mid-task.
+fungible: do not use `SendMessage` to give them other work mid-task.
 
 #### 6. Monitor loop
 
@@ -291,6 +308,16 @@ notification the leader should:
 4. Look for stuck in-progress tasks whose owner is no longer running (see
    `/swarm-status` stuck-task rescue).
 
+After each batch and at the end of the swarm, the leader (and only the leader) commits the
+bead state. `br` never commits, so without this the closed beads look open to every other
+checkout. Skip it only when the repo ignores `.beads/`.
+
+```bash
+br sync --flush-only
+git add .beads/
+git commit -m "chore: update bead state" -- .beads/
+```
+
 Between spawns, wait for the completion notification, then re-check `TaskList`.
 Don't busy-poll; the notifications are the primary signal.
 
@@ -306,8 +333,7 @@ Don't busy-poll; the notifications are the primary signal.
 - **Unexpected branch switch / rewritten HEAD** (a teammate violated the no-switch
   rule): if `git status`/`git log` shows the shared checkout on the wrong branch or a
   detached/rewritten HEAD, recover LEADER-ONLY — never let a teammate self-heal a branch:
-  (a) quiesce — send every running teammate the "On abort / shutdown" script so no new
-  commits land; (b) `git switch <shared-branch>` to restore the intended branch;
+  (a) quiesce: stop every running teammate as in section C, so no new commits land; (b) `git switch <shared-branch>` to restore the intended branch;
   (c) `git cherry-pick <stray-shas>` to replay any commits stranded on the temp branch,
   then delete the temp branch.
 
@@ -365,14 +391,15 @@ Agent({
 
 ### C. Stop the swarm
 
-1. For each running backgrounded teammate, signal a stop via a fresh `Agent`
-   instruction OR `TaskStop` if the harness supports interrupting by ID. Give
-   them the "On abort / shutdown" script from A.4 so they commit or revert half-done edits
-   and return their task to `pending` (NOT completed — completed implies the
-   bead was actually closed in `br`).
-2. Wait for notifications. If a teammate is truly stuck, `TaskStop({ taskId })`.
+1. Send each running teammate a stop with `SendMessage({ to: "<its name>", message: "Stop.
+   Follow the On abort / shutdown steps in your prompt, then exit." })`. A new `Agent` call does not
+   reach it: that starts one more agent. A task goes back to `pending`, NOT completed:
+   completed implies the bead was actually closed in `br`.
+2. Wait for notifications. If a teammate is truly stuck, use `TaskStop({ task_id: "<its name>" })`.
+   That stops it at once, so check `git status` for half-done edits.
 3. Run the stuck-task rescue from `/swarm-status` to reset any in-progress tasks whose owner is gone.
-4. Report open beads:
+4. Commit the bead state (end of A.6).
+5. Report open beads:
 
 ```bash
 bv -robot-next 2>/dev/null | jq '{id, title, unblocks}'
