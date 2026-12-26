@@ -51,8 +51,9 @@ It does both halves:
 - `security set-key-partition-list` lets command line tools use a key in it
   without a prompt on screen.
 
-The password comes from the secrets store, is passed on stdin rather than as an
-argument, and is never printed.
+The password comes from the secrets store, goes to the Mac on stdin, and is
+never printed. On the Mac itself it is an argument of the `security` command for
+a moment, so another process there could read it in that time.
 
 `set-key-partition-list` is a standing change to the machine. It stops macOS
 asking about that key again, for every tool, until the key is replaced. Say so

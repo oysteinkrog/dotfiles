@@ -104,13 +104,14 @@ Reads `OPENAI_API_KEY` in this order:
 2. `$IMAGEGEN_GPT_IMAGE_KEYS_FILE` if set, else
    `~/.config/imagegen-gpt-image/keys.env`, sourced as shell `KEY=value` lines.
 
-Set up the file the first time:
+Here the key comes from the secret store (load `secret-lookup`), so there is no second key file:
 
 ```bash
-mkdir -p ~/.config/imagegen-gpt-image && chmod 700 ~/.config/imagegen-gpt-image
-printf 'OPENAI_API_KEY=sk-...\n' > ~/.config/imagegen-gpt-image/keys.env
-chmod 600 ~/.config/imagegen-gpt-image/keys.env
+with-secrets OPENAI_API_KEY -- ~/.claude/skills/imagegen-gpt-image/bin/imagegen-gpt-image ...
 ```
+
+If the key is missing from the store, a person adds it in their own terminal with
+`secret-set OPENAI_API_KEY work`. Do not make a `keys.env` file and do not type a key into a command.
 
 The script exits with a clear error if the key is missing. No silent fallback.
 

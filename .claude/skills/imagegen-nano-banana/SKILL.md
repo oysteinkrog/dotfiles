@@ -63,13 +63,14 @@ Reads `GEMINI_API_KEY` in this order:
 2. `$IMAGEGEN_NANO_BANANA_KEYS_FILE` if set, else
    `~/.config/imagegen-nano-banana/keys.env` — sourced as shell `KEY=value` lines.
 
-Set up the file the first time:
+Here the key comes from the secret store (load `secret-lookup`), so there is no second key file:
 
 ```bash
-mkdir -p ~/.config/imagegen-nano-banana && chmod 700 ~/.config/imagegen-nano-banana
-printf 'GEMINI_API_KEY=...\n' > ~/.config/imagegen-nano-banana/keys.env
-chmod 600 ~/.config/imagegen-nano-banana/keys.env
+with-secrets GEMINI_API_KEY -- ~/.claude/skills/imagegen-nano-banana/bin/imagegen-nano-banana ...
 ```
+
+If the key is missing from the store, a person adds it in their own terminal with
+`secret-set GEMINI_API_KEY work`. Do not make a `keys.env` file and do not type a key into a command.
 
 Get a key from <https://aistudio.google.com/apikey>. The script exits with a
 clear error if the key is missing.
