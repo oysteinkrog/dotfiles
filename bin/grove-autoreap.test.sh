@@ -68,7 +68,13 @@ lane owned 1s
 lane frozen 1s
 lane fresh 14d
 lane pushed 1s
+lane results 1s
+lane empty-dir 1s
 
+# Ignored files, as in a lane that ran tests. An empty artifacts/ keeps nothing.
+echo '/artifacts/' >>"$W/master/.git/info/exclude"
+mkdir -p "$(lp results)/artifacts/run 1" "$(lp empty-dir)/artifacts/run 1"
+echo passed >"$(lp results)/artifacts/run 1/result.txt"
 echo scratch >"$(lp dirty)/notes.txt"
 git -C "$(lp unpushed)" commit -q --allow-empty -m local-only
 git -C "$(lp pushed)" commit -q --allow-empty -m pushed
@@ -109,10 +115,12 @@ check "report: alive owner needs a notice" "notice/owner-alive" "$(verdict owned
 check "report: frozen lane is kept" "keep/frozen" "$(verdict frozen)"
 check "report: unexpired lane is not a candidate" "" "$(verdict fresh)"
 check "report: commit pushed to the fork counts as pushed" "reap/owner" "$(verdict pushed)"
+check "report: ignored file in artifacts/ keeps lane" "keep/artifacts" "$(verdict results)"
+check "report: empty artifacts/ does not keep a lane" "reap/owner" "$(verdict empty-dir)"
 check "report: registry unchanged" "$registry_before" "$(md5sum <"$W/.grove/registry.json")"
-check "report: no lane removed" "9" "$(ls "$W/.scratch" | grep -vc fresh)"
+check "report: no lane removed" "11" "$(ls "$W/.scratch" | grep -vc fresh)"
 check "report: no notice written" "0" "$(wc -l <"$S/notices.tsv")"
-check "report: summary counts" "1" "$(grep -c 'would remove 2 ' <<<"$out")"
+check "report: summary counts" "1" "$(grep -c 'would remove 3 ' <<<"$out")"
 
 now=$(date +%s)
 out=$(run env GROVE_AUTOREAP_MODE=live GROVE_AUTOREAP_NOW="$now")
@@ -121,9 +129,10 @@ check "live: clean lane removed" "no" "$([[ -d $(lp clean) ]] && echo yes || ech
 check "live: pushed lane removed" "no" "$([[ -d $(lp pushed) ]] && echo yes || echo no)"
 check "live: clean lane deregistered" "null" "$(jq -c '.projects.clean' "$W/.grove/registry.json")"
 check "live: fork branch kept (--keep-remote)" "1" "$(git -C "$T/origin.git" branch --list pushed-branch | wc -l)"
-for t in clean-2 dirty unpushed inuse hb owned frozen fresh; do
+for t in clean-2 dirty unpushed inuse hb owned frozen fresh results; do
   check "live: $t still on disk" "yes" "$([[ -d $(lp "$t") ]] && echo yes || echo no)"
 done
+check "live: the ignored file is still there" "passed" "$(cat "$(lp results)/artifacts/run 1/result.txt" 2>/dev/null)"
 check "live: notice logged for owned" "1" "$(grep -c 'grove lane owned ' "$S/notices.log")"
 
 out=$(run env GROVE_AUTOREAP_MODE=live GROVE_AUTOREAP_NOW=$(( now + 3600 )))
