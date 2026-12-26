@@ -24,7 +24,9 @@ bad = 0
 
 
 def make(base, names):
-    os.makedirs(base)
+    os.makedirs(base + "/motioncatalyst/drive_c")
+    with open(base + "/motioncatalyst/drive_c/shared.mp4", "w") as h:
+        h.write("shared video")
     old = time.time() - 5 * 86400
     for n in names:
         p = f"{base}/motioncatalyst-tests-{n}"
@@ -154,6 +156,35 @@ check("old database: ABORT", there(b, "zz4free") and rc == 1 and "ABORT" in out)
 # 5. Dry run removes nothing.
 out, rc, _ = run(b, "--dry-run")
 check("dry run: kept, 'would remove'", there(b, "zz4free") and "would remove" in out)
+
+# 6. The media check: only a prefix whose videos and databases are all in the shared one may go.
+b = TOP + "/e"
+make(b, ["zz6same", "zz6video", "zz6db", "zz6beside"])
+P = b + "/motioncatalyst-tests-"
+for n, name, text in (
+    ("zz6same", "copy.mp4", "shared video"),
+    ("zz6video", "Some Person.mp4", "another video"),
+    ("zz6db", "x.sqlite3", "written by a test"),
+):
+    with open(f"{P}{n}/drive_c/{name}", "w") as h:
+        h.write(text)
+with open(P + "zz6beside/v.mp4", "w") as h:
+    h.write("another video")
+out, rc, _ = run(b, "--dry-run")
+check("dry run names the media check", "zz6video: media check: differs" in out)
+out, rc, _ = run(b)
+check("same video as the shared prefix: removed", not there(b, "zz6same"))
+check("a video of its own: kept", there(b, "zz6video"))
+check("a video beside drive_c: kept", there(b, "zz6beside"))
+check("a database of its own: kept", there(b, "zz6db") and "media check: db-only" in out)
+check("no file name in the log", "Person" not in out)
+
+# 7. Without the shared prefix nothing can be compared, so everything stays.
+b = TOP + "/f"
+make(b, ["zz7free"])
+shutil.rmtree(b + "/motioncatalyst")
+out, rc, _ = run(b)
+check("no shared prefix: kept", there(b, "zz7free") and "gave no answer" in out)
 
 shutil.rmtree(TOP)
 print("FAILED" if bad else "ALL OK", bad)
