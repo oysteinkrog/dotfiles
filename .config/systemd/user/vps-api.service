@@ -1,0 +1,11 @@
+[Unit]
+Description=SSH forward to the VPS slskd API
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -L 127.0.0.1:15030:127.0.0.1:5030 root@100.91.209.87
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
