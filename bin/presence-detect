@@ -297,7 +297,7 @@ def classify(now: float, sig: dict, prev: dict) -> tuple[str, str]:
         and li <= HERE_INPUT_S
         and (not clients or li <= TAKEOVER_INPUT_S)
     ):
-        return "here", f"key or click at the office {li:.0f} s ago"
+        return "here", f"key or click at this PC {li:.0f} s ago"
     if clients:
         first = prev.get("rdp_first_seen") or now
         if locked and (locked_s or 0) >= RDP_LOCKED_MIN * 60:
@@ -313,7 +313,7 @@ def classify(now: float, sig: dict, prev: dict) -> tuple[str, str]:
         if now - last_rdp < RDP_OFF_S:
             return "remote", f"RDP client gone {now - last_rdp:.0f} s, may reconnect"
         return "away", (
-            f"RDP session ended {(now - last_rdp) / 60:.0f} min ago, no office input since"
+            f"RDP session ended {(now - last_rdp) / 60:.0f} min ago, no input at this PC since"
         )
     if locked:
         if locked_s is not None and locked_s >= LOCK_MIN * 60:
