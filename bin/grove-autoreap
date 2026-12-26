@@ -14,20 +14,28 @@
 #   frozen       the lane is frozen in grove
 #   in-use       a process has its cwd, executable or an open file inside
 #   heavy-build  a running or queued heavy-build job has a lock key on it
+#   jobd         a running or waiting jobd job names the lane, or `job queue`
+#                gave no answer
 #   dirty        `git status --porcelain` prints anything (untracked included)
 #   unpushed     HEAD or the lane's branch is not reachable from a remote ref
 #   git-error    git failed or timed out, so the lane's state is unknown
 #   dump         the lane holds a memory dump (*.dmp, *.mdmp), or the search for
 #                one failed; see lane-holds-dump. SEC-510: such lanes stay until
 #                Oystein has decided about the dumps (asked on 2026-12-28).
-#   artifacts    git-ignored files lie under artifacts/ (test results, captures,
-#                recordings). `git status` and grove done do not see them, and a
-#                removed lane cannot be restored.
+#   artifacts    git-ignored files lie under artifacts/ that are not plain test
+#                output. `git status` and grove done do not see them, and a
+#                removed lane cannot be restored. Plain test output is
+#                artifacts/bin and artifacts/wine-tests*, without captures,
+#                recordings, dumps, traces or takes in it. Every other folder
+#                keeps the lane, also one with an unknown name. The report's
+#                last column names the folders.
 # A lane that passes every check and whose owner session is alive (`grove who`)
 # gets a notice first, and is removed on a run at least GRACE_HOURS later.
 # Removal is `grove done <tag> --keep-remote`, never --force: grove checks
 # dirty and unpushed state again itself, and the fork branch stays, since an
-# open pull request may use it.
+# open pull request may use it. Lanes are removed one at a time under
+# grove-delete.lock, only between 22:00 and 07:00 (deletes stall the disk by
+# day), and every check runs again right before each removal.
 #
 # Settings (environment, or Environment= in grove-autoreap.service):
 #   GROVE_AUTOREAP_MODE   report (default): change nothing, write the report.
@@ -38,9 +46,13 @@
 #   GROVE_AUTOREAP_STATE  state dir (default ~/.local/state/grove-autoreap)
 #   GROVE_AUTOREAP_GROVE  grove binary (default: grove on PATH)
 #   GROVE_AUTOREAP_NOW    override the current time, epoch seconds (tests)
+#   GROVE_AUTOREAP_JOB    job binary (default: job on PATH)
+#   GROVE_AUTOREAP_LOCK   delete lock (default /var/tmp/claude/grove-delete.lock)
+#   GROVE_AUTOREAP_HOUR   override the hour of the night check (tests)
 #
 # Output, in the state dir:
 #   report-<date>.tsv   one row per candidate: tag, verdict, reason, GiB, ...
+#                       The size is "-" for a kept lane: it is slow to measure.
 #   notices.log         one line per notice sent to an alive owner
 #   notices.tsv         tag and epoch of the first notice (grace tracking)
 #   reaped.log          one line per lane removed, or grove done's refusal
@@ -54,6 +66,8 @@ GROVE=${GROVE_AUTOREAP_GROVE:-grove}
 NOW=${GROVE_AUTOREAP_NOW:-$(date +%s)}
 RUNDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 HB_DIRS=("$RUNDIR/heavy-build.jobs" "$RUNDIR/heavy-build.queue")
+JOB=${GROVE_AUTOREAP_JOB:-job}
+DELETE_LOCK=${GROVE_AUTOREAP_LOCK:-/var/tmp/claude/grove-delete.lock}
 GIT_TIMEOUT=300
 export GIT_NO_LAZY_FETCH=1
 
@@ -125,6 +139,19 @@ heavy_build_on() {
   return 1
 }
 
+# True when a jobd job names the lane in its folder, command or lock lane, or
+# when the queue cannot be read.
+jobd_on() {
+  local out
+  out=$(timeout 20 "$JOB" queue </dev/null 2>/dev/null) || return 0
+  jq -e --arg lane "$1" '
+    [.jobs[] | [.cwd, .lane, .argv] | flatten[] | strings
+     | select((. + "/") | contains($lane + "/")
+              or test("(^|[^A-Za-z0-9._/-])" + ($lane | gsub("(?<c>[.+])"; "\\\(.c)")) + "($|[^A-Za-z0-9._-])"))]
+    | length == 0' <<<"$out" >/dev/null 2>&1 && return 1
+  return 0
+}
+
 # Prints the reason the lane must stay, or nothing when it is clean and pushed.
 git_reason() {
   local lane=$1 branch=$2 out refs
@@ -149,14 +176,46 @@ holds_dump() {
   [[ $rc -ne 1 ]]
 }
 
-# Prints the reason when artifacts/ holds files that git ignores. An unknown
-# answer keeps the lane too.
+# Prints "artifacts<TAB>folder folder ..." when artifacts/ holds git-ignored
+# files that are not plain test output. An unknown answer keeps the lane too.
 artifacts_reason() {
   local out
-  if ! out=$(timeout "$GIT_TIMEOUT" git -C "$1" ls-files --others --ignored --exclude-standard -- artifacts </dev/null 2>/dev/null); then
+  if ! out=$(set -o pipefail
+    timeout "$GIT_TIMEOUT" git -C "$1" -c core.quotePath=true ls-files --others --ignored --exclude-standard -- artifacts </dev/null 2>/dev/null |
+      awk '
+        {
+          sub(/^"/, ""); sub(/"$/, "")
+          n = split(tolower($0), part, "/")
+          top = part[2]
+          plain = n > 2 && top ~ /^(bin|wine-tests([_-].*)?)$/
+          for (i = 3; i < n; i++)
+            if (part[i] ~ /(capture|recording|dump|trace|screenshot|take)s?$/) plain = 0
+          if (part[n] ~ /\.(take|dmp|mdmp|core|etl|nettrace|speedscope|trace|perfetto|pftrace|rdc|mp4|mkv|avi|mov|webm|png|jpe?g|bmp|gif|wav|flac|h26[45]|raw|bin)$/ && top != "bin") plain = 0
+          if (!plain) { split($0, orig, "/"); seen[orig[2]] = 1 }
+        }
+        END { for (k in seen) print k }' | sort | head -n 20); then
     echo git-error; return
   fi
-  [[ -n $out ]] && echo artifacts
+  [[ -n $out ]] && printf 'artifacts\t%s\n' "${out//$'\n'/ }"
+}
+
+# Every check on one lane, cheapest first. Prints "reason<TAB>detail" when the
+# lane must stay. $4 is the list from in_use_paths.
+keep_reason() {
+  local path=$1 branch=$2 frozen=$3 used=$4 r
+  [[ $frozen == true ]] && { echo frozen; return; }
+  lane_in_use "$used" "$path" && { echo in-use; return; }
+  heavy_build_on "$path" && { echo heavy-build; return; }
+  jobd_on "$path" && { echo jobd; return; }
+  r=$(git_reason "$path" "$branch"); [[ -n $r ]] && { echo "$r"; return; }
+  holds_dump "$path" && { echo dump; return; }
+  artifacts_reason "$path"
+}
+
+# Deletes stall the disk, so they run only at night.
+night() {
+  local h=${GROVE_AUTOREAP_HOUR:-$(date +%H)}
+  (( 10#$h >= 22 || 10#$h < 7 ))
 }
 
 # Exclusive bytes on btrfs; apparent size elsewhere.
@@ -179,7 +238,7 @@ notice_epoch() { awk -F'\t' -v t="$1" '$1 == t {print $2; exit}' "$notices"; }
 gib() { awk -v b="$1" 'BEGIN {printf "%.2f", b / 1073741824}'; }
 
 used=$(in_use_paths)
-printf 'tag\tverdict\treason\tgib\texclusive_bytes\texpired_at\towner_status\towner_session\towner_agent\tpath\n' >"$report.tmp"
+printf 'tag\tverdict\treason\tgib\texclusive_bytes\texpired_at\towner_status\towner_session\towner_agent\tpath\tdetail\n' >"$report.tmp"
 
 n_total=0 n_reap=0 n_notice=0 n_keep=0 n_done=0 n_failed=0
 b_reap=0 b_notice=0 b_done=0
@@ -190,17 +249,13 @@ while IFS=$'\t' read -r tag path branch expires frozen; do
   [[ -n $tag ]] || continue
   [[ -d $path ]] || continue
   n_total=$(( n_total + 1 ))
-  reason=
-  if [[ $frozen == true ]]; then reason=frozen
-  elif lane_in_use "$used" "$path"; then reason=in-use
-  elif heavy_build_on "$path"; then reason=heavy-build
-  else
-    reason=$(git_reason "$path" "$branch")
-    [[ -z $reason ]] && holds_dump "$path" && reason=dump
-    [[ -z $reason ]] && reason=$(artifacts_reason "$path")
-  fi
+  reason='' detail=''
+  IFS=$'\t' read -r reason detail < <(keep_reason "$path" "$branch" "$frozen" "$used")
   IFS=$'\t' read -r o_status o_session o_agent < <(owner_of "$tag")
-  bytes=$(lane_bytes "$path")
+  # The size of a kept lane is not needed, and measuring it took most of the
+  # two hours the run may last (2026-12-26).
+  size=- bytes=-
+  if [[ -z $reason ]]; then bytes=$(lane_bytes "$path"); size=$(gib "$bytes"); fi
 
   if [[ -n $reason ]]; then
     verdict=keep
@@ -219,7 +274,7 @@ while IFS=$'\t' read -r tag path branch expires frozen; do
 
   case $verdict in
     keep) n_keep=$(( n_keep + 1 )); kept_by[$reason]=$(( ${kept_by[$reason]:-0} + 1 )) ;;
-    reap) n_reap=$(( n_reap + 1 )); b_reap=$(( b_reap + bytes )); live_tags+=("$tag"$'\t'"$path"$'\t'"$bytes") ;;
+    reap) n_reap=$(( n_reap + 1 )); b_reap=$(( b_reap + bytes )); live_tags+=("$tag"$'\t'"$path"$'\t'"$bytes"$'\t'"${branch:--}") ;;
     notice|wait) n_notice=$(( n_notice + 1 )); b_notice=$(( b_notice + bytes )) ;;
   esac
 
@@ -229,21 +284,37 @@ while IFS=$'\t' read -r tag path branch expires frozen; do
       "$(date -d "@$NOW" -Is)" "$tag" "$path" "$(gib "$bytes")" "$expires" "$o_session" "$o_agent" "$GRACE_HOURS" >>"$STATE/notices.log"
   fi
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tag" "$verdict" "$reason" "$(gib "$bytes")" "$bytes" \
-    "$expires" "$o_status" "$o_session" "$o_agent" "$path" >>"$report.tmp"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tag" "$verdict" "$reason" "$size" "$bytes" \
+    "$expires" "$o_status" "$o_session" "$o_agent" "$path" "$detail" >>"$report.tmp"
 done <<<"$candidates"
 
 mv "$report.tmp" "$report"
 
 if [[ $MODE == live ]]; then
   for row in "${live_tags[@]}"; do
-    IFS=$'\t' read -r tag path bytes <<<"$row"
-    # Check processes again: the scan above can be minutes old.
-    if lane_in_use "$(in_use_paths)" "$path" || heavy_build_on "$path"; then
-      printf '%s skipped %s: in use at removal time\n' "$(date -Is)" "$tag" >>"$STATE/reaped.log"
+    IFS=$'\t' read -r tag path bytes branch <<<"$row"
+    [[ $branch == - ]] && branch=
+    if ! night; then
+      printf '%s stopped before %s: lanes are removed only between 22:00 and 07:00\n' "$(date -Is)" "$tag" >>"$STATE/reaped.log"
       n_failed=$(( n_failed + 1 )); continue
     fi
-    if out=$(cd "$work_dir" && "$GROVE" "${repo_args[@]}" done "$tag" --keep-remote </dev/null 2>&1); then
+    # One delete at a time on this disk, shared with everyone who removes lanes.
+    # Then every check again: the scan above, or the wait, can be long ago.
+    exec 8>>"$DELETE_LOCK"
+    if ! flock -w 1800 8; then
+      printf '%s skipped %s: no turn at %s in 30 minutes\n' "$(date -Is)" "$tag" "$DELETE_LOCK" >>"$STATE/reaped.log"
+      n_failed=$(( n_failed + 1 )); continue
+    fi
+    frozen=$(jq -r --arg t "$tag" '.projects[$t].frozen // false' "$registry" 2>/dev/null) || frozen=true
+    reason=$(keep_reason "$path" "$branch" "$frozen" "$(in_use_paths)")
+    if [[ -n $reason ]]; then
+      printf '%s skipped %s: %s at removal time\n' "$(date -Is)" "$tag" "${reason//$'\t'/ }" >>"$STATE/reaped.log"
+      n_failed=$(( n_failed + 1 )); exec 8>&-; continue
+    fi
+    rc=0
+    out=$(cd "$work_dir" && "$GROVE" "${repo_args[@]}" done "$tag" --keep-remote </dev/null 2>&1 8>&- 9>&-) || rc=$?
+    exec 8>&-
+    if (( rc == 0 )); then
       n_done=$(( n_done + 1 )); b_done=$(( b_done + bytes ))
       printf '%s removed %s (%s GiB): %s\n' "$(date -Is)" "$tag" "$(gib "$bytes")" "${out//$'\n'/ }" >>"$STATE/reaped.log"
       sed -i "/^$(printf '%s' "$tag" | sed 's/[][\.*^$/]/\\&/g')\t/d" "$notices"
