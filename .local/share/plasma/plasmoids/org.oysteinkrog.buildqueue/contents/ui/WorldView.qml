@@ -547,7 +547,7 @@ Item {
         panY = py - wy * z;
         userMoved = true;
     }
-    // Moves the camera only when the plot is outside the view.
+    // Moves the camera only when the plot is outside the view. True when it moved.
     function reveal(s) {
         const vx = panX + sx(s.x, s.y) * zoom, vy = panY + sy(s.x, s.y) * zoom;
         const m = gu * 2;
@@ -555,7 +555,9 @@ Item {
             panX = viewport.width / 2 - sx(s.x, s.y) * zoom;
             panY = viewport.height / 2 - sy(s.x, s.y) * zoom;
             userMoved = true;
+            return true;
         }
+        return false;
     }
 
     // Tab and Shift+Tab step along the path, one project at a time.
@@ -667,16 +669,24 @@ Item {
                 hollow: crew.hollow
             }
         }
-        Text {
+        // Readable when the map is small: the count keeps its screen size, and the rows
+        // make room for it.
+        Item {
             visible: crew.n > 4
             anchors.bottom: parent.bottom
-            // Readable when the map is small: the count keeps its screen size.
-            scale: Math.max(1, 1 / world.zoom)
-            transformOrigin: Item.BottomLeft
-            text: "\u00d7" + crew.n
-            font.pixelSize: 12
-            font.bold: true
-            color: crew.colour
+            width: count.width * count.scale
+            height: count.height * count.scale
+            Text {
+                id: count
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                scale: Math.max(1, 1 / world.zoom)
+                transformOrigin: Item.BottomLeft
+                text: "\u00d7" + crew.n
+                font.pixelSize: 12
+                font.bold: true
+                color: crew.colour
+            }
         }
     }
 
@@ -747,10 +757,9 @@ Item {
                     }
                     TapHandler {
                         onTapped: {
-                            world.selectedId = chip.on ? "" : chip.modelData.id;
-                            const s = world.plots.find(q => !q.free && q.id === world.selectedId);
-                            if (s)
-                                world.reveal(s);
+                            const s = world.plots.find(q => !q.free && q.id === chip.modelData.id);
+                            const moved = !!s && world.reveal(s);
+                            world.selectedId = chip.on && !moved ? "" : chip.modelData.id;
                             world.forceActiveFocus();
                         }
                     }
