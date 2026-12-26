@@ -32,7 +32,7 @@ PlasmaComponents.Menu {
     PlasmaComponents.MenuSeparator {}
     PlasmaComponents.MenuItem {
         enabled: menu.ready
-        text: menu.project.ranked ? menu.tr("Remove from ranking") : menu.tr("Rank last")
+        text: menu.project.ranked ? menu.tr("Remove from ranking (jobs then run at normal)") : menu.tr("Rank last")
         onTriggered: menu.project.ranked ? menu.host.unrankProject(menu.project.id) : menu.host.rankProject(menu.project.id, menu.host.rankedProjects.length + 1)
     }
 }
