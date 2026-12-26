@@ -29,7 +29,13 @@ mac-ssh -t 900 'xcodebuild ...'      # longer timeout for a build
 mac-ssh -n 6 'something flaky'       # more attempts
 ```
 
-Exit 69 means it never connected. Any other exit means the remote command ran.
+The exit code is the remote command's own, so a failed build gives a non-zero exit.
+Three codes come from the connection:
+
+- 69: it never connected, and the command did not run. Only this case is retried.
+- 124: the time limit (`-t`) ended. The command may still run on the Mac.
+- 255: ssh failed for another reason. Either the Mac refused the login, or the link
+  dropped while the command ran. Check on the Mac before you run it again.
 
 Two habits that save the same trouble without the script:
 

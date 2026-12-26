@@ -6,8 +6,14 @@
 # the connection never opened, and that mistake has cost whole debugging
 # sessions. This retries, and tells the two apart in its exit code:
 #
-#   0    the remote command ran (its own exit code is in MAC_SSH_REMOTE_STATUS)
-#   69   could not connect after every attempt
+#   69   could not connect after every attempt: the command never ran
+#   124  the time limit (-t) ended: the command may still run on the Mac
+#   255  ssh failed for another reason. It refused the login (nothing ran), or
+#        the link dropped while the command ran (it may still run)
+#   *    the remote command's own exit code
+#
+# Only a connection that never opened is tried again. A command that started is
+# never run twice.
 #
 # Usage:
 #   mac-ssh 'xcrun devicectl list devices'
@@ -44,6 +50,8 @@ if [[ $# -eq 0 ]]; then
     exit 64
 fi
 
+never_opened='^(ssh: connect to host |ssh: Could not resolve hostname |Connection timed out during banner exchange|banner exchange: |(kex|ssh)_exchange_identification: )'
+
 for attempt in $(seq 1 "$attempts"); do
     out=$(timeout "$timeout_s" ssh \
         -o ConnectTimeout=40 \
@@ -53,17 +61,21 @@ for attempt in $(seq 1 "$attempts"); do
         "$MAC_USER@$MAC_HOST" "$@" 2>&1)
     status=$?
 
-    # A connection that never opened looks exactly like a command that printed
-    # nothing, so the message text is the only thing that separates them.
-    if [[ $status -ne 0 ]] && grep -qiE 'timed out|connection refused|banner exchange|broken pipe' <<<"$out"; then
+    # ssh uses 255 for its own failures. Its message is the only thing that
+    # separates a connection that never opened from one that dropped later, so
+    # match only the lines ssh prints before the login.
+    if [[ $status -eq 255 ]] && grep -qE "$never_opened" <<<"$out"; then
         echo "mac-ssh: attempt $attempt of $attempts could not connect" >&2
         sleep 5
         continue
     fi
 
     printf '%s\n' "$out"
-    export MAC_SSH_REMOTE_STATUS=$status
-    exit 0
+    case $status in
+        124) echo "mac-ssh: exit 124: the time limit of $timeout_s s ended; the command may still run on the Mac" >&2 ;;
+        255) echo "mac-ssh: exit 255: ssh failed or the link dropped; the command may have run" >&2 ;;
+    esac
+    exit "$status"
 done
 
 echo "mac-ssh: gave up after $attempts attempts" >&2

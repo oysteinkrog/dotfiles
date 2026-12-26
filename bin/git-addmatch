@@ -1,7 +1,20 @@
 #!/bin/bash
+# Stage only the hunks that match a regex.
+#
+#   git addmatch PATTERN [-- PATH...]
+#
+# Without paths it stages matching hunks in every changed file of the repo.
+
+if [[ $# -lt 1 || ( $# -gt 1 && $2 != -- ) ]]; then
+    echo "usage: git addmatch PATTERN [-- PATH...]" >&2
+    exit 64
+fi
+pattern=$1
+shift
+[[ ${1:-} == -- ]] && shift
 
 # check that the regex search correctly matches the changes you want.
-git diff -U0 | grepdiff $1 --output-matching=hunk  
+git diff -U0 -- "$@" | grepdiff --output-matching=hunk -- "$pattern"
 
 # then apply the changes to the index
-git diff -U0 | grepdiff $1 --output-matching=hunk | git apply --cached --unidiff-zero 
+git diff -U0 -- "$@" | grepdiff --output-matching=hunk -- "$pattern" | git apply --cached --unidiff-zero

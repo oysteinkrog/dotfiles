@@ -6,7 +6,8 @@
 
 --q is the questions map, for example:
   '{"golfer":{"type":"noul","instructions":"Is there a golfer in the image?"}}'
---file takes images (png, jpg, webp) and text files; text files go in as text blocks.
+--file takes images (png, jpg, webp) and UTF-8 text files; text files go in as text blocks.
+Any other file (PDF, audio, video) is an error, and nothing is sent.
 Prints the answers as JSON. Reads GEMINI_API_KEY from the environment, so run it
 under `with-secrets GEMINI_API_KEY -- gemini-decide ...`. Never prints the key.
 Appends one usage line per call to $GEMINI_DECIDE_LOG when that is set.
@@ -14,6 +15,18 @@ Appends one usage line per call to $GEMINI_DECIDE_LOG when that is set.
 import argparse, base64, json, mimetypes, os, sys, time, urllib.error, urllib.request
 
 URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
+
+
+def read_text(path):
+    """The file as text. Judged by content: .ts is TypeScript here and video in the mime table."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except UnicodeDecodeError:
+        text = None
+    if text is None or "\0" in text or text.startswith("%PDF-"):
+        sys.exit(f"{path}: not an image and not UTF-8 text, so nothing was sent")
+    return text
 
 
 def main():
@@ -35,8 +48,7 @@ def main():
                 blocks.append({"type": "image", "data": base64.b64encode(f.read()).decode(),
                                "mime_type": mime, "resolution": a.res})
         else:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                blocks.append({"type": "text", "text": f.read()})
+            blocks.append({"type": "text", "text": read_text(path)})
     if a.text:
         blocks.append({"type": "text", "text": a.text})
     if not blocks:

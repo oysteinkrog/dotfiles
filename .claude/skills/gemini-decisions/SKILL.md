@@ -53,7 +53,8 @@ with-secrets GEMINI_API_KEY -- $D --file frame.png \
         "extra":{"type":"noul","instructions":"Is more than one person visible?"}}'
 ```
 
-`--text` adds a text block, `--file` takes images and text files, `--res` sets image
+`--text` adds a text block, `--file` takes images and UTF-8 text files (the helper stops
+with an error on a PDF, sound or video file; use the API below for those), `--res` sets image
 resolution (`low`, `medium`, `high`, `ultra_high`; default `high`). Set
 `GEMINI_DECIDE_LOG=path.jsonl` to log tokens per call.
 
