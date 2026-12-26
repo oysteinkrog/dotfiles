@@ -6,7 +6,7 @@ Each ASR segment gets the diarization speaker with the largest time overlap
 (falling back to the nearest segment when there is no overlap). Consecutive
 same-speaker segments merge into turns: "**[mm:ss] SPEAKER_01:** text".
 names.json (optional) maps diarization labels to real names once the video
-anchors are verified: {"SPEAKER_01": "Daniel", ...}. Unmapped labels pass
+anchors are verified: {"SPEAKER_01": "Anna", ...}. Unmapped labels pass
 through unchanged. Plain python3, no dependencies.
 """
 import json
