@@ -33,7 +33,7 @@ Item {
     readonly property var board: localQ.projectBoard || ({})
     // Only what the scene draws. The file is rewritten every 5 s; the scene is rebuilt only
     // when this text changes.
-    readonly property string dataKey: JSON.stringify([map, (board.projects || []).map(p => [p.id, p.name, p.kind, p.column, p.ranked, p.rank, p.levels, p.jobsBy]), board.unsorted || {}, board.machines || [], host ? host.themed : false, host ? host.pt : {}])
+    readonly property string dataKey: JSON.stringify([map, (board.projects || []).map(p => [p.id, p.name, p.kind, p.column, p.ranked, p.rank, p.levels, p.jobsBy]), board.unsorted || {}, board.machines || [], here, host ? host.themed : false, host ? host.pt : {}])
     onDataKeyChanged: Qt.callLater(rebuild)
     Component.onCompleted: rebuild()
 
@@ -253,7 +253,7 @@ Item {
             windows(out, 0.6, 0.6, 3, 22, 2, glow);
             box(out, 0.22, 0.22, 25, 8, mix(wall, "white", 0.2), mix(roof, "white", 0.1), -0.2, -0.2);
             out.push(line([iso(0.3, -0.3, 25), iso(0.3, -0.3, 44)], mix(ink, windowColor, 0.3), 1.4));
-            out.push(poly(ellipse(iso(0.3, -0.3, 44).x, iso(0.3, -0.3, 44).y, 3, 3, 0, 2 * Math.PI, 8), s.lit ? red : grey, "transparent"));
+            out.push(poly(ellipse(iso(0.3, -0.3, 44).x, iso(0.3, -0.3, 44).y, 3, 3, 0, 2 * Math.PI, 8), s.lit ? glow : grey, "transparent"));
             break;
         default:
             // house
@@ -378,7 +378,12 @@ Item {
     // ---- Building the scene from the data ---------------------------------------------------
 
     readonly property var bandOrder: ["high", "normal", "low", "floor", "never"]
+    // The level on the machine this panel runs on. Without one there, the best level anywhere.
+    readonly property string here: (board.local || {}).machine || ""
     function band(p) {
+        const own = (p.levels || {})[here];
+        if (bandOrder.indexOf(own) >= 0)
+            return own;
         const levels = Object.values(p.levels || {}).filter(l => bandOrder.indexOf(l) >= 0);
         if (!levels.length)
             return "normal";
@@ -479,6 +484,15 @@ Item {
     }
 
     // Jobs per machine: [{machine, n}] for running and for waiting.
+    function jobCount(p, kind) {
+        return machines.reduce((n, m) => n + (((p.jobsBy || {})[m] || {})[kind] || 0), 0);
+    }
+    readonly property int dockWaiting: dock.reduce((n, p) => n + jobCount(p, "waiting"), 0)
+    // A project at the dock: rank, name, and its jobs when it has any.
+    function dockLine(p) {
+        const running = jobCount(p, "running"), waiting = jobCount(p, "waiting");
+        return (p.ranked ? p.rank + "  " : "") + shortName(p.name) + (running ? ", " + tr("%1 running", running) : "") + (waiting ? ", " + tr("%1 waiting", waiting) : "");
+    }
     function jobGroups(jobsBy) {
         const running = [], waiting = [];
         for (const m of machines) {
@@ -512,7 +526,7 @@ Item {
     readonly property real minZoom: 0.2
     readonly property real maxZoom: 2.5
     // Names show from this zoom up; below it only rank numbers show, and below rankZoom none.
-    readonly property real nameZoom: 0.7
+    readonly property real nameZoom: 0.65
     readonly property real rankZoom: 0.3
     readonly property bool namesShown: zoom >= nameZoom
     readonly property bool ranksShown: zoom >= rankZoom
@@ -623,7 +637,7 @@ Item {
         return f.hollow ? Qt.rgba(f.colour.r, f.colour.g, f.colour.b, 0.18) : f.colour;
     }
 
-    // A machine's group of workers: its letter, then up to 8 figures, or one figure and a count.
+    // A machine's group of workers: its letter, then up to 4 figures, and a count when there are more.
     component Crew: Row {
         id: crew
         property string machine: ""
@@ -647,15 +661,18 @@ Item {
             }
         }
         Repeater {
-            model: crew.n > 8 ? 1 : crew.n
+            model: Math.min(crew.n, 4)
             Figure {
                 colour: crew.colour
                 hollow: crew.hollow
             }
         }
         Text {
-            visible: crew.n > 8
+            visible: crew.n > 4
             anchors.bottom: parent.bottom
+            // Readable when the map is small: the count keeps its screen size.
+            scale: Math.max(1, 1 / world.zoom)
+            transformOrigin: Item.BottomLeft
             text: "\u00d7" + crew.n
             font.pixelSize: 12
             font.bold: true
@@ -700,7 +717,8 @@ Item {
         anchors.fill: parent
         spacing: Kirigami.Units.smallSpacing
 
-        // The three top-ranked projects. A click lights up the building; the camera stays.
+        // The three top-ranked projects. A click lights up the building, and moves
+        // the map only when the building is outside the view.
         RowLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
@@ -730,6 +748,9 @@ Item {
                     TapHandler {
                         onTapped: {
                             world.selectedId = chip.on ? "" : chip.modelData.id;
+                            const s = world.plots.find(q => !q.free && q.id === world.selectedId);
+                            if (s)
+                                world.reveal(s);
                             world.forceActiveFocus();
                         }
                     }
@@ -944,7 +965,8 @@ Item {
                         required property var modelData
                         x: world.sx(modelData.x, modelData.y)
                         y: world.sy(modelData.x, modelData.y)
-                        z: (modelData.x + modelData.y + 1.3) * 10
+                        // Above the buildings, so that the next one never hides a count; under the names.
+                        z: 50000 + (modelData.x + modelData.y + 1.3) * 10
                         opacity: modelData.column === "done" ? 0.55 : 1
                         Column {
                             x: world.iso(0.35, 1.25).x - width
@@ -1048,7 +1070,7 @@ Item {
                             transformOrigin: Item.TopLeft
                             // A heading, up to six names and a "+N more" line: at most 8 lines.
                             maxLines: 8
-                            text: world.namesShown ? world.tr("Dock, waiting for a plot:") + "\n" + world.dock.slice(0, 6).map(p => world.shortName(p.name)).join("\n") + (world.dock.length > 6 ? "\n" + world.tr("+%1 more", world.dock.length - 6) : "") : world.tr("Dock: %1", world.dock.length)
+                            text: world.namesShown ? world.tr("Dock, waiting for a plot:") + "\n" + world.dock.slice(0, 6).map(p => world.dockLine(p)).join("\n") + (world.dock.length > 6 ? "\n" + world.tr("+%1 more", world.dock.length - 6) : "") : world.tr("Dock: %1", world.dock.length) + (world.dockWaiting > 0 ? ", " + world.tr("%1 waiting", world.dockWaiting) : "")
                         }
                     }
                 }
@@ -1064,7 +1086,7 @@ Item {
                         x: world.sx(s.x, s.y)
                         y: world.sy(s.x, s.y) - world.labelHeight(s.shape)
                         z: 200000 + (selected ? 1000 : 0) + s.x + s.y
-                        visible: world.namesShown || (world.ranksShown && s.p.ranked)
+                        visible: world.ranksShown
                         Tag {
                             x: -width / 2
                             y: -height
@@ -1072,7 +1094,7 @@ Item {
                             maxWidth: world.gu * 6.5
                             border.color: nameMark.selected ? world.accent : world.mix(world.cardColor, world.ink, 0.16)
                             textColour: nameMark.s.column === "done" ? world.mix(world.ink, world.cardColor, 0.4) : world.ink
-                            text: (nameMark.s.p.ranked ? "<b><font color='" + (nameMark.s.band === "high" ? world.gold : world.mix(world.ink, world.cardColor, 0.25)) + "'>" + nameMark.s.p.rank + "</font></b>" + (world.namesShown ? "  " : "") : "") + (world.namesShown ? world.shortName(nameMark.s.p.name) : "")
+                            text: (nameMark.s.p.ranked ? "<b><font color='" + (nameMark.s.band === "high" ? world.gold : world.mix(world.ink, world.cardColor, 0.25)) + "'>" + nameMark.s.p.rank + "</font></b>" + (world.namesShown ? "  " : "") : "") + (world.namesShown || !nameMark.s.p.ranked ? world.shortName(nameMark.s.p.name) : "")
                         }
                     }
                 }
