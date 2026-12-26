@@ -1,0 +1,13 @@
+#!/bin/sh
+# Lock the screen right after an automatic login, and only then.
+#
+# The home desktop logs in by itself so that KRDP runs after a restart. This is a script and
+# not a one-liner in the .desktop file, because systemd's autostart generator escapes "$" in
+# Exec= and the session id then never resolves (found on 2026-12-26: the screen stayed open).
+set -eu
+id="${XDG_SESSION_ID:-}"
+if [ -z "$id" ]; then
+  id=$(loginctl list-sessions --no-legend | awk '$4 == "seat0" { print $1; exit }')
+fi
+[ "$(loginctl show-session "$id" -p Service --value)" = plasmalogin-autologin ] || exit 0
+exec loginctl lock-session "$id"
