@@ -20,6 +20,9 @@
 #   dump         the lane holds a memory dump (*.dmp, *.mdmp), or the search for
 #                one failed; see lane-holds-dump. SEC-510: such lanes stay until
 #                Oystein has decided about the dumps (asked on 2026-12-28).
+#   artifacts    git-ignored files lie under artifacts/ (test results, captures,
+#                recordings). `git status` and grove done do not see them, and a
+#                removed lane cannot be restored.
 # A lane that passes every check and whose owner session is alive (`grove who`)
 # gets a notice first, and is removed on a run at least GRACE_HOURS later.
 # Removal is `grove done <tag> --keep-remote`, never --force: grove checks
@@ -146,6 +149,16 @@ holds_dump() {
   [[ $rc -ne 1 ]]
 }
 
+# Prints the reason when artifacts/ holds files that git ignores. An unknown
+# answer keeps the lane too.
+artifacts_reason() {
+  local out
+  if ! out=$(timeout "$GIT_TIMEOUT" git -C "$1" ls-files --others --ignored --exclude-standard -- artifacts </dev/null 2>/dev/null); then
+    echo git-error; return
+  fi
+  [[ -n $out ]] && echo artifacts
+}
+
 # Exclusive bytes on btrfs; apparent size elsewhere.
 lane_bytes() {
   local b
@@ -184,6 +197,7 @@ while IFS=$'\t' read -r tag path branch expires frozen; do
   else
     reason=$(git_reason "$path" "$branch")
     [[ -z $reason ]] && holds_dump "$path" && reason=dump
+    [[ -z $reason ]] && reason=$(artifacts_reason "$path")
   fi
   IFS=$'\t' read -r o_status o_session o_agent < <(owner_of "$tag")
   bytes=$(lane_bytes "$path")
