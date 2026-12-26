@@ -2425,6 +2425,8 @@ mw() {  # vmstat_pswpin avail_gib full10 ; samples file on stdin ; prints "swapi
   (
     eval "$(sed -n '/^mem_watch() {/,/^}/p' "$HB")"
     PROC=$M MEMINFO=$M/meminfo CPUDIR=$M/cpu MC_CALM_SECS=60 MC_BRAKE_GIB=10 MC_BRAKE_SWAPIN=2000 MC_BRAKE_FULL_PCT=10
+    # A clock that stands still: a second that passes here must not change the result.
+    unset EPOCHSECONDS; EPOCHSECONDS=$now
     mem_watch
     echo "$mc_swapin $mc_fall $mc_harm_ago $(wc -l < "$M/cpu/mem.samples")"
   )

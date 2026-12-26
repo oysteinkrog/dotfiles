@@ -400,14 +400,15 @@ PlasmoidItem {
         const info = (board.machineInfo || {})[machine] || {};
         if (info.mode === "off")
             return i18n("off");
-        const level = (p.levels || {})[machine] || "-";
+        const own = (p.levels || {})[machine] || "-";
+        const level = own === "-" && !p.ranked ? i18n("normal (no rank)") : own;
         return info.sameRev === false ? i18n("%1 (other list)", level) : level;
     }
     readonly property var rankedProjects: boardProjects.filter(p => p.ranked).sort((a, b) => a.rank - b.rank)
     readonly property var unrankedProjects: boardProjects.filter(p => !p.ranked)
     // A project change in flight: {id, what: "rank" | "column" | "unrank", value, at, source,
     // rev, ended, note}. It stays until the board shows it, the command fails, or 15 s pass
-    // after the command ended well. On home the command may take two minutes (two ssh calls).
+    // after the command ended well. The command may take two minutes.
     property var projPending: null
     property int projCount: 0
     readonly property string rankDecides: i18n("The project ranking decides now. Change it in the Projects view.")
@@ -2962,7 +2963,9 @@ PlasmoidItem {
                 PlasmaComponents.Label {
                     visible: root.unrankedProjects.length > 0
                     Layout.topMargin: Kirigami.Units.smallSpacing * 2
-                    text: i18n("Not ranked")
+                    text: i18n("Not ranked: jobs run at normal, unless another ranked project matches them")
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
                     font.pointSize: root.fsSmall
                     font.weight: Font.DemiBold
                     opacity: 0.8
@@ -2992,7 +2995,7 @@ PlasmoidItem {
                             enabled: root.projPending === null
                             onClicked: root.rankProject(unrankedRow.modelData.id, root.rankedProjects.length + 1)
                             PlasmaComponents.ToolTip.visible: hovered
-                            PlasmaComponents.ToolTip.text: i18n("Put %1 at the bottom of the ranking. Drag it up from there.", unrankedRow.modelData.name)
+                            PlasmaComponents.ToolTip.text: i18n("Put %1 at the bottom of the ranking, where jobs get a low level. Drag it up from there.", unrankedRow.modelData.name)
                             PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
                     }
@@ -3007,7 +3010,7 @@ PlasmoidItem {
                         Layout.fillWidth: true
                     },
                     Small {
-                        text: i18n("%1 projects", root.boardProjects.length)
+                        text: i18n("%1 projects. Columns are labels: only the ranking and the machine rules decide which jobs start.", root.boardProjects.length)
                     }
                 ]
                 RowLayout {
