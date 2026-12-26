@@ -2247,6 +2247,7 @@ def build(st, now, ow):
         "next": nxt,
         "history": [[int(s[0]), s[1], s[2] if len(s) > 2 else ""] for s in st["samples"] if s[0] > now - HOUR],
         "prioTool": on_path("heavy-build-prio"),
+        "rankOnly": conf.get("JOBD_RANK_ONLY") == "live",
         "waiting": {
             "count": len(waiting),
             "oldest": int(now - min((j[1] for j in waiting), default=now)),

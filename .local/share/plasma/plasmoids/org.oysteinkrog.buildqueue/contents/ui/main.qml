@@ -410,6 +410,7 @@ PlasmoidItem {
     // after the command ended well. On home the command may take two minutes (two ssh calls).
     property var projPending: null
     property int projCount: 0
+    readonly property string rankDecides: i18n("The project ranking decides now. Change it in the Projects view.")
     property string projError: ""
     // The message about a late change, and the list revision it was made at.
     property var projLate: null
@@ -1152,8 +1153,10 @@ PlasmoidItem {
         property bool editable: true
         readonly property int step: root.prioStep(prio)
         readonly property bool busy: root.prioBusy !== "" && root.prioBusy === match
-        readonly property bool ruled: prio !== null && prio !== undefined
-        readonly property bool can: editable && match !== "" && root.q.prioTool && root.prioBusy === ""
+        // While the project ranking decides alone, jobd does not read these rules.
+        readonly property bool off: root.q.rankOnly === true
+        readonly property bool ruled: !off && prio !== null && prio !== undefined
+        readonly property bool can: !off && editable && match !== "" && root.q.prioTool && root.prioBusy === ""
         implicitWidth: Kirigami.Units.gridUnit * 4.6
         implicitHeight: Kirigami.Units.gridUnit * 1.05
         radius: 4
@@ -1165,7 +1168,7 @@ PlasmoidItem {
                 visible: stepper.editable && stepper.match !== ""
                 glyph: "‹"
                 active: stepper.can && stepper.step > -1 && stepper.step < 2
-                tip: !root.q.prioTool ? i18n("heavy-build-prio is not installed") : stepper.step >= 2 ? i18n("Critical comes from the machine's session list, not from here") : stepper.step <= -1 ? i18n("%1 is at low priority already", stepper.match) : i18n("Lower %1 to %2", stepper.match, stepper.step > 0 ? i18n("normal") : i18n("low"))
+                tip: stepper.off ? root.rankDecides : !root.q.prioTool ? i18n("heavy-build-prio is not installed") : stepper.step >= 2 ? i18n("Critical comes from the machine's session list, not from here") : stepper.step <= -1 ? i18n("%1 is at low priority already", stepper.match) : i18n("Lower %1 to %2", stepper.match, stepper.step > 0 ? i18n("normal") : i18n("low"))
                 onClicked: root.shiftPrio(stepper.match, stepper.prio, -1)
             }
             PlasmaComponents.Label {
@@ -1180,14 +1183,14 @@ PlasmoidItem {
                     id: valueHover
                 }
                 PlasmaComponents.ToolTip.visible: valueHover.hovered
-                PlasmaComponents.ToolTip.text: stepper.match === "" ? i18n("Jobs with no known owner have no session rule") : stepper.prio ? i18n("Priority %1 from rule \"%2\", set by %3", stepper.prio.prio, stepper.prio.rule, stepper.prio.by || "?") : i18n("Normal priority: no rule matches")
+                PlasmaComponents.ToolTip.text: stepper.off ? root.rankDecides : stepper.match === "" ? i18n("Jobs with no known owner have no session rule") : stepper.prio ? i18n("Priority %1 from rule \"%2\", set by %3", stepper.prio.prio, stepper.prio.rule, stepper.prio.by || "?") : i18n("Normal priority: no rule matches")
                 PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
             StepArrow {
                 visible: stepper.editable && stepper.match !== ""
                 glyph: "›"
                 active: stepper.can && stepper.step < 1
-                tip: !root.q.prioTool ? i18n("heavy-build-prio is not installed") : stepper.step >= 1 ? i18n("%1 is at high priority already", stepper.match) : i18n("Raise %1 to %2", stepper.match, stepper.step < 0 ? i18n("normal") : i18n("high"))
+                tip: stepper.off ? root.rankDecides : !root.q.prioTool ? i18n("heavy-build-prio is not installed") : stepper.step >= 1 ? i18n("%1 is at high priority already", stepper.match) : i18n("Raise %1 to %2", stepper.match, stepper.step < 0 ? i18n("normal") : i18n("high"))
                 onClicked: root.shiftPrio(stepper.match, stepper.prio, 1)
             }
         }
