@@ -1639,9 +1639,12 @@ def read_projects(now):
     return d
 
 
-def project_board(now):
+def project_board(now, st):
     """This machine's list ("local", which the peers read) and every machine merged ("projects").
-    Rank, column and names come from this machine's list; each machine adds its level and jobs."""
+    Rank, column and names come from this machine's list; each machine adds its level and jobs.
+    A new project is saved as "idea" and only a person changes that, so a project that has had
+    a job on any machine shows as active instead ("started"). st remembers it."""
+    started = st.setdefault("projectStarted", {})  # project id -> when its first job was seen
     local = read_projects(now)
     me = local.get("machine") or own_name()
     lists = [(me, local)]
@@ -1662,7 +1665,12 @@ def project_board(now):
             j = other.get("jobs") if isinstance(other.get("jobs"), dict) else {}
             jobs[name] = {"running": int(j.get("running") or 0), "waiting": int(j.get("waiting") or 0)}
         column = proj.get("column") if proj.get("column") in PROJECT_COLUMNS else "idea"
-        merged.append({**proj, "column": column, "levels": levels, "jobsBy": jobs})
+        if any(j["running"] or j["waiting"] for j in jobs.values()):
+            started.setdefault(proj["id"], int(now))
+        has_run = proj.get("id") in started
+        if column == "idea" and has_run:
+            column = "active"
+        merged.append({**proj, "column": column, "started": has_run, "levels": levels, "jobsBy": jobs})
     unsorted = {}
     for name, lst in lists:
         u = lst.get("unsorted") if isinstance(lst.get("unsorted"), dict) else {}
@@ -2263,7 +2271,7 @@ def build(st, now, ow):
     for n, r in proj.items():
         r["prio"] = lane_prio(rules, n, r["owner"])
     projects = sorted(proj.values(), key=lambda r: (-r["waiting"], -r["running"], -r["started"] - r["finished"], r["name"]))
-    board = project_board(now)
+    board = project_board(now, st)
     personal = personal_marker(st, board["projects"], jobd, now)
     # The live jobs first: they teach the lane its kind.
     for b in running:

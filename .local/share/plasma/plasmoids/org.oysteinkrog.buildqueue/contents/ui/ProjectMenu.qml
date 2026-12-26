@@ -25,7 +25,8 @@ PlasmaComponents.Menu {
             text: menu.tr("Move to %1", modelData[1])
             checkable: true
             checked: menu.project.column === modelData[0]
-            enabled: menu.ready && menu.project.column !== modelData[0]
+            // A project that has had jobs shows as active when it is saved as an idea.
+            enabled: menu.ready && menu.project.column !== modelData[0] && !(modelData[0] === "idea" && menu.project.started === true)
             onTriggered: menu.host.setProjectColumn(menu.project.id, modelData[0])
         }
     }
