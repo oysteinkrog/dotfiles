@@ -22,6 +22,11 @@
 #   dump         the lane holds a memory dump (*.dmp, *.mdmp), or the search for
 #                one failed; see lane-holds-dump. SEC-510: such lanes stay until
 #                Oystein has decided about the dumps (asked on 2026-12-28).
+#   ignored      a git-ignored file or folder lies outside the known build
+#                folders (BUILD_DIRS and CACHE_DIRS below). `git status` and
+#                grove done do not see it. An unknown name keeps the lane, and
+#                the report's last column names it, so that a harmless one can
+#                be added to the list (manager-security, 2026-12-26).
 #   artifacts    git-ignored files lie under artifacts/ that are not plain test
 #                output. `git status` and grove done do not see them, and a
 #                removed lane cannot be restored. Plain test output is
@@ -176,6 +181,68 @@ holds_dump() {
   [[ $rc -ne 1 ]]
 }
 
+# Folders that hold only build output, when git ignores the whole folder.
+BUILD_DIRS='bin obj BUILD target node_modules .turbo .next dist'
+# Tool caches. Some carry their own .gitignore, so git lists their files one by one.
+CACHE_DIRS='.venv __pycache__ .pytest_cache .ruff_cache'
+
+# Reads git's NUL separated list of ignored paths and prints, NUL separated,
+# those that are not build output. Folders up to depth $1 are never taken for
+# build folders, since git may track files in them.
+not_build() {
+  gawk -v RS='\0' -v ORS='\0' -v skip="$1" -v build="$BUILD_DIRS" -v cache="$CACHE_DIRS" '
+    BEGIN {
+      n = split(build, a, " "); for (i = 1; i <= n; i++) isbuild[a[i]] = 1
+      n = split(cache, a, " "); for (i = 1; i <= n; i++) iscache[a[i]] = 1
+    }
+    {
+      path = $0
+      isdir = sub(/\/$/, "", path)
+      n = split(path, part, "/")
+      dirs = isdir ? n : n - 1
+      if (part[1] == "artifacts" && dirs > 0) next
+      for (i = 1; i <= dirs; i++) if (part[i] in iscache) next
+      # skip < 0: git listed a folder as a whole, so nothing in it is tracked,
+      # but it may track files in the folders above it.
+      if (skip < 0) { if (isdir && part[n] in isbuild) next }
+      else for (i = skip + 1; i <= dirs; i++) if (part[i] in isbuild) next
+      print
+    }'
+}
+
+# Prints "ignored<TAB>path path ..." when git ignores something outside the
+# folders above. artifacts/ has its own check. An unknown answer keeps the lane.
+ignored_reason() {
+  local lane=$1 list=$STATE/.ignored entry slashes found=() more=()
+  if ! (set -o pipefail
+    timeout "$GIT_TIMEOUT" git -C "$lane" ls-files -z --others --ignored --exclude-standard --directory --no-empty-directory </dev/null 2>/dev/null |
+      not_build -1 >"$list"); then
+    echo git-error; return
+  fi
+  mapfile -d '' -t more <"$list"
+  for entry in "${more[@]}"; do
+    (( ${#found[@]} > 10 )) && break
+    if [[ $entry != */ ]]; then found+=("$entry"); continue; fi
+    # git names a folder as a whole when it tracks nothing in it, also when only
+    # a bin/ further down is ignored. So look at the files in it.
+    slashes=${entry//[!\/]/}
+    if ! (set -o pipefail
+      timeout "$GIT_TIMEOUT" git -C "$lane" --literal-pathspecs ls-files -z --others --ignored --exclude-standard -- "$entry" </dev/null 2>/dev/null |
+        not_build "${#slashes}" >"$list"); then
+      echo git-error; return
+    fi
+    local inside=()
+    mapfile -d '' -t inside <"$list"
+    found+=("${inside[@]:0:11}")
+  done
+  rm -f "$list"
+  (( ${#found[@]} )) || return 0
+  printf 'ignored\t'
+  printf '%s\n' "${found[@]:0:10}" | tr -c '[:graph:]\n' '?' | paste -sd' ' | tr -d '\n'
+  (( ${#found[@]} > 10 )) && printf ' and-more'
+  printf '\n'
+}
+
 # Prints "artifacts<TAB>folder folder ..." when artifacts/ holds git-ignored
 # files that are not plain test output. An unknown answer keeps the lane too.
 artifacts_reason() {
@@ -209,6 +276,7 @@ keep_reason() {
   jobd_on "$path" && { echo jobd; return; }
   r=$(git_reason "$path" "$branch"); [[ -n $r ]] && { echo "$r"; return; }
   holds_dump "$path" && { echo dump; return; }
+  r=$(ignored_reason "$path"); [[ -n $r ]] && { echo "$r"; return; }
   artifacts_reason "$path"
 }
 
