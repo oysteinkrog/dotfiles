@@ -65,7 +65,14 @@ done
 echo "installing $app"
 
 out=$("$MAC_SSH" -t 600 "xcrun devicectl device install app --device $device '$app' 2>&1 | tail -20")
+status=$?
 printf '%s\n' "$out"
+
+# The remote pipe ends in tail, so non-zero here is the connection, not devicectl.
+if [[ $status -ne 0 ]]; then
+    echo "ios-install: mac-ssh failed with exit $status, so the install is not confirmed." >&2
+    exit "$status"
+fi
 
 # devicectl has exited 0 on a failed install before, so the text is what counts,
 # never the exit code.

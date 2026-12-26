@@ -67,8 +67,8 @@ EOF
 
 waited=0
 while (( waited < deadline_s )); do
-    code=$("$MAC_SSH" -t 60 "cat $marker 2>/dev/null" 2>/dev/null)
-    if [[ -n ${code//[[:space:]]/} ]]; then
+    # Non-zero means no marker yet, or a failed call whose text is not the code.
+    if code=$("$MAC_SSH" -t 60 "cat $marker 2>/dev/null" 2>/dev/null) && [[ -n ${code//[[:space:]]/} ]]; then
         "$MAC_SSH" -t 90 "cat $log 2>/dev/null"
         "$MAC_SSH" "rm -f $script $marker $log" >/dev/null 2>&1
         exit "${code//[[:space:]]/}"
