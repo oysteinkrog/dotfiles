@@ -1,0 +1,26 @@
+#!/bin/bash
+# Print the terminal on this desktop where the Claude session NAME is open; exit 1 when none is.
+# Usage: agent-terminal NAME
+# NAME is, in this order: an hc terminal name, a space name, the title that the session has now
+# (SendMessage and ListAgents show it), or an old name in ~/.config/agents/session-names ("OLD = NEW"). Titles change: on 2026-12-26 answers to two renamed sessions were held back.
+set -uo pipefail
+n=${1:?usage: agent-terminal NAME}
+# The exact name goes first: a second session in the same space, with an open question, held back
+# 55 messages to manager-cto on 2026-12-22.
+hc ls --json 2>/dev/null | jq -r --arg n "$n" '[(.terminals // .)[] | select(.agent // "" | test("claude"))
+  | select(.address | contains("/") | not)]
+  | (map(select(.name == $n)) + map(select((.where // "") | startswith($n + " /")))) | .[0].address // empty' | grep . && exit
+P=$HOME/.local/state/claude-persist/sessions
+# The title now: Claude keeps it per process; claude-persist knows the terminal of the session.
+for s in "$HOME"/.claude/sessions/*.json; do
+  id=$(jq -r --arg n "$n" 'select(.name == $n) | "\(.pid) \(.sessionId)"' "$s" 2>/dev/null) || continue
+  [ -n "$id" ] && [ -d "/proc/${id%% *}" ] || continue
+  cat "$P/${id#* }"@*.json 2>/dev/null | jq -r '.hc.terminal // empty' | grep -v / | head -1 | grep . && exit
+done
+jq -r --arg n "$n" 'select(.name == $n) | .hc.terminal // empty' "$P"/*.json 2>/dev/null | grep -v / | head -1 | grep . && exit
+# The list of old names comes last: a line in it that is out of date must not hide a live session.
+f=$HOME/.config/agents/session-names
+[ -z "${AGENT_TERMINAL_ALIAS:-}" ] && [ -f "$f" ] || exit 1
+a=$(awk -F' *= *' -v n="$n" '!/^#/ && $1 == n {print $2; exit}' "$f")
+[ -n "$a" ] && AGENT_TERMINAL_ALIAS=1 exec "$0" "$a"
+exit 1
