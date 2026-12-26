@@ -100,4 +100,19 @@ for RUNAS in "" mgr-x; do
   reset; PIDS=; check "$who: the Claude is not found" no ended ""
 done
 reset; SUDO_OK=no; check "mgr-x, end of a run: sudo fails" no ended ""
+# The brief: ee pack runs once and its answer serves 4 hours, unless the agent file is newer.
+B=$ODIR/brief; mkdir -p "$B/bin" "$B/defs" "$B/home"
+printf '## Loop\nlook around\n' > "$B/defs/x.md"; touch -d '1 day ago' "$B/defs/x.md"
+printf '#!/bin/bash\n[ "$1" = pack ] || { echo resume; exit 0; }\necho x >> "%s/calls"\n[ ! -e "%s/broken" ] || exit 1\necho "memory $(wc -l < "%s/calls")"\n' "$B" "$B" "$B" > "$B/bin/ee"; chmod +x "$B/bin/ee"
+D=$B/home/.local/share/agents/x; mkdir -p "$D"
+brief() { # WANT-CALLS WANT-TEXT
+  env -u SUDO_USER HOME="$B/home" AGENT_DEFS_DIR="$B/defs" PATH="$B/bin:$PATH" bash "$SRC" --inner brief x
+  [ "$(wc -l < "$B/calls")" = "$1" ] && grep -qx "$2" "$D/brief.md" && [ ! -s "$D/pack.md.new" ]
+}
+check "brief: the first run asks ee pack" yes brief 1 "memory 1"
+check "brief: the next run uses the answer again" yes brief 1 "memory 1"
+touch -d '5 hours ago' "$D/pack.md"; check "brief: after 5 hours it asks again" yes brief 2 "memory 2"
+touch -d '1 minute' "$B/defs/x.md"; check "brief: a newer agent file asks again" yes brief 3 "memory 3"
+touch -d '1 day ago' "$B/defs/x.md"; touch -d '5 hours ago' "$D/pack.md"; touch "$B/broken"
+check "brief: when ee pack fails, the old answer stays" yes brief 4 "memory 3"
 exit $fail
