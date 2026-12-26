@@ -2794,6 +2794,16 @@ hp set x critical; r=$?
 check "prio set: critical is refused with exit 2 (rc $r)" '(( r == 2 )) && ! grep -q "^x " "$T/config/heavy-build.lanes"'
 hp set "two words" low; r=$?
 check "prio set: a match with a space is refused (rc $r)" '(( r == 2 ))'
+cp -- "$T/config/heavy-build.lanes" "$T/lanes.before"
+printf 'JOBD_RANK_ONLY=off\nJOBD_RANK_ONLY=live\n' > "$T/config/heavy-build.conf"
+hp set theme high; r=$?
+check "prio set: refused with exit 3 while the ranking decides, the file stays (rc $r)" '(( r == 3 )) && grep -q "job project list" "$T/hp.out" && cmp -s "$T/lanes.before" "$T/config/heavy-build.lanes"'
+hp list
+check "prio list: says that the rules have no effect while the ranking decides" 'grep -q "^note: the project ranking decides" "$T/hp.out"'
+printf 'JOBD_RANK_ONLY=shadow\n' > "$T/config/heavy-build.conf"
+hp set theme normal; r=$?
+check "prio set: works again when the ranking does not decide alone (rc $r)" '(( r == 0 ))'
+rm -f -- "$T/config/heavy-build.conf"
 printf '1 2\nnormal 1 1 1 tree:/var/tmp/claude/cass-stream/wt -\n' > "$T/run/heavy-build.queue/1792997206715365108-9-aa"
 printf '1 2\nnormal 1 1 1 - -\nsession=s1 agent=a1 lane=theme owner=- dirs=/w via=env-pid\n' > "$T/run/heavy-build.queue/1792997206715365109-9-ab"
 hp list; r=$?
