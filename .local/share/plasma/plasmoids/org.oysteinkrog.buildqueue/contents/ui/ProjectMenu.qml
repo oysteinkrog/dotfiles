@@ -10,6 +10,9 @@ PlasmaComponents.Menu {
     property var project: ({})
     property var host: null
 
+    // Only one change at a time: main.qml drops a second one.
+    readonly property bool ready: !!host && host.projPending === null
+
     // i18n comes from the Plasma engine; a plain test harness has none.
     function tr(text, arg) {
         return typeof i18n === "function" ? (arg === undefined ? i18n(text) : i18n(text, arg)) : text.replace("%1", arg);
@@ -22,12 +25,13 @@ PlasmaComponents.Menu {
             text: menu.tr("Move to %1", modelData[1])
             checkable: true
             checked: menu.project.column === modelData[0]
-            enabled: menu.project.column !== modelData[0]
+            enabled: menu.ready && menu.project.column !== modelData[0]
             onTriggered: menu.host.setProjectColumn(menu.project.id, modelData[0])
         }
     }
     PlasmaComponents.MenuSeparator {}
     PlasmaComponents.MenuItem {
+        enabled: menu.ready
         text: menu.project.ranked ? menu.tr("Remove from ranking") : menu.tr("Rank last")
         onTriggered: menu.project.ranked ? menu.host.unrankProject(menu.project.id) : menu.host.rankProject(menu.project.id, menu.host.rankedProjects.length + 1)
     }
