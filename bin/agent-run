@@ -364,7 +364,30 @@ close_run() {
   end_claude "$T"
 }
 
-# The terminal: the one named after the agent in its space, else the first one there.
+# Which of the terminals $@ belongs to this agent. In this order:
+# 1. the agent's own (labelled by an earlier run, or named after it) with a Claude open;
+# 2. a long-running session of the agent that claude-persist brought back: it is named
+#    NAME-<4 hex digits>. Without this, each urgent item opened a second Claude beside it
+#    (job-system and manager-cto, 2026-12-26);
+# 3. the agent's own, with only a shell.
+# Any other terminal in the space may be one Oystein opened there: print nothing, and a new
+# one starts.
+pick_terminal() {
+  local t who own= back=
+  for t in "$@"; do
+    who=$(hc get "$t" --json 2>/dev/null | jq -r --arg n "$NAME" 'select(.state == "live")
+      | if .labels["herdr.agent"] == $n or .name == $n then "own"
+        elif (.name // "") | startswith($n + "-") and test("-[0-9a-f]{4}$") and (length == ($n | length) + 5) then "back"
+        else empty end')
+    case $who in
+      own) if has_claude "$t"; then echo "$t"; return; fi; [ -n "$own" ] || own=$t;;
+      back) [ -n "$back" ] || ! has_claude "$t" || back=$t;;
+    esac
+  done
+  echo "${back:-$own}"
+}
+
+# The terminal: see pick_terminal.
 # `hc ls` leaves labels out, so read each local terminal's herdr.space label with
 # `hc get`. This needs no herdr window on this machine (the window may run on
 # the other desktop: 2026-11-26 runs failed with "no Herdr window").
@@ -375,15 +398,7 @@ for t in $(hc ls --json | jq -r '.. | objects | select(has("address")) | .addres
 done
 [ -n "$terms" ] || ! herdr-app ls >/dev/null 2>&1 ||
   terms=$(herdr-app ls | jq -r --arg s "$SPACE" '.spaces[] | select(.id == $s) | .tabs[].terminals[].terminal')
-# Only the agent's own terminal (labelled by an earlier run, or named after the agent): another
-# terminal in the space may be one Oystein opened there, so with none of the agent's own a new
-# one starts below.
-T=
-for t in $terms; do
-  case $(hc get "$t" --json | jq -r --arg n "$NAME" 'select(.state == "live") | if .labels["herdr.agent"] == $n then $n else (.name // "") end') in
-    "$NAME") T=$t; break;;
-  esac
-done
+T=$(pick_terminal $terms)
 F=$HOME/.config/herdr-app/mods/space-freeze/freeze.sh
 [ -f "$F" ] && bash "$F" list | jq -e --arg s "$SPACE" 'any(.[]; .space == $s)' >/dev/null &&
   result "space $SPACE is frozen; a scheduled agent's space must not be (thaw it or clear the freeze)" 1
@@ -446,14 +461,13 @@ if has_claude "$T"; then
     fi
     # A castor agent's Claude left open and idle took every timer run for hours (manager-ci,
     # manager-prs, manager-rigs, 2026-12-19/20): hand the timer run to it instead of skipping.
-    if [ -n "$RUNAS" ]; then
-      case $(hc get "$T" --json 2>/dev/null | jq -r '.status.state // empty') in
-        done|idle)
-          ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
-          hc send "$T" "Scheduled $NAME run due (timer, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." >/dev/null 2>&1 \
-            && result "a long-running Claude (not an agent-run run) is open and idle in $T; handed it the timer run" 0;;
-      esac
-    fi
+    case $(hc get "$T" --json 2>/dev/null | jq -r '.status.state // empty') in
+      done|idle)
+        ibox=$ODIR/inbox.md
+        [ -z "$RUNAS" ] || ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
+        hc send "$T" "Scheduled $NAME run due (timer, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." >/dev/null 2>&1 \
+          && result "a long-running Claude (not an agent-run run) is open and idle in $T; handed it the timer run" 0;;
+    esac
     result "a long-running Claude (not an agent-run run) is open in $T; run skipped" 0
   fi
   case $(state "$T") in

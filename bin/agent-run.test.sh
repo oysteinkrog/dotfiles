@@ -7,7 +7,7 @@ ODIR=$(mktemp -d) || exit 1
 trap 'rm -rf "$ODIR"' EXIT
 echo abc-1 > "$ODIR/sid"
 # Only the functions under test, copied out of agent-run.
-for f in look own_pids own_run_open has_background shell_free close_run; do
+for f in look own_pids own_run_open has_background shell_free close_run pick_terminal; do
   sed -n "/^$f() {/,/^}/p" "$SRC"
 done > "$ODIR/functions.sh"
 . "$ODIR/functions.sh"
@@ -90,6 +90,20 @@ KIDS=; check "a shell without a child is free" yes free_with
 KIDS=5000; check "a shell with a child is busy" no free_with
 free_gone() ( hc() { return 1; }; shell_free t1 )
 check "a terminal that is gone is not free" no free_gone
+# Which terminal a run takes. TERMS: "terminal name label app", one per line.
+NAME=job-x
+pick() ( # WANT TERMS
+  hc() { command grep "^$2 " <<<"$TERMS" | { read -r _ n l a st && printf '{"name":"%s","labels":{"herdr.agent":"%s"},"status":{"app":"%s"},"state":"%s"}' "$n" "$l" "$a" "${st:-live}"; }; }
+  has_claude() { [ "$(hc get "$1" --json | jq -r .status.app)" = claude-code ]; }
+  TERMS=$2; [ "$(pick_terminal $(cut -d' ' -f1 <<<"$TERMS"))" = "$1" ] )
+check "a restored session is used, no new tab" yes pick t1 "t1 job-x-c064 - claude-code"
+check "a restored session wins over the agent's empty shell" yes pick t2 $'t1 job-x job-x fish\nt2 job-x-c064 - claude-code'
+check "an open run wins over a restored session" yes pick t2 $'t1 job-x-c064 - claude-code\nt2 other job-x claude-code'
+check "the agent's empty shell is used" yes pick t1 "t1 job-x job-x fish"
+check "a restored shell without Claude is not taken" yes pick "" "t1 job-x-c064 - fish"
+check "another agent with a longer name is not taken" yes pick "" "t1 job-x-next - claude-code"
+check "a tab that Oystein opened is not taken" yes pick "" "t1 notes - claude-code"
+check "an ended terminal is not taken" yes pick "" "t1 job-x-c064 - claude-code exited"
 # The end of a run: result exits before end_claude unless both checks are good.
 SID=abc-1 WHY=timer START=0
 as_target() { [ -z "$FINISH" ] || echo "$FINISH"; return "$FINISH_RC"; }
