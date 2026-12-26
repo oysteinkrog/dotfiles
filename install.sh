@@ -218,6 +218,7 @@ if [ -n "$native_linux" ]; then
     .config/systemd/user/dotoold.service.d
     .config/autostart/wezterm.desktop
     .config/autostart/agenda.desktop
+    .config/autostart/aiolostimeline.desktop
     .config/autostart/buildqueue.desktop
     .config/systemd/user/plasma-kwin_wayland.service.d
     .config/systemd/user/session.slice.d
@@ -229,6 +230,7 @@ if [ -n "$native_linux" ]; then
     .local/share/kwin/scripts/pin-to-monitor
     .local/share/kwin/scripts/keep-on-screen
     .local/share/plasma/plasmoids/org.oysteinkrog.agenda
+    .local/share/plasma/plasmoids/org.oysteinkrog.aiolostimeline
     .local/share/plasma/plasmoids/org.oysteinkrog.buildqueue
     .local/share/applications/org.wezfurlong.wezterm.desktop
     .local/share/applications/com.dicklesworthstone.frankenterm.desktop
