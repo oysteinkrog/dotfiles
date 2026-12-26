@@ -84,16 +84,34 @@ if [ -n "$RUNAS" ]; then
 else
   "$BIN/agent-paths" "$NAME" >/dev/null || { echo "agent-inbox: no agent $NAME" >&2; exit 2; }
   mkdir -p "$D"
+  # Lock the inbox on fd 9. An editor or an older --clear can put a new file in its place while
+  # we wait; text written to the old one would be lost, so then open the new one.
+  lock_inbox() {
+    while :; do
+      exec 9>>"$D/inbox.md"; flock 9
+      [ "$(stat -Lc %d:%i /dev/fd/9)" = "$(stat -c %d:%i "$D/inbox.md" 2>/dev/null)" ] && return
+      exec 9>&-
+    done
+  }
   if [ "$CLEAR" = 1 ]; then
-    # Empty the inbox under the same lock senders take, by moving a new empty file into
-    # place (a plain truncate trips dcg's redirect-truncate rule; job-system, 2026-12-19).
-    exec 9>>"$D/inbox.md"; flock 9
-    t=$(mktemp "$D/.inbox.XXXXXX") && chmod 600 "$t" && mv -f "$t" "$D/inbox.md"
-    exec 9>&-; echo "agent-inbox: cleared $NAME"; exit 0
+    # An item can arrive after the agent's last look. So the items go to inbox-done.md first, and
+    # the start of each one is printed: the agent sees one that it did not handle (manager-rigs,
+    # 2026-12-26). The file is emptied in place: a sender that waits for the lock keeps the same file.
+    lock_inbox
+    if [ -s "$D/inbox.md" ]; then
+      (umask 077; { echo "# cleared $(date '+%F %H:%M')"; cat "$D/inbox.md"; } >> "$D/inbox-done.md") ||
+        { echo "agent-inbox: could not write $D/inbox-done.md, so nothing was cleared" >&2; exit 1; }
+      echo "agent-inbox: cleared $NAME. These items were in it. Did you not see one before? Then handle it now (full text: $D/inbox-done.md):"
+      grep '^- 2' "$D/inbox.md" | cut -c1-160
+      truncate -s 0 "$D/inbox.md"
+    else
+      echo "agent-inbox: $NAME was empty"
+    fi
+    exec 9>&-; exit 0
   fi
   [ "$SHOW" = 1 ] && { cat "$D/inbox.md" 2>/dev/null || echo "(empty)"; exit 0; }
   [ -n "$TEXT" ] || { echo "agent-inbox: no text" >&2; exit 2; }
-  exec 9>>"$D/inbox.md"; flock 9
+  lock_inbox
   printf -- '- %s%s%s: %s\n' "$(date '+%F %H:%M')" "${FROM:+ from $FROM}" "$([ $TAG = 1 ] && echo ' [urgent]')" "$TEXT" >&9
   exec 9>&-
   echo "agent-inbox: left for $NAME"

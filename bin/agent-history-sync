@@ -127,14 +127,17 @@ EOF
 REMOTE=$HOME/.local/share/agent-history-remote
 pull_remote() {
   local f=$HOME/.config/agents/history-pull label target d
+  # Low disk priority on the other side: agents work there at the same time. The search index of
+  # an ee store is left out: ee makes it again from ee.db.
+  local low=(--rsync-path='ionice -c2 -n7 nice -n19 rsync' --exclude='scratch/' --exclude='.ee/index*/' --exclude='.ee/.index*/')
   [ -f "$f" ] || return 0
   while read -r label target rest; do
     case $label in ''|'#'*) continue;; esac
     for d in $rest; do
       mkdir -p "$REMOTE/$label/$d"
-      rsync -a --append-verify --include='*/' --include='*.jsonl' --exclude='*' -e 'ssh -o BatchMode=yes -o ConnectTimeout=20' \
+      rsync -a --append-verify "${low[@]}" --include='*/' --include='*.jsonl' --exclude='*' -e 'ssh -o BatchMode=yes -o ConnectTimeout=20' \
         "$target:$d/" "$REMOTE/$label/$d/" >>"$LOG" 2>&1 || echo "$(date '+%F %T') pull $label $d failed" >>"$LOG"
-      rsync -a --exclude='*.jsonl' --exclude='*.lock' --backup --backup-dir="$REMOTE/.versions/$DATE/$label/$d" \
+      rsync -a "${low[@]}" --exclude='*.jsonl' --exclude='*.lock' --backup --backup-dir="$REMOTE/.versions/$DATE/$label/$d" \
         -e 'ssh -o BatchMode=yes -o ConnectTimeout=20' "$target:$d/" "$REMOTE/$label/$d/" >>"$LOG" 2>&1 || true
     done
   done < "$f"
