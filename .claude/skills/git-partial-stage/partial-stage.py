@@ -201,8 +201,12 @@ def extract_change_groups(hunks: list[Hunk], context: int = 3) -> list[ChangeGro
 
 
 def build_patch(file_header: str, hunks: list[Hunk], groups: list[ChangeGroup],
-                selected_indices: set[int]) -> str:
-    """Build a valid unified diff containing only the selected change groups."""
+                selected_indices: set[int], reverse: bool = False) -> str:
+    """Build a valid unified diff containing only the selected change groups.
+
+    Set reverse for a patch that `git apply --reverse` takes: it must match the
+    new side of the diff, so unselected groups keep their new lines.
+    """
     selected_groups = [g for g in groups if g.index in selected_indices]
     if not selected_groups:
         return ""
@@ -238,11 +242,12 @@ def build_patch(file_header: str, hunks: list[Hunk], groups: list[ChangeGroup],
                     elif dl.kind == '-':
                         out_lines.append('-' + dl.text)
             else:
-                # Convert to context (keep old lines, drop new lines)
+                # Convert to context: keep the lines of the side the patch is
+                # applied to, drop the lines of the other side
+                keep = '+' if reverse else '-'
                 for dl in current_changes:
-                    if dl.kind == '-':
+                    if dl.kind == keep:
                         out_lines.append(' ' + dl.text)
-                    # '+' lines are dropped (not in old file)
             current_changes.clear()
 
         for dl in hunk.lines:
@@ -415,7 +420,7 @@ def cmd_unstage(args):
         print("Error: specify --groups or --grep", file=sys.stderr)
         sys.exit(1)
 
-    patch = build_patch(file_header, hunks, groups, selected)
+    patch = build_patch(file_header, hunks, groups, selected, reverse=True)
 
     with tempfile.NamedTemporaryFile(mode='w', suffix='.diff', delete=False) as f:
         f.write(patch)
