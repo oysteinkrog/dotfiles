@@ -265,8 +265,8 @@ def recently_written(path):
 def claude_sessions(where, titles, subagents, cutoff_s):
     """Sightings and session names from claude-persist snapshots.
 
-    A live session is placed by the current layout (`where`), and skipped
-    when the layout is unknown. A finished one is placed where its snapshot
+    A live session is placed by the current layout (`where`), or by its
+    snapshot when the layout is unknown. A finished one is placed where its snapshot
     says it was, at the snapshot's time: today's layout may have reused its
     terminal for something else."""
     sightings, names = [], []
@@ -287,11 +287,16 @@ def claude_sessions(where, titles, subagents, cutoff_s):
         terminal = hc.get("terminal") or ""
         saved = (hc.get("space") or "", hc.get("tab") or "")
         if live:
-            # Skip this pass when herdr did not answer, or when the terminal
-            # is missing from an otherwise good layout.
-            if where is None or (terminal and terminal not in where):
-                continue
-            space, tab = where.get(terminal, ("", ""))
+            if where is None:
+                # The herdr window is closed, but its sessions still run. Use
+                # the place claude-persist saved; with none, skip this pass.
+                if not saved[0]:
+                    continue
+                space, tab = saved
+            elif terminal and terminal not in where:
+                continue  # missing from an otherwise good layout
+            else:
+                space, tab = where.get(terminal, ("", ""))
         else:
             space, tab = saved
         seen = now_ms() if live else int(mtime * 1000)
