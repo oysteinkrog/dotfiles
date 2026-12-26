@@ -413,6 +413,9 @@ def update_jobd(st, now):
                             r.setdefault(k, "")
                     if isinstance(x.get("argv"), list):
                         r["argv"] = x["argv"]
+                    # The first submit: a job sent again after a timeout keeps its age, under a new id.
+                    if isinstance(x.get("submitted"), (int, float)):
+                        r["submitted"] = x["submitted"]
                     # The compute project jobd ranks the job under (projects.toml), not the worktree.
                     r["jproject"] = x["project"] if isinstance(x.get("project"), str) else ""
                     if x.get("state") == "running" and x.get("attempt"):
@@ -432,7 +435,7 @@ JOBD_DB_EVERY_S = 60
 # The newest read of jobd's database: when, each live attempt's worker, the jobs tried on more
 # than one machine in the last day, and the mizar local-only marks. Not saved: it is read again
 # within a minute of a restart.
-jobd_db_cache = {"at": 0.0, "workers": {}, "tries": {}, "marks": [], "error": ""}
+jobd_db_cache = {"at": 0.0, "workers": {}, "tries": {}, "marks": [], "away": [], "error": ""}
 
 
 def jobd_db(now, path=None):
@@ -473,7 +476,15 @@ def jobd_db(now, path=None):
                                (now,)).fetchall()
         except sqlite3.OperationalError:  # a jobd from before the mizar rerun has no such table
             marks = []
-        c.update(workers=workers, tries=tries, marks=marks, error="")
+        # Jobs whose last run was on another machine: jobd writes no history row for them. In
+        # the form of st["finished"]: [end, class, hash, wall_s, reason].
+        away = [list(x) for x in db.execute(
+            "select r.ended, coalesce(r.cls, ''), coalesce(r.hash, ''), coalesce(r.ended - a.started, 0), "
+            "case when r.exit = 0 then 'ok' else coalesce(r.reason, 'fail') end "
+            "from attempts a join requests r on r.attempt = a.id "
+            "where r.state = 'done' and r.ended > ? and coalesce(a.worker, 'local') != 'local'",
+            (now - HOUR,)).fetchall()]
+        c.update(workers=workers, tries=tries, marks=marks, away=away, error="")
     except sqlite3.Error as exc:
         c["error"] = f"jobd.db: {exc}"[:160]
     finally:
@@ -555,7 +566,7 @@ def jobd_waiting(st, reqs, now):
                 return 0.0
         rec = {"session": r.get("session", ""), "owner": r.get("owner", "")}
         jobs.append((
-            req, int(req.split("-")[0]) / 1e9, r.get("prio", ""), num("mem"), r.get("class", ""),
+            req, num("submitted") or int(req.split("-")[0]) / 1e9, r.get("prio", ""), num("mem"), r.get("class", ""),
             jobd_project(st, req, r, now), int(num("wall")), r.get("session", ""), r.get("agent", ""),
             recorded_owner({k: v or "-" for k, v in rec.items()}), "jobd",
         ))
@@ -714,9 +725,8 @@ def read_conf():
 
 
 def limits(conf):
+    # Not the job limit: the slot meter shows the live one, which the presence file can raise.
     parts = []
-    if "HEAVY_BUILD_MAX_JOBS" in conf:
-        parts.append(f"{conf['HEAVY_BUILD_MAX_JOBS']} jobs")
     if "HEAVY_BUILD_MAX_APP_RUNS" in conf:
         parts.append(f"{conf['HEAVY_BUILD_MAX_APP_RUNS']} app runs")
     if conf.get("HEAVY_BUILD_MEM_CONTROLLER") == "1":
@@ -1302,8 +1312,11 @@ def read_lease(host, run=None):
     run = run or subprocess.run
     old = lease_cache.get(host, {})
     try:
-        argv = json.loads(run([sys.executable, "-I", "-c", LEASE_ARGV, str(JOB_SYSTEM), host],
-                              capture_output=True, text=True, timeout=LEASE_TIMEOUT_S).stdout)
+        h = run([sys.executable, "-I", "-c", LEASE_ARGV, str(JOB_SYSTEM), host],
+                capture_output=True, text=True, timeout=LEASE_TIMEOUT_S)
+        if h.returncode != 0 or not h.stdout.strip():
+            raise ValueError((h.stderr.strip().splitlines() or ["the lease helper said nothing"])[-1][-160:])
+        argv = json.loads(h.stdout)
         r = run(argv, capture_output=True, text=True, timeout=LEASE_TIMEOUT_S)
         d = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
         if r.returncode != 0 or not isinstance(d, dict):
@@ -1540,6 +1553,7 @@ def peers_view(now):
 # change from the panel shows on the next 5 s round). The peers' own lists come from their
 # queue.json ("projectBoard" > "local"), so each card shows every machine.
 PROJECTS_FILE = HOME / ".config/jobd/projects.toml"
+PROJECTS_KEEP_S = 600  # how long the last good job counts stand in while jobd does not answer
 PROJECTS_EVERY_S = 30
 PROJECT_COLUMNS = ("idea", "active", "blocked", "done")
 project_cache = {"at": 0.0, "mtime": None, "local": None}
@@ -1594,6 +1608,16 @@ def read_projects(now):
                 d = json.loads(r.stdout)
                 if isinstance(d, dict) and isinstance(d.get("projects"), list):
                     d.setdefault("machine", own_name())
+                    if "jobd did not answer" in str(d.get("error") or ""):
+                        # The counts are 0, not real: show the last good ones, and ask again in 15 s
+                        # (not each round: a jobd that hangs would hold up every round).
+                        c["at"] = now - PROJECTS_EVERY_S + 15
+                        old = c.get("good")
+                        if old and old.get("rev") == d.get("rev") and now - c["goodAt"] < PROJECTS_KEEP_S:
+                            at = time.strftime("%H:%M:%S", time.localtime(c["goodAt"]))
+                            d = dict(old, error=f"jobd did not answer: job counts are from {at}")
+                    else:
+                        c["good"], c["goodAt"] = d, now
                     c["local"] = d
                     return d
                 why = "job project list gave no project list"
@@ -1647,6 +1671,7 @@ def project_board(now):
         "local": local,
         "machines": [n for n, _ in lists],
         "machineInfo": {n: {"mode": lst.get("mode", "-"), "rev": lst.get("rev", ""),
+                            "error": str(lst.get("error") or "")[:200],
                             "sameRev": lst["rev"] == local["rev"] if lst.get("rev") and local.get("rev") else None}
                         for n, lst in lists},
         "projects": merged,
@@ -2076,14 +2101,15 @@ def build(st, now, ow):
     past = [s for s in st["samples"] if s[0] <= now - TREND_S]
     trend = len(waiting) - past[-1][1] if past else None
 
-    hour_starts = [s for s in st["starts"] if s[0] > now - HOUR]
-    hour_done = [d for d in st["finished"] if d[0] > now - HOUR]
+    # One start per job: a job that came back from another machine and started again is one job.
+    hour_starts = list({s[1]: s for s in reversed(st["starts"]) if s[0] > now - HOUR}.values())
+    hour_done = [d for d in st["finished"] + db["away"] if d[0] > now - HOUR]
     waits = [s[2] for s in hour_starts]
     finished = {}
     for d in hour_done:
         finished[d[4]] = finished.get(d[4], 0) + 1
     arrived = {s[1] for s in st["starts"] if int(s[1].split("-")[0]) / 1e9 > now - HOUR}
-    arrived |= {j[0] for j in waiting if j[1] > now - HOUR}
+    arrived |= {j[0] for j in waiting if int(j[0].split("-")[0]) / 1e9 > now - HOUR}
 
     running = running_builds(st, now) + jobd_running(st, jobd, now, db)
     running.sort(key=lambda b: -b["runtime"])
@@ -2264,6 +2290,15 @@ def run_once(st, ow):
         return json.dumps({"updated": int(now * 1000), "error": f"{type(exc).__name__}: {exc}"}), False
 
 
+def save_caches(st, ow):
+    """Save the cursors. They only spare work after a restart, so a full disk is no reason to stop."""
+    try:
+        save_state(st)
+        save_owners(ow)
+    except OSError as exc:
+        print(f"buildqueue-fetch: cache not saved: {exc}", file=sys.stderr, flush=True)
+
+
 def serve(path, every):
     """Rewrite path every `every` seconds. Saves the cursors once a minute and on exit."""
     import signal
@@ -2283,13 +2318,11 @@ def serve(path, every):
             result, ok = run_once(st, ow)
             write_atomic(out, result)
             if ok and start - saved >= 60:
-                save_state(st)
-                save_owners(ow)
+                save_caches(st, ow)
                 saved = start
             time.sleep(max(0.5, every - (time.time() - start)))
     finally:
-        save_state(st)
-        save_owners(ow)
+        save_caches(st, ow)
 
 
 def main():
@@ -2303,8 +2336,7 @@ def main():
     read_workers(timeout=8)  # one print: do not wait long, the saved list is shown with its age
     result, ok = run_once(st, ow)
     if ok:
-        save_state(st)
-        save_owners(ow)
+        save_caches(st, ow)
     sys.stdout.write(result)
 
 

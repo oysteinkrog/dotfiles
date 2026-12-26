@@ -269,11 +269,15 @@ PlasmoidItem {
     function leaseText(l) {
         if (l.state !== "known")
             return l.error ? i18n("GPU lease: state not read (%1)", l.error) : i18n("GPU lease: state not available yet");
+        // An old answer says nothing about now: never "free" from it. The age is checked here
+        // too (3 minutes, as in the fetch), for when the fetch itself has stopped.
+        if (l.stale || now / 1000 - l.at > 180)
+            return i18n("GPU lease: not known, last read %1 ago", dur(Math.max(0, now / 1000 - l.at))) + (l.error ? " (" + l.error + ")" : "");
         const parts = (l.gpus || []).map(g => g.status === "held" && typeof g.until === "number"
             ? i18n("held, %1 left (lease %2, holder not recorded)", dur(Math.max(0, g.until - now / 1000)), g.lease)
             : g.status === "broken" ? i18n("broken (lease %1)", g.lease) : i18n("%1 (lease %2)", g.status, g.lease));
         const text = parts.length ? parts.join(", ") : (l.busy || []).length ? i18n("GPU used by another container") : i18n("free");
-        return i18n("GPU lease: %1", text) + (l.stale ? " · " + i18n("stale, read %1 ago", dur(Math.max(0, now / 1000 - l.at))) : "");
+        return i18n("GPU lease: %1", text);
     }
 
     // The machine a running job is on: a jobd worker's name, else this machine.
@@ -401,20 +405,31 @@ PlasmoidItem {
     }
     readonly property var rankedProjects: boardProjects.filter(p => p.ranked).sort((a, b) => a.rank - b.rank)
     readonly property var unrankedProjects: boardProjects.filter(p => !p.ranked)
-    // A project change in flight: {id, what: "rank" | "column" | "unrank", value, at}. It
-    // stays until the fetch shows the change, the command fails, or 45 s pass.
+    // A project change in flight: {id, what: "rank" | "column" | "unrank", value, at, source,
+    // rev, ended, note}. It stays until the board shows it, the command fails, or 15 s pass
+    // after the command ended well. On home the command may take two minutes (two ssh calls).
     property var projPending: null
+    property int projCount: 0
     property string projError: ""
+    // The message about a late change, and the list revision it was made at.
+    property var projLate: null
 
     // Runs one `job project` write on this PC. Only one at a time.
     function projectCmd(args, pending) {
         if (projPending !== null)
             return;
         projError = "";
+        // The number is a shell comment: it tells a late answer from the answer to a retry.
+        projCount += 1;
+        const source = quote(board.tool || "job") + " project " + args.map(quote).join(" ") + " --by oystein # " + projCount;
         projPending = Object.assign({
-            at: Date.now()
+            at: Date.now(),
+            source: source,
+            rev: board.rev || "",
+            ended: 0,
+            note: ""
         }, pending);
-        projShell.connectSource(quote(board.tool || "job") + " project " + args.map(quote).join(" ") + " --by oystein");
+        projShell.connectSource(source);
     }
 
     function rankProject(id, pos) {
@@ -441,18 +456,33 @@ PlasmoidItem {
         });
     }
 
-    // Clears the pending change once the board shows it, or after 45 s.
+    // Clears the pending change once the board shows it. After a command that ended well, a
+    // new revision of the list is enough: the real rank can differ from the one asked for.
     function checkPending() {
         const w = projPending;
         if (w === null) {
+            // A late change that the board shows by now: its message is no longer true.
+            if (projLate !== null && projError === projLate.error && (board.rev || "") !== projLate.rev) {
+                projError = "";
+                projLate = null;
+            }
             syncRankModel();
             return;
         }
         const p = ((localQ.projectBoard || {}).projects || []).find(x => x.id === w.id);
-        const done = !p || (w.what === "rank" && p.ranked && p.rank === w.value) || (w.what === "column" && p.column === w.value) || (w.what === "unrank" && !p.ranked);
-        if (done || Date.now() - w.at > 45000) {
-            if (!done)
-                projError = i18n("No change seen for %1 after 45 s", w.id);
+        const shown = !!p && ((w.what === "rank" && p.ranked && p.rank === w.value) || (w.what === "column" && p.column === w.value) || (w.what === "unrank" && !p.ranked));
+        const done = shown || (w.ended > 0 && (board.rev || "") !== w.rev);
+        if (done || (w.ended > 0 ? Date.now() - w.ended > 15000 : Date.now() - w.at > 150000)) {
+            if (!done) {
+                projError = w.ended > 0 ? i18n("The change to %1 was saved, but this board does not show it yet. %2", w.id, w.note) : i18n("No answer about the change to %1", w.id);
+                projLate = {
+                    error: projError,
+                    rev: board.rev || ""
+                };
+            }
+            // Not the order that was dropped: draw the list again from the real one.
+            if (!shown)
+                rankKey = "";
             projPending = null;
         }
         syncRankModel();
@@ -491,8 +521,14 @@ PlasmoidItem {
         onNewData: (source, data) => {
             disconnectSource(source);
             const code = data["exit code"];
-            if (code !== 0) {
-                const text = String(data.stderr || data.stdout || "").trim().split("\n").pop();
+            const mine = root.projPending !== null && root.projPending.source === source;
+            const text = String(data.stderr || (code !== 0 ? data.stdout : "") || "").trim().split("\n").pop();
+            if (code === 0 && mine)
+                root.projPending = Object.assign({}, root.projPending, {
+                    ended: Date.now(),
+                    note: text
+                });
+            else if (code !== 0 && (mine || root.projPending === null)) {
                 root.projError = text || i18n("job project failed with exit %1", code);
                 root.projPending = null;
                 root.rankKey = "";
@@ -800,7 +836,12 @@ PlasmoidItem {
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: root.load()
+        onTriggered: {
+            root.load();
+            // Also when queue.json stands still: a change must not lock the board for good.
+            if (root.projPending !== null)
+                root.checkPending();
+        }
     }
 
     // Plasma style (panel) colours from buildqueue-fetch. Empty until the first fetch, and
@@ -2776,12 +2817,13 @@ PlasmoidItem {
                 }
             }
             PlasmaComponents.Label {
-                visible: !root.queueShown && (root.projError !== "" || (root.board.error || "") !== "")
+                visible: !root.queueShown && text !== ""
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 font.pointSize: root.fsSmall
                 color: Kirigami.Theme.negativeTextColor
-                text: root.projError !== "" ? root.projError : root.board.error || ""
+                // The failed change, this machine's error, and each other machine's.
+                text: [root.projError, root.board.error || ""].concat(root.boardMachines.filter(m => m !== (root.board.local || {}).machine && ((root.board.machineInfo || {})[m] || {}).error).map(m => m + ": " + root.board.machineInfo[m].error)).filter(t => t !== "").join("\n")
             }
             Card {
                 Layout.fillWidth: true
@@ -3122,7 +3164,7 @@ PlasmoidItem {
                 Layout.fillWidth: true
                 visible: root.projListShown && root.board.source === "file"
                 wrapMode: Text.Wrap
-                text: i18n("Read from the project file: levels and job counts show once jobd has the job project commands. Until then, changes here fail.")
+                text: i18n("Levels and job counts are missing: the project list came from the file, because the job command did not answer (%1). Changes may fail.", root.board.fallback || "?")
             }
             Item {
                 Layout.fillHeight: true
