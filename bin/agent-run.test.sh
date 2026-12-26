@@ -7,7 +7,7 @@ ODIR=$(mktemp -d) || exit 1
 trap 'rm -rf "$ODIR"' EXIT
 echo abc-1 > "$ODIR/sid"
 # Only the functions under test, copied out of agent-run.
-for f in look own_pids own_run_open has_background close_run; do
+for f in look own_pids own_run_open has_background shell_free close_run; do
   sed -n "/^$f() {/,/^}/p" "$SRC"
 done > "$ODIR/functions.sh"
 . "$ODIR/functions.sh"
@@ -84,6 +84,12 @@ check "mgr-x: a second Claude that names our session id" no own_run_open
 reset; PS_OK=no; check "mgr-x: ps fails, not ours to end" no own_run_open
 reset; SUDO_OK=no; check "mgr-x: sudo fails, not ours to end" no own_run_open
 check "mgr-x: sudo fails, counts as background" yes has_background abc-1
+# The start line is typed only when the shell runs nothing. An unknown shell is not free.
+free_with() ( pgrep() { [ "$1 $2" = "-P 40" ] && [ -n "$KIDS" ] && echo "$KIDS"; }; shell_free t1 )
+KIDS=; check "a shell without a child is free" yes free_with
+KIDS=5000; check "a shell with a child is busy" no free_with
+free_gone() ( hc() { return 1; }; shell_free t1 )
+check "a terminal that is gone is not free" no free_gone
 # The end of a run: result exits before end_claude unless both checks are good.
 SID=abc-1 WHY=timer START=0
 as_target() { [ -z "$FINISH" ] || echo "$FINISH"; return "$FINISH_RC"; }
