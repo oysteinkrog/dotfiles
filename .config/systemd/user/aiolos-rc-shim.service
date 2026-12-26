@@ -7,6 +7,9 @@ Description=aiolos-rc shared TLS shim for --no-pin Claude sessions
 ExecStart=%h/.config/aiolos-rc/aiolos-rc --serve-shared
 Restart=always
 RestartSec=2
+# Every session keeps several connections open, each with two sockets here: 50 sessions used 859
+# of the default 1024 on 2026-12-26. Above the limit, new model requests hang.
+LimitNOFILE=65536:1048576
 UnsetEnvironment=LD_PRELOAD AIOLOS_RC_PORT ANTHROPIC_BASE_URL
 
 [Install]
