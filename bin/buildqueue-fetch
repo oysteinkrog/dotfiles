@@ -1684,6 +1684,76 @@ def project_board(now):
     }
 
 
+# Work or personal: ~/.config/view-scope holds "work" (the default) or "all", written by
+# bin/view-scope. The fetch marks each job and session row that belongs to a personal project
+# (its kind in the project file), and the panel hides the marked rows. Totals count every job.
+VIEW_SCOPE = HOME / ".config/view-scope"
+LANE_KIND_KEEP_S = 7 * 24 * 3600
+
+
+def view_scope():
+    try:
+        return "all" if VIEW_SCOPE.read_text().strip() == "all" else "work"
+    except (OSError, UnicodeDecodeError):
+        return "work"
+
+
+def personal_marker(st, projects, reqs, now):
+    """A function (lane, owner, request id) -> True for a personal project's job. It goes by the
+    project jobd gave the job, then by the match lists: names, the job's folder, and last the
+    folder rules' own last part against the lane name (a finished job has no folder here).
+    A lane learned from a live job keeps its kind for a week. No match means work."""
+    from fnmatch import fnmatchcase
+
+    kinds = {p["id"]: p.get("kind") == "personal" for p in projects}
+    names, dirs, tails = [], [], []
+    for p in sorted(projects, key=lambda p: not p.get("ranked")):  # stable: rank order, then unranked
+        for m in p.get("match") or []:
+            if m.startswith(("/", "~/")):
+                dirs.append((str(HOME) + m[1:] if m[0] == "~" else m, p["id"]))
+                tail = m.rstrip("/").rsplit("/", 1)[-1]
+                if tail.strip("*?"):
+                    tails.append((tail, p["id"]))
+            else:
+                names.append((m, p["id"]))
+    learned = st.setdefault("laneKind", {})  # lane -> [personal, seen]
+    for lane in [k for k, (_, seen) in learned.items() if seen < now - LANE_KIND_KEEP_S]:
+        del learned[lane]
+
+    def first(rules, values):
+        return next((kinds[pid] for glob, pid in rules if any(v and fnmatchcase(v, glob) for v in values)), None)
+
+    def personal(lane, owner="", req=""):
+        r = (reqs or {}).get(req) or {}
+        lane = lane or "(none)"
+        hit = kinds.get(r.get("jproject", ""))
+        if hit is None:
+            hit = first(names, (lane, r.get("lane", ""), owner))
+        if hit is None and r.get("cwd"):
+            hit = first(dirs, (r["cwd"],))
+        if hit is not None and r and lane not in ("(none)", "~"):
+            learned[lane] = [hit, now]
+        if hit is None and lane in learned:
+            hit = learned[lane][0]
+        if hit is None:
+            hit = first(tails, (lane,))
+        return bool(hit)
+
+    return personal
+
+
+def first_rows(rows, count):
+    """The first COUNT rows, and the first COUNT that are not personal, in their order."""
+    out, work = [], 0
+    for i, r in enumerate(rows):
+        if i < count or (work < count and not r["personal"]):
+            out.append(r)
+        work += not r["personal"]
+        if i >= count and work >= count:
+            break
+    return out
+
+
 # The World view of the Projects tab draws each project on a fixed plot. The plots, islands,
 # landmarks and the path are in world.toml next to the project file (the private life repo,
 # which sits in a different folder on each desktop). Read again only when the file changes.
@@ -2187,6 +2257,14 @@ def build(st, now, ow):
     for n, r in proj.items():
         r["prio"] = lane_prio(rules, n, r["owner"])
     projects = sorted(proj.values(), key=lambda r: (-r["waiting"], -r["running"], -r["started"] - r["finished"], r["name"]))
+    board = project_board(now)
+    personal = personal_marker(st, board["projects"], jobd, now)
+    # The live jobs first: they teach the lane its kind.
+    for b in running:
+        b["personal"] = personal(b["project"], b["owner"], b.get("id", ""))
+    queue_personal = {j[0]: personal(j[5], j[9], j[0]) for j in queue}
+    for n, r in proj.items():
+        r["personal"] = personal(n, r["owner"])
 
     def owner(project, rec=""):
         r = proj.get(project or "(none)")
@@ -2196,15 +2274,16 @@ def build(st, now, ow):
         return {"owner": name, "ownerHow": how, "ownerLive": live}
 
     nxt = [
-        {"project": j[5] or "(none)", "cls": j[4], "prio": j[2], "waited": int(now - j[1]), "est": j[6], "cause": cause(j[0]), "remoteOk": remote_ok(st, j, now), "queue": j[10], **owner(j[5], j[9])}
-        for j in queue[:NEXT_SHOWN]
+        {"project": j[5] or "(none)", "cls": j[4], "prio": j[2], "waited": int(now - j[1]), "est": j[6], "cause": cause(j[0]), "remoteOk": remote_ok(st, j, now), "queue": j[10], "personal": queue_personal[j[0]], **owner(j[5], j[9])}
+        for j in queue[:QUEUE_SHOWN]
     ]
+    nxt = first_rows(nxt, NEXT_SHOWN)
     # Every job in the order heavy-build runs it: the running ones, then the queue.
     queue_rows = [
-        {"state": "running", "project": b["project"] or "(none)", "cls": b["cls"], "prio": b["prio"], "age": b["runtime"], "queue": b.get("queue", ""), **owner(b["project"], b["owner"])}
+        {"state": "running", "project": b["project"] or "(none)", "cls": b["cls"], "prio": b["prio"], "age": b["runtime"], "queue": b.get("queue", ""), "personal": b["personal"], **owner(b["project"], b["owner"])}
         for b in running
     ] + [
-        {"state": "waiting", "pos": pos[j[0]], "project": j[5] or "(none)", "cls": j[4], "prio": j[2], "age": int(now - j[1]), "cause": cause(j[0]), "remoteOk": remote_ok(st, j, now), "queue": j[10], **owner(j[5], j[9])}
+        {"state": "waiting", "pos": pos[j[0]], "project": j[5] or "(none)", "cls": j[4], "prio": j[2], "age": int(now - j[1]), "cause": cause(j[0]), "remoteOk": remote_ok(st, j, now), "queue": j[10], "personal": queue_personal[j[0]], **owner(j[5], j[9])}
         for j in queue[:QUEUE_SHOWN]
     ]
     write_marks(st, current_marks(st, queue, now), now)
@@ -2222,6 +2301,13 @@ def build(st, now, ow):
             return int(conf.get(key, ""))
         except ValueError:
             return 0
+
+    remote = remote_view(update_remote(st, now), now, owner, jobd)
+    for x in remote["running"]:
+        x["personal"] = personal(x["project"], x.get("owner", ""))
+    tried = tried_view(st, db["tries"], jobd, now)
+    for x in tried:
+        x["personal"] = personal(x["project"], "", x["id"])
 
     prios = {}
     for j in waiting:
@@ -2265,19 +2351,21 @@ def build(st, now, ow):
             "trendMinutes": TREND_S // 60,
         },
         "projects": group_by_owner(projects, rules),
+        "projectsWork": group_by_owner([r for r in projects if not r["personal"]], rules),
+        "viewScope": view_scope(),
         "queue": queue_rows,
         "limits": limits(conf),
         "theme": theme(st, now),
         "panelTheme": panel_theme(st),
-        "remote": remote_view(update_remote(st, now), now, owner, jobd),
-        "tried": tried_view(st, db["tries"], jobd, now),
+        "remote": remote,
+        "tried": tried,
         "mizarLocal": marks_view(st, db["marks"]),
         "fleet": dict(fleet_view(fleet_sample()), score=fleet_score(now)),
         "jobdDbError": db["error"],
         "machine": this_machine(st, now, running, len(queue), st["jobd"].get("maxjobs") or as_int("HEAVY_BUILD_MAX_JOBS")),
         "peers": peers_view(now),
         "name": own_name(),
-        "projectBoard": project_board(now),
+        "projectBoard": board,
         "projectWorld": project_world(),
     }
 

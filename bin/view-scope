@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Show or change whether the desktop screens show personal projects.
+
+  view-scope            print the current setting: work or all
+  view-scope work       hide personal projects (the default)
+  view-scope all        show everything
+  view-scope toggle     switch between the two
+  --local               change this computer only, not the other desktops
+
+The setting is one word in ~/.config/view-scope. A missing file, or any other word, means
+work. The Build Queue panel and the Herdr sidebar read it. It only changes what they show:
+jobs, ranks and sessions are not touched. The other desktops are the hosts in
+~/.config/buildqueue/peers; one that does not answer keeps its own setting (exit code 3).
+"""
+import os
+import pathlib
+import subprocess
+import sys
+
+HOME = pathlib.Path.home()
+FILE = HOME / ".config/view-scope"
+PEERS = HOME / ".config/buildqueue/peers"
+
+
+def read():
+    try:
+        return "all" if FILE.read_text().strip() == "all" else "work"
+    except (OSError, UnicodeDecodeError):
+        return "work"
+
+
+def write(word):
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = FILE.with_name(f"view-scope.{os.getpid()}.tmp")
+    tmp.write_text(word + "\n")
+    os.replace(tmp, FILE)
+
+
+def peers():
+    try:
+        lines = PEERS.read_text().splitlines()
+    except OSError:
+        return []
+    return [x.split()[0] for x in (ln.split("#", 1)[0].strip() for ln in lines) if x and not x.startswith("-")]
+
+
+def main():
+    args = sys.argv[1:]
+    local = "--local" in args
+    args = [a for a in args if a != "--local"]
+    if not args:
+        print(read())
+        return 0
+    if len(args) != 1 or args[0] not in ("work", "all", "toggle"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 0 if args[0] in ("-h", "--help") else 2
+    word = args[0]
+    if word == "toggle":
+        word = "work" if read() == "all" else "all"
+    write(word)
+    print(word)
+    failed = []
+    for host in [] if local else peers():
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, "bin/view-scope", word, "--local"]
+        try:
+            ok = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=15).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        if not ok:
+            failed.append(host)
+    if failed:
+        print(f"view-scope: not changed on {', '.join(failed)}", file=sys.stderr)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

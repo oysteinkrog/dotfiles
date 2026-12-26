@@ -72,7 +72,7 @@ PlasmoidItem {
         : server !== "" && !serverPeer ? i18n("%1 is no longer in ~/.config/buildqueue/peers", server)
         : server !== "" && q.updated === 0 ? i18n("No data from %1 yet", server) + (serverPeer.error ? ": " + serverPeer.error : "")
         : q.updated === 0 && now - startedAt > 15000 ? i18n("No data in %1. Start the window with buildqueue-window.", dataFile)
-        : (q.error || "")
+        : (q.error || scopeError)
     readonly property double startedAt: Date.now()
 
     readonly property var running: q.running || []
@@ -84,7 +84,41 @@ PlasmoidItem {
     readonly property var velocity: q.velocity || ({
             finished: {}
         })
-    readonly property var projects: q.projects || []
+    // Work only, or everything: ~/.config/view-scope through the fetch, for the whole desktop.
+    // The fetch marks personal rows. The totals keep counting every job.
+    property string scopeWanted: ""
+    property string scopeError: ""
+    readonly property bool showPersonal: (scopeWanted || localQ.viewScope || "work") === "all"
+    function inScope(row) {
+        return showPersonal || row.personal !== true;
+    }
+    readonly property var shownRunning: running.filter(inScope)
+    readonly property var projects: (showPersonal ? q.projects : q.projectsWork || q.projects) || []
+    // What the switch hides on the page shown.
+    readonly property int scopeHidden: showPersonal ? 0 : pageMode === "projects" ? boardProjects.length - shownProjects.length
+        : (q.projects || []).reduce((n, s) => n + (s.lanes || []).filter(l => l.personal === true).length, 0)
+    function setScope(word) {
+        scopeWanted = word;
+        scopeError = "";
+        scopeShell.connectSource("\"$HOME/bin/view-scope\" " + word);
+    }
+    P5Support.DataSource {
+        id: scopeShell
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            const code = data["exit code"];
+            if (code !== 0)
+                root.scopeError = String(data.stderr || "").trim().split("\n").pop() || i18n("view-scope failed (exit %1)", code);
+            if (code !== 0 && code !== 3)
+                root.scopeWanted = "";
+        }
+    }
+    onLocalQChanged: {
+        if (scopeWanted !== "" && localQ.viewScope === scopeWanted)
+            scopeWanted = "";
+    }
+    onShowPersonalChanged: Qt.callLater(syncRankModel)
     readonly property var gate: q.gate || ({
             state: "unknown"
         })
@@ -97,7 +131,7 @@ PlasmoidItem {
     readonly property string gateState: gate.state === "open" && jobdPaused ? "paused" : gate.state
     // Running jobs jobd counts against the job limit: all but the idle ones it flags.
     readonly property int countedRunning: running.length - (slots.idle || 0)
-    readonly property var nextJobs: (q.next || []).slice(0, 4)
+    readonly property var nextJobs: (q.next || []).filter(inScope).slice(0, 4)
     // Builds sent to other machines with the job system (`job run --on WORKER`).
     readonly property var remote: q.remote || ({})
     readonly property var remoteRunning: remote.running || []
@@ -117,7 +151,7 @@ PlasmoidItem {
     // Other machines running this widget, read by the fetch script over ssh.
     readonly property var peers: q.peers || []
     // Remote jobs sent from this machine and from the peers.
-    readonly property var allRemoteRunning: peers.reduce((all, p) => all.concat(p.fresh ? p.running || [] : []), remoteRunning.slice())
+    readonly property var allRemoteRunning: peers.reduce((all, p) => all.concat(p.fresh ? p.running || [] : []), remoteRunning.slice()).filter(inScope)
 
     // A worker report that loses to any other report of the same name: one this machine cannot
     // reach, one that is closed or gives no answer (only fleet sampler numbers), or an old one.
@@ -316,7 +350,7 @@ PlasmoidItem {
         return lines.join("\n");
     }
 
-    readonly property var tried: q.tried || []
+    readonly property var tried: (q.tried || []).filter(inScope)
     readonly property var mizarLocal: q.mizarLocal || []
 
     function machineTip(m) {
@@ -378,7 +412,7 @@ PlasmoidItem {
     property var expanded: ({})
     // The Sessions list: "session" groups jobs by owning session, "queue" lists them in run order.
     property string listMode: "session"
-    readonly property var queueRows: q.queue || []
+    readonly property var queueRows: (q.queue || []).filter(inScope)
     // A priority change in flight: the rule name, until the next fetch shows it.
     property string prioBusy: ""
 
@@ -392,6 +426,7 @@ PlasmoidItem {
     readonly property bool projListShown: !queueShown && projectsMode === "list"
     readonly property var board: localQ.projectBoard || ({})
     readonly property var boardProjects: board.projects || []
+    readonly property var shownProjects: showPersonal ? boardProjects : boardProjects.filter(p => p.kind !== "personal")
     readonly property var boardMachines: board.machines || []
 
     // Project P's level on MACHINE. A machine whose ranking is off does not use the level, and
@@ -405,7 +440,7 @@ PlasmoidItem {
         return info.sameRev === false ? i18n("%1 (other list)", level) : level;
     }
     readonly property var rankedProjects: boardProjects.filter(p => p.ranked).sort((a, b) => a.rank - b.rank)
-    readonly property var unrankedProjects: boardProjects.filter(p => !p.ranked)
+    readonly property var shownUnranked: shownProjects.filter(p => !p.ranked)
     // A project change in flight: {id, what: "rank" | "column" | "unrank", value, at, source,
     // rev, ended, note}. It stays until the board shows it, the command fails, or 15 s pass
     // after the command ended well. The command may take two minutes.
@@ -440,6 +475,21 @@ PlasmoidItem {
             what: "rank",
             value: pos
         });
+    }
+
+    // A drop in the ranking list. While projects are hidden, a row's place in the list is not
+    // its rank: the project goes right below the row above it, or right above the row below it.
+    function dropProject(id, row) {
+        const others = rankedProjects.map(p => p.id).filter(x => x !== id);
+        const above = row > 0 ? rankModel.get(row - 1).pid : "";
+        const below = row + 1 < rankModel.count ? rankModel.get(row + 1).pid : "";
+        const at = above !== "" ? others.indexOf(above) + 1 : others.indexOf(below);
+        if ((above === "" && below === "") || at < 0 || (above !== "" && at === 0)) {
+            rankKey = "";
+            syncRankModel();
+            return;
+        }
+        rankProject(id, at + 1);
     }
 
     function setProjectColumn(id, column) {
@@ -502,7 +552,7 @@ PlasmoidItem {
     function syncRankModel() {
         if (rankDragging || (projPending !== null && projPending.what !== "column"))
             return;
-        const ranked = ((localQ.projectBoard || {}).projects || []).filter(p => p.ranked).sort((a, b) => a.rank - b.rank);
+        const ranked = ((localQ.projectBoard || {}).projects || []).filter(p => p.ranked && (showPersonal || p.kind !== "personal")).sort((a, b) => a.rank - b.rank);
         const key = ranked.map(p => p.id).join("\u0000");
         if (key === rankKey)
             return;
@@ -1246,7 +1296,7 @@ PlasmoidItem {
 
         readonly property var causeList: (root.waiting.causes || []).slice(0, 3)
         readonly property var causeParts: (root.waiting.causes || []).map((c, i) => [c.count, causePalette[Math.min(i, causePalette.length - 1)]])
-        readonly property real runMax: root.running.reduce((a, b) => Math.max(a, b.runtime), 60)
+        readonly property real runMax: root.shownRunning.reduce((a, b) => Math.max(a, b.runtime), 60)
         readonly property real nextMax: root.nextJobs.reduce((a, j) => Math.max(a, j.waited), 60)
         readonly property real laneMax: root.projects.reduce((a, p) => Math.max(a, p.waiting + p.running + p.finished), 1)
         readonly property real queueMax: root.queueRows.reduce((a, j) => Math.max(a, j.age), 60)
@@ -1328,6 +1378,25 @@ PlasmoidItem {
                             font.pointSize: root.fsSmall
                             opacity: pageTab.on ? 1 : 0.65
                         }
+                    }
+                }
+                // Work only, or everything. The same setting drives the Herdr sidebar.
+                HoverRow {
+                    id: scopeTab
+                    clickable: true
+                    tip: (root.showPersonal ? i18n("Personal projects are shown. Click to hide them.") : i18n("Personal projects are hidden: %1 on this page. Click to show them.", root.scopeHidden)) + "\n" + i18n("This only changes what you see. Their jobs run as before, and the totals count them.")
+                    color: root.showPersonal ? root.tint(0.14) : hovered ? root.tint(0.08) : "transparent"
+                    border.width: 1
+                    border.color: root.showPersonal ? root.tint(0.24) : root.tint(0.12)
+                    TapHandler {
+                        onTapped: root.setScope(root.showPersonal ? "work" : "all")
+                    }
+                    PlasmaComponents.Label {
+                        Layout.leftMargin: Kirigami.Units.smallSpacing
+                        Layout.rightMargin: Kirigami.Units.smallSpacing
+                        text: root.showPersonal ? i18n("All") : i18n("Work")
+                        font.pointSize: root.fsSmall
+                        opacity: root.showPersonal ? 1 : 0.65
                     }
                 }
                 // One button per machine; a click shows that machine's panel. The shown one is
@@ -1928,11 +1997,11 @@ PlasmoidItem {
                     }
                 }
                 Repeater {
-                    model: root.running.length
+                    model: root.shownRunning.length
                     delegate: HoverRow {
                         id: runRow
                         required property int index
-                        readonly property var job: root.running[index] || ({})
+                        readonly property var job: root.shownRunning[index] || ({})
                         readonly property var own: root.queueRows[index] && root.queueRows[index].state === "running" ? root.queueRows[index] : ({})
                         Layout.fillWidth: true
                         minHeight: view.rowH
@@ -1996,7 +2065,7 @@ PlasmoidItem {
                     }
                 }
                 Small {
-                    visible: root.running.length === 0
+                    visible: root.shownRunning.length === 0
                     text: i18n("Nothing running")
                 }
             }
@@ -2457,6 +2526,13 @@ PlasmoidItem {
                     Item {
                         Layout.fillWidth: true
                     },
+                    Small {
+                        visible: root.scopeHidden > 0
+                        text: i18n("%1 personal hidden", root.scopeHidden)
+                        TapHandler {
+                            onTapped: root.setScope("all")
+                        }
+                    },
                     Repeater {
                         model: root.listMode === "session" ? [[i18n("waiting"), view.waitColor], [i18n("running"), view.runColor], [i18n("ok"), view.okColor], [i18n("failed"), view.failColor]] : []
                         delegate: RowLayout {
@@ -2838,6 +2914,13 @@ PlasmoidItem {
                         Layout.fillWidth: true
                     },
                     Small {
+                        visible: root.scopeHidden > 0
+                        text: i18n("%1 personal hidden", root.scopeHidden)
+                        TapHandler {
+                            onTapped: root.setScope("all")
+                        }
+                    },
+                    Small {
                         text: i18n("Drag to reorder. The top project's jobs start first.")
                         elide: Text.ElideRight
                         Layout.minimumWidth: 0
@@ -2911,7 +2994,7 @@ PlasmoidItem {
                                         rankList.dragIndex = -1;
                                         root.rankDragging = false;
                                         if (from >= 0 && to >= 0 && from !== to)
-                                            root.rankProject(id, to + 1);
+                                            root.dropProject(id, to);
                                     }
                                     onCanceled: {
                                         rankList.dragFrom = -1;
@@ -2923,7 +3006,8 @@ PlasmoidItem {
                                 }
                             }
                             Cell {
-                                text: rankRow.index + 1
+                                // The real rank: hidden projects keep their numbers.
+                                text: root.showPersonal || rankRow.p.rank === undefined ? rankRow.index + 1 : rankRow.p.rank
                                 horizontalAlignment: Text.AlignRight
                                 Layout.preferredWidth: view.gu * 1.2
                                 opacity: 0.7
@@ -2961,7 +3045,7 @@ PlasmoidItem {
                 }
                 // Unranked projects: proposed by agents, shown here until placed.
                 PlasmaComponents.Label {
-                    visible: root.unrankedProjects.length > 0
+                    visible: root.shownUnranked.length > 0
                     Layout.topMargin: Kirigami.Units.smallSpacing * 2
                     text: i18n("Not ranked: jobs run at normal, unless another ranked project matches them")
                     Layout.fillWidth: true
@@ -2971,7 +3055,7 @@ PlasmoidItem {
                     opacity: 0.8
                 }
                 Repeater {
-                    model: root.unrankedProjects
+                    model: root.shownUnranked
                     delegate: HoverRow {
                         id: unrankedRow
                         required property var modelData
@@ -3010,7 +3094,7 @@ PlasmoidItem {
                         Layout.fillWidth: true
                     },
                     Small {
-                        text: i18n("%1 projects. Columns are labels: only the ranking and the machine rules decide which jobs start.", root.boardProjects.length)
+                        text: i18n("%1 projects. Columns are labels: only the ranking and the machine rules decide which jobs start.", root.shownProjects.length)
                     }
                 ]
                 RowLayout {
@@ -3021,7 +3105,7 @@ PlasmoidItem {
                         delegate: ColumnLayout {
                             id: boardCol
                             required property var modelData
-                            readonly property var items: root.boardProjects.filter(p => p.column === modelData[0]).sort((a, b) => (a.ranked ? a.rank : 1e6) - (b.ranked ? b.rank : 1e6))
+                            readonly property var items: root.shownProjects.filter(p => p.column === modelData[0]).sort((a, b) => (a.ranked ? a.rank : 1e6) - (b.ranked ? b.rank : 1e6))
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             Layout.alignment: Qt.AlignTop

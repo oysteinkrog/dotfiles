@@ -30,7 +30,8 @@ Item {
 
     readonly property var localQ: host ? host.localQ : ({})
     readonly property var map: localQ.projectWorld || ({})
-    readonly property var board: localQ.projectBoard || ({})
+    // Without the personal projects while the panel hides them; their plots then look free.
+    readonly property var board: Object.assign({}, localQ.projectBoard || {}, host && host.shownProjects ? {projects: host.shownProjects} : {})
     // Only what the scene draws. The file is rewritten every 5 s; the scene is rebuilt only
     // when this text changes.
     readonly property string dataKey: JSON.stringify([map, (board.projects || []).map(p => [p.id, p.name, p.kind, p.column, p.ranked, p.rank, p.levels, p.jobsBy]), board.unsorted || {}, board.machines || [], here, host ? host.themed : false, host ? host.pt : {}])
