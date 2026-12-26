@@ -79,7 +79,13 @@ if [ "${1:-}" = --inner ]; then
         ee resume --workspace "$DIR" --format markdown 2>/dev/null | head -80
         echo
         echo "## Memories for this run (ee pack)"
-        ee pack "${LOOP:-run one round of your loop}" --workspace "$DIR" --max-tokens 3000 --format markdown 2>/dev/null
+        # ee pack reads the whole store (minutes on a slow disk) for a question that is the same each run,
+        # so its answer serves for 4 hours, unless the agent file changed. The state file has the newest facts.
+        if [ ! -s "$DIR/pack.md" ] || [ "$FILE" -nt "$DIR/pack.md" ] || [ -z "$(find "$DIR/pack.md" -mmin -240)" ]; then
+          ee pack "${LOOP:-run one round of your loop}" --workspace "$DIR" --max-tokens 3000 --format markdown > "$DIR/pack.md.new" 2>/dev/null &&
+            [ -s "$DIR/pack.md.new" ] && mv -f "$DIR/pack.md.new" "$DIR/pack.md"
+        fi
+        cat "$DIR/pack.md" 2>/dev/null
       } > "$DIR/brief.md.new" && mv -f "$DIR/brief.md.new" "$DIR/brief.md" ;;
     show)  # the --dry-run report: WHY SPACE
       echo "file $FILE, space $2, work dir $(workdir), state $STATE"; echo "prompt: $(prompt "$1")"; echo; cat "$DIR/brief.md" ;;
