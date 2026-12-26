@@ -8,7 +8,7 @@ argument-hint: "<target: beads, plan file, or code path> [--max-rounds N] [--ski
 
 Orchestrate the full review-fix-validate-verify loop that takes artifacts from "draft" to "implementation-ready." Combines `/swarm-review` and `/swarm-oracle` into an iterative pipeline with convergence tracking.
 
-**Models:** every review round and every verifier is a bounded GPT-6.3 Astra run at effort `medium` (one prompt of about 60k tokens with the excerpts pasted in, run from an empty directory with the shell tools off, at most 4 at once; see `/consult-oracles`, Bounded Astra run). If Codex fails, use Opus 5.6 at effort `xhigh`, then Fable, and say so. Fable also cross-checks a security lens on a high-stakes change. Agents that apply fixes stay on Claude (Sonnet, Opus for hard fixes).
+**Models:** every review round and every verifier is a bounded GPT-6.3 Astra run at effort `medium` (one prompt of about 60k tokens with the excerpts pasted in, run from an empty directory with the shell tools off, at most 4 at once; see `/consult-oracles`, Bounded Astra run). If Codex fails, use Opus 5.6 at effort `xhigh`, then Fable, and say so. An Opus 5.6 run at `xhigh` also cross-checks a security lens on a high-stakes change. Agents that apply fixes stay on Claude (Sonnet, Opus for hard fixes).
 
 ## When to Use
 
@@ -29,7 +29,7 @@ Draft Artifact
 [Round 2] Oracle Consensus (2x Astra) --> Fix corrections
      |
      v
-[Round 3] Fresh-Eyes Hardening (8 Sonnet agents) --> Fix + embed cross-cutting
+[Round 3] Fresh-Eyes Hardening (up to 8 Sonnet agents, one slice each) --> Fix + embed cross-cutting
      |
      v
 [Round 4] Final Correctness Pass (4 Astra verifier runs + 1 Astra oracle) --> Verify all fixes
@@ -40,25 +40,34 @@ Hardened Artifact (ready for implementation)
 
 Each round is optional and can be repeated. The pipeline exits when convergence criteria are met.
 
+For beads, use the checklists in `/swarm-beads-quality` in each round: the review lenses, the
+Given/When/Then rules, the cross-cutting section and the final checklist. The rounds, team sizes
+and stop rules are the ones in this skill.
+
 ## Workflow
 
 ### Step 0: Baseline Snapshot
 
-Before starting, capture the current state:
+Before starting, make the folder and capture the current state:
 
 ```bash
+mkdir -p {artifact_dir}
+git rev-parse HEAD > {artifact_dir}/baseline-commit.txt
 # For beads
-br list --status open --json > {artifact_dir}/baseline-beads.json
+br list --status open --limit 0 --json > {artifact_dir}/baseline-beads.json
 # For plans
 cp {plan_file} {artifact_dir}/baseline-plan.md
 # For code
-git stash create > {artifact_dir}/baseline-stash.txt || git rev-parse HEAD > {artifact_dir}/baseline-commit.txt
+git stash create > {artifact_dir}/baseline-stash.txt
+git status --short > {artifact_dir}/baseline-status.txt
 ```
+
+The stash file holds the id of a commit with the uncommitted changes. It is empty when there are
+none. New untracked files are not in that commit: the status file only names them.
 
 Create tracking file:
 
 ```bash
-mkdir -p {artifact_dir}
 echo "# Hardening Pipeline Log" > {artifact_dir}/hardening-log.md
 echo "Target: {target}" >> {artifact_dir}/hardening-log.md
 echo "Started: $(date -Iseconds)" >> {artifact_dir}/hardening-log.md
@@ -117,7 +126,9 @@ After oracles complete:
 
 ### Step 3: Fresh-Eyes Hardening
 
-Spawn 8 Sonnet agents (`model: "sonnet"`), each with a different hardening focus. They apply fixes, so they stay on Claude. These agents have NOT seen previous round findings, so they review with fresh perspective.
+Split the target into slices: one epic of beads, one plan file or one folder of code each. No bead and no file is in two slices, because `br update --description` replaces the whole text and the last writer would win. Spawn one Sonnet agent (`model: "sonnet"`) per slice, up to 8. Each agent covers all 8 focus points below for its slice. They apply fixes, so they stay on Claude. These agents have NOT seen previous round findings, so they review with fresh perspective.
+
+When the whole target is one plan file, split it by section. The agents then return proposed edits, and the leader applies them.
 
 | # | Focus | Instructions |
 |---|-------|-------------|
@@ -133,32 +144,41 @@ Spawn 8 Sonnet agents (`model: "sonnet"`), each with a different hardening focus
 Agent prompt template:
 
 ```
-You are a hardening agent with focus: **{FOCUS_NAME}**
+You are a hardening agent for this slice: **{SLICE_NAME}**
 
 ## Your Task
-{FOCUS_INSTRUCTIONS}
+{ALL_8_FOCUS_POINTS_WITH_INSTRUCTIONS}
 
-## Target
+## Your Slice
+{BEAD_IDS_OR_FILES}
+
+## Whole Target (to read only)
 {ARTIFACT_SUMMARY}
 
 ## Rules
 1. You have NOT seen previous review findings — review independently
 2. For each issue: severity, location, issue, fix, evidence
-3. Apply fixes directly where possible (for beads: use `br update`)
+3. Apply fixes directly in your slice where possible (for beads: use `br update`).
+   If the leader asked for proposed edits, return them and change nothing
 4. Report what you fixed and what needs manual attention
-5. Do NOT re-review things outside your focus area
+5. Do NOT change anything outside your slice. Report a problem between slices (terms,
+   dependencies, interfaces) to the leader in your final message
+6. Do NOT commit `.beads/`. The leader does that
 ```
 
 **Output:** `{artifact_dir}/round3-hardening.json`
 
 After agents complete:
 1. Compile changes made and issues flagged
-2. Verify changes don't conflict with Round 1/2 fixes
-3. Log to `hardening-log.md`
+2. Fix the problems between slices yourself
+3. Verify changes don't conflict with Round 1/2 fixes
+4. Log to `hardening-log.md`
+5. For beads, commit the bead state: `br sync --flush-only`, `git add .beads/`, then
+   `git commit -m "chore: harden beads" -- .beads/`. Do it again after the fixes of Step 4
 
 ### Step 4: Final Correctness Pass
 
-Run 4 bounded Astra verifier runs for a final verification. Each verifier checks a slice of the artifact (e.g., one epic of beads, one section of a plan), pasted into its prompt. Astra cannot read the tree, so paste in the facts it must check too: `test -f` results for each path, `br dep cycles` output. Then run one Astra oracle (see `/swarm-oracle`) for the subtle errors the verifiers miss. Add one fresh Fable subagent (`Agent`, `model: "fable"`) only when the call is contested, the Astra result looks wrong, or Codex fails.
+Run 4 bounded Astra verifier runs for a final verification. Each verifier checks a slice of the artifact (e.g., one epic of beads, one section of a plan), pasted into its prompt. Astra cannot read the tree, so paste in the facts it must check too: `test -f` results for each path, `br dep cycles` output. Then run one Astra oracle (see `/swarm-oracle`) for the subtle errors the verifiers miss. Add one Opus 5.6 run at effort `xhigh` (`/consult-oracles`, Opus run) only when the call is contested, the Astra result looks wrong, or Codex fails. Use Fable only when Opus fails too.
 
 Verifier prompt template:
 

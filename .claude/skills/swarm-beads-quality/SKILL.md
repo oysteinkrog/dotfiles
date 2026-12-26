@@ -1,18 +1,19 @@
 ---
 name: swarm-beads-quality
-description: Run the full bead quality pipeline — review, oracle validation, hardening, and final verification. Iteratively improves beads until they are implementation-ready with zero issues. Use after creating beads or when beads need quality improvement.
+description: Checklists for good beads (review lenses, Given/When/Then rules, cross-cutting sections, final checklist) for each round of the /swarm-hardening loop. Use after creating beads or when beads need quality improvement. The loop itself (rounds, team sizes, models, stop rules) is in /swarm-hardening.
 triggers:
   - "review beads"
-  - "harden beads"
   - "bead quality"
   - "quality pipeline"
   - "validate beads"
-argument-hint: "[<bead-ids>|--all|--epic <id>] [--skip-oracle] [--rounds <N>]"
+argument-hint: "[<bead-ids>|--all|--epic <id>] [--skip-oracle] [--max-rounds <N>]"
 ---
 
-# Bead Quality Pipeline Skill
+# Bead Quality Checklists
 
-Run the full review -> oracle -> harden -> verify cycle on beads until they are implementation-ready.
+This skill holds the bead checklists. **Load `/swarm-hardening` and run its loop on the beads**, with
+the checklist below for each round. Its rounds, team sizes, models and stop rules apply. Nothing
+here replaces them.
 
 ## When to Use
 
@@ -27,18 +28,7 @@ Run the full review -> oracle -> harden -> verify cycle on beads until they are 
 - `--all`: review all open beads
 - `--epic <id>`: review all beads in an epic
 - `--skip-oracle`: skip oracle consensus step (faster, less thorough)
-- `--rounds <N>`: max hardening rounds (default: 3, converges earlier if clean)
-
-## Pipeline Overview
-
-```
-Round 1: Multi-Lens Review (find issues) --> Fix
-Round 2: Oracle Validation (challenge decisions) --> Fix
-Round 3: Fresh-Eyes Hardening (embed cross-cut, convert ACs) --> Fix
-Round 4: Final Correctness Pass (verify everything)
-```
-
-Each round finds fewer issues. Stop when a round finds zero issues (convergence).
+- `--max-rounds <N>`: passed on to `/swarm-hardening`
 
 ---
 
@@ -84,16 +74,18 @@ br dep tree <id>
 
 ### Issue Classification
 
+Use the severity names of `/swarm-hardening`, because its stop rules count them:
+
 | Severity | Meaning | Action |
 |----------|---------|--------|
-| **Blocking** | Bead cannot be implemented as-is | Must fix before proceeding |
-| **Major** | Bead can be implemented but result will be wrong | Fix in this round |
-| **Minor** | Cosmetic, clarification, nice-to-have | Fix if time permits |
+| **CRITICAL** | Bead cannot be implemented as-is | Must fix before proceeding |
+| **HIGH** | Bead can be implemented but result will be wrong | Fix in this round |
+| **MEDIUM / LOW** | Cosmetic, clarification, nice-to-have | Fix if time permits |
 
 Track issues:
 
 ```bash
-br comments add <id> "[Review] Blocking: <description of issue>"
+br comments add <id> "[Review] CRITICAL: <description of issue>"
 ```
 
 ### Fixing Issues
@@ -102,7 +94,7 @@ After all lenses complete, compile issues and fix:
 
 ```bash
 # Update bead description with fixes
-br update <id> -d "$(cat <<'EOF'
+br update <id> --description "$(cat <<'EOF'
 <corrected full description>
 EOF
 )"
@@ -252,18 +244,7 @@ For EACH bead:
 - [ ] Bead touches <=3 files
 - [ ] Description is self-contained (no external knowledge required)
 
-### Counting Issues per Round
-
-Track convergence:
-
-```
-Round 1 (Review):    16 issues found, 16 fixed
-Round 2 (Oracle):     5 issues found, 5 fixed
-Round 3 (Harden):     8 transformations applied
-Round 4 (Verify):     0 issues → CONVERGED
-```
-
-If Round 4 finds issues, loop back to Round 1 with only the affected beads.
+If a bead fails, fix it and verify the failed beads again, as in `/swarm-hardening` Step 4.
 
 ---
 
@@ -300,18 +281,6 @@ If Round 4 finds issues, loop back to Round 1 with only the affected beads.
 
 ## Multi-Agent Execution
 
-For large bead sets (>20), parallelize the review:
-
-| Round | Agent Count | Strategy |
-|-------|------------|----------|
-| 1. Review | 10 | One bounded Astra run per lens across all beads |
-| 2. Oracle | 2 | FOR + AGAINST on full bead set (Astra, via `/swarm-oracle`) |
-| 3. Harden | 6-8 | One Claude agent per epic (applies fixes) |
-| 4. Verify | 10 | One bounded Astra run per epic + 2 cross-epic |
-
-Review and verify lanes are bounded Astra runs at effort `medium` (see `/consult-oracles`):
-paste the `br show` output, plan excerpts and path-check results into each prompt, keep
-it under about 60k tokens, and run at most 4 at once. If Codex fails, use Opus 5.6
-at effort `xhigh`, then Fable, and say so. The leader applies review and verify findings. Harden lanes use
-parallel `Agent` tool calls from a single leader message (distinct `name`, shared
-`team_name`, `run_in_background: true`); each commits fixes atomically after each bead.
+`/swarm-hardening` sets the number of runs and agents. For beads, paste the `br show` output, plan
+excerpts and path-check results into each Astra prompt. The leader applies review and verify
+findings, and commits the bead state (`/swarm-hardening` Step 3). Hardening agents do not commit.

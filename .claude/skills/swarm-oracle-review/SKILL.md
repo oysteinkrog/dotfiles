@@ -1,6 +1,6 @@
 ---
 name: swarm-oracle-review
-description: Run iterative oracle + agent hardening loop on any artifact (designs, plans, beads, architecture) until findings converge to near-zero. Combines /swarm-oracle with /swarm-review in alternating rounds. Use for the full hardening cycle, not just a single oracle pass. For oracle-only, use /swarm-oracle. For bead-only hardening, use /swarm-beads-quality.
+description: Run iterative oracle + agent hardening loop on any artifact (designs, plans, beads, architecture) until findings converge to near-zero. Combines /swarm-oracle with /swarm-review in alternating rounds. Use for the full hardening cycle, not just a single oracle pass. For oracle-only, use /swarm-oracle. For bead-only hardening, use /swarm-hardening.
 triggers:
   - "oracle review"
   - "hardening loop"
@@ -13,8 +13,9 @@ argument-hint: "<target: design|plan|beads|architecture> [--rounds N]"
 <!-- | User says | Use | -->
 <!-- |-----------|-----| -->
 <!-- | "consult oracles" (quick question) | /consult-oracles | -->
-<!-- | "validate design with pro oracles" | /swarm-oracle-review | -->
-<!-- | "harden beads" | /swarm-oracle-review --target beads | -->
+<!-- | "validate with oracles" (one pass) | /swarm-oracle | -->
+<!-- | "oracle review of this design until converged" | /swarm-oracle-review | -->
+<!-- | "harden beads" | /swarm-hardening | -->
 <!-- | "full feature pipeline" | /swarm-pipeline (includes oracle phases) | -->
 <!-- | "review with 10 agents" | /swarm-agents type=review | -->
 
@@ -208,8 +209,8 @@ Phase 4: Agent Hardening (8 Sonnet, fresh eyes)
   -> Embed cross-cutting, convert ACs, split oversized
 Phase 5: Final Correctness (4 Astra verifier runs, then 1 Astra oracle)
   -> Verify everything, fix last issues
-  -> If <= 2 issues: DONE
-  -> If > 2 issues: repeat from Phase 3
+  -> If zero CRITICAL/HIGH issues: DONE
+  -> If any CRITICAL/HIGH issue: repeat from Phase 3
 ```
 
 ## Key Rules

@@ -76,8 +76,10 @@ Rescue sequence:
 1. Identify stuck tasks: `in_progress` with owner = `<name>` where `<name>` is not
    in the set of running backgrounded Agents.
 2. There are no file reservations to release (agent-mail was retired 2026-11-10). Check
-   `git status` for half-done edits from the crashed owner and commit or revert them
-   by pathspec before the next teammate starts.
+   `git status` for half-done edits from that owner before the next teammate starts. Commit
+   finished work by pathspec. For unfinished work, name the files in the prompt of the next
+   teammate on that bead, so that it goes on from them. Do not run `git restore` on them:
+   dcg can refuse it, and a file may also hold another teammate's edits.
 
 3. Reset the task so a fresh teammate can claim it:
 
@@ -89,6 +91,8 @@ Rescue sequence:
    `br update <bead-id> --status open`.
 5. If the crashed teammate had committed but not closed the bead (check `git log`
    for the bead ID), close it manually: `br close <bead-id>`.
+6. If you changed a bead and you lead the swarm, commit the bead state (`/swarm`, section A.6).
+   If you do not lead it, tell the leader.
 
 ### 7. Summary
 

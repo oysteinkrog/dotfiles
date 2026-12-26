@@ -144,7 +144,11 @@ refused.
 
 ## Wake a frozen session for one job
 
-A SendMessage to a frozen session fails with "not reachable". Do not stop there: wake it.
+A SendMessage to a frozen session fails with "not reachable". Do not stop there: wake it, unless
+its context is over about 200k tokens and the job is small. A wake writes the whole context to
+the cache again at twice the input price, and `space-wake` does not check the size. For a big session, leave
+the message in its inbox (`agent-inbox NAME "text" --from ME`), or give the job to a fresh session
+with a short brief.
 
 ```sh
 space-wake SPACE "Check your hub inbox and answer what is there."
@@ -289,13 +293,18 @@ What a tick does in live mode: kill up to 3 `done` spaces with
 `space-kill kill SPACE --by session-reaper --done` (no 14-day wait, but dirty or unpushed
 worktrees are still refused); ask up to 3 candidates (frozen: `space-wake`, live: `hc send`),
 and the session answers with `session-done`; judge up to 5 `big` sessions with a fresh Sonnet
-on the transcript tail, never waking them. Once a day after 08:00 it writes
+on the transcript tail, never waking them. Since 2026-12-14 a big session that the judge calls
+done or abandoned, and that has been idle for 48 hours or more, is killed without Oystein's yes.
+Once a day after 08:00 it writes
 `~/.local/state/session-reaper/digest-DATE.md` and puts a one-line pointer in
-manager-agentic's inbox: kills, would-kills, the big sessions with the judge's verdict (Oystein
+manager-agentic's inbox: kills, would-kills, the other big sessions with the judge's verdict (Oystein
 answers with `session-reaper approve NAME`), and the `--oystein` decisions in one list.
 
 Mode is in `~/.config/session-reaper.conf` (`mode=dry-run` or `mode=live`). Dry run logs
-`would-ask` and `would-kill` and judges, but asks and kills nothing.
+`would-ask` and `would-kill` and judges, but asks nothing. It kills nothing either when the file
+also says `done_now=off`. Without that line, spaces that ran `session-done` are killed in a dry run
+too. The reaper has been on hold since 2026-12-24 (`mode=dry-run`, `done_now=off`), so
+`session-done` closes nothing for now. Read the file to see the state today.
 
 ## Keep a session from being frozen
 

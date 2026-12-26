@@ -37,7 +37,7 @@ Apply architecture audit findings, code review discoveries, and oracle recommend
 cat <findings-file>
 
 # List all open beads
-br list --status open --json | jq '.[] | {id, title, priority, labels}'
+br list --status open --limit 0 --json | jq '.issues[] | {id, title, priority, labels}'
 
 # For each affected epic, get bead details
 br show <bead-id>
@@ -184,7 +184,7 @@ When beads exist but need strengthening:
 CURRENT=$(br show <id> --json | jq -r '.description')
 
 # Append or replace sections
-br update <id> -d "$(cat <<'EOF'
+br update <id> --description "$(cat <<'EOF'
 <original description with additions marked>
 
 ## Additional ACs (from audit)
@@ -212,14 +212,17 @@ Apply two-track execution model:
 
 ```bash
 # Track A (P0-P1): Data integrity, safety, correctness
-br update <id> -p 0 -l "track-a"
+br update <id> -p 0 --add-label "track-a"
 
 # Track B (P2): Architecture, UX, features
-br update <id> -p 2 -l "track-b"
+br update <id> -p 2 --add-label "track-b"
 
 # Track C (P3-P4): Polish, terminology
-br update <id> -p 3 -l "track-c"
+br update <id> -p 3 --add-label "track-c"
 ```
+
+If the bead moves from another track, also pass `--remove-label` with the old track label. Do not
+use `--set-labels`: it replaces all labels.
 
 **Re-prioritization triggers:**
 - Audit finds data corruption risk → P0 track-a
@@ -240,7 +243,7 @@ br dep remove <child> <parent>
 br dep cycles
 
 # Verify graph makes sense
-br graph
+br graph --all
 ```
 
 ### Step 8: Validate Rewrites
@@ -258,7 +261,16 @@ br dep cycles
 br ready
 
 # Count beads by track
-br list --status open --json | jq 'group_by(.labels) | map({label: .[0].labels, count: length})'
+br list --status open --limit 0 --json | jq '[.issues[].labels[]? | select(startswith("track-"))] | group_by(.) | map({track: .[0], count: length})'
+```
+
+Then commit the bead state. When several agents rewrite beads, only the leader does this, once at
+the end:
+
+```bash
+br sync --flush-only
+git add .beads/
+git commit -m "chore: rewrite beads from audit" -- .beads/
 ```
 
 Run the self-containment checklist from `/swarm-beads-create` on every modified bead.

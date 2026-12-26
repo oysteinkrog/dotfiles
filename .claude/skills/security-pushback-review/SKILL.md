@@ -36,9 +36,11 @@ Use a model that did not find the issue, so it is not anchored on your view.
 
 - **Default:** Astra, through the bounded command in `~/.dotfiles/agents/AGENTS.md` (effort
   `medium`, tools off, one `prompt.md`).
-- **Add Fable 5.2** when the decision is a breach call, a customer or authority notice, or
-  a key rotation that breaks shipped clients.
-- **If both fail:** a fresh Opus subagent with only the brief below.
+- **Add Opus 5.6 at effort `xhigh`** (`/consult-oracles`, Opus run) when the decision is a breach
+  call, a customer or authority notice, or a key rotation that breaks shipped clients. It must be
+  a fresh run that sees only the brief below, also when an Opus session found the issue.
+- **If Astra fails:** the Opus run takes its place. **If both fail:** a fresh Fable subagent with
+  only the brief below.
 
 Give the reviewer the evidence, not your conclusion: the code lines, the config
 values, the log counts, and what the logs cannot show. Keep the brief under about 15k
