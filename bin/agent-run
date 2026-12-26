@@ -344,6 +344,13 @@ end_claude() {
   ! has_claude "$1" || { hc keys "$1" ctrl+d ctrl+d >/dev/null 2>&1; sleep 6; }
 }
 
+# Does the shell of terminal $1 run nothing? A Claude that ends is gone before its end hooks and
+# its starter are, and a line typed in that time is lost (if-budget-sync, 2026-12-26).
+shell_free() {
+  local p; p=$(hc get "$1" --json 2>/dev/null | jq -r '.pid // empty')
+  [ -n "$p" ] && [ -z "$(pgrep -P "$p")" ]
+}
+
 # End the run's Claude, or leave it open and say why. result exits.
 close_run() {
   local why
@@ -474,6 +481,7 @@ L=$(as_target launch "$WHY" "$SID" "$START") && [ -n "$L" ] || result "could not
 cmd="bash $L"; [ -z "$RUNAS" ] || cmd="sudo -n -u $RUNAS -H -i bash $L"
 # Clear the shell's input line first: notices typed into a bare shell joined the launch line,
 # and job-system's runs failed 11 times in a row (2026-12-19/20). No Claude is open here now.
+for _ in $(seq 45); do shell_free "$T" && break; sleep 2; done
 hc keys "$T" ctrl+c >/dev/null 2>&1; sleep 1
 if ! hc send "$T" "$cmd" >/dev/null; then
   # A window may have closed the old shell just as this run took it: start a new one, once.
@@ -489,10 +497,16 @@ log "started in $T, session $SID"
 
 # Wait for the transcript to appear, then until Claude is done or idle twice in a row (max 3 h).
 tr=
-for _ in $(seq 60); do
+for i in $(seq 60); do
   sleep 10
   tr=$(as_target transcript "$SID")
   [ -n "$tr" ] && break
+  # Two minutes and the shell runs nothing: the line was lost. Type it once more. Not for another
+  # user's run: its processes can be hidden here, and the line would land in a slow Claude.
+  if [ "$i" = 12 ] && [ -z "$RUNAS" ] && shell_free "$T"; then
+    log "nothing runs in $T after 2 min; sending the start line once more"
+    hc send "$T" "$cmd" >/dev/null 2>&1
+  fi
 done
 [ -n "$tr" ] || result "no Claude session $SID appeared in $T after 10 min" 1
 deadline=$(( START + 3 * 3600 )); quiet=0
