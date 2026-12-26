@@ -90,8 +90,7 @@ The evaluation prompt must be self-contained — models do not share context bet
 **Default tier (GPT-6.3 Astra):** run `astra-ask` twice in a single message,
 one FOR and one AGAINST. Each prompt file is self-contained: the evaluation prompt,
 the stance, and the excerpts it needs pasted in with paths and line numbers (about
-60k tokens at most). The two runs share no context. Astra is not reachable through
-PAL. See `/consult-oracles`, Bounded Astra run, for the exit codes and the rules.
+60k tokens at most). The two runs share no context. Never call Astra through PAL. See `/consult-oracles`, Bounded Astra run, for the exit codes and the rules.
 
 `medium` is the default effort. Use `high` only for one high-stakes question, and say
 why. `xhigh`, `max` and `ultra` only when Oystein asks for them:
@@ -143,8 +142,8 @@ Agent({ subagent_type: "general-purpose", model: "opus", effort: "xhigh",
 same two stance prompts. Use `gemini-4-carbon` instead only when Oystein asks for the
 fourth oracle.
 
-*Alternate route, PAL 2x GPT-Pro* (when the structured consensus flow is wanted;
-PAL tops out at gpt-5.5-pro):
+*Alternate route, PAL 2x GPT-Pro* (when the structured consensus flow is wanted). The examples
+below name `gpt-5.5-pro`. Run `mcp__pal__listmodels` first to see which GPT models PAL has now:
 
 ```json
 {
