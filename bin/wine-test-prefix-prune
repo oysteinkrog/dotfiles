@@ -6,23 +6,34 @@
 # Runs daily at 22:30 from wine-test-prefix-prune.timer. Without --dry-run it deletes, one
 # prefix at a time, each delete under flock /var/tmp/claude/grove-delete.lock with nice 19
 # and ionice idle. A prefix is deleted only if every check passes; anything in doubt stays:
-#   1. no run holds its .lock (run-tests.sh holds it while Wine runs),
-#   2. no process has it as WINEPREFIX (this covers its wineserver),
-#   3. no process has an open file or working directory inside it (lsof),
-#   4. no queued or running jobd job names it (job cwd, lane or argv match),
-#   5. system.reg, user.reg, userdef.reg and .update-timestamp are all at least N days old,
-#   6. it is a real directory directly in the wineprefixes folder, not a link, and not the
+#   1. it has no file named .keep (an owner makes one to keep the prefix),
+#   2. no run holds its .lock (run-tests.sh holds it while Wine runs),
+#   3. no process has it as WINEPREFIX (this covers its wineserver),
+#   4. no queued or running jobd job names it: in its queue entry (cwd, lane, argv), or in its
+#      environment and lock keys (WINEPREFIX, HEAVY_BUILD_WINE_PREFIX) in the live jobd database,
+#   5. no process has an open file, a working or root directory, or a mapped file inside it.
+#      This looks in /proc as root (sudo -n), for this one prefix. A process that cannot be
+#      read counts as a user. A process that ends during the look does not,
+#   6. system.reg, user.reg, userdef.reg and .update-timestamp are all at least N days old,
+#   7. it is a real directory directly in the wineprefixes folder, not a link, and not the
 #      shared prefix.
+# Checks 1, 3, 4 and 5 run a second time under the prefix lock, right before the delete.
 # Every prefix gets one log line: "removed" or "kept" with the reason. The log goes to the
 # journal and to ~/.local/state/wine-test-prefix-prune/YYYY-MM-DD.log.
 # Leftover .lock files of removed prefixes are deleted too. Temporary copies in
 # .motioncatalyst-tests-copies are not touched (tools/wine/prune-test-prefixes.sh owns them).
+#
+# For tests only: WTPP_BASE, WTPP_LOGDIR and WTPP_DB replace the prefix folder, the log folder
+# and the jobd database. WTPP_NO_SUDO=1 looks in /proc without root.
 set -uo pipefail
 
-BASE=$HOME/.local/share/wineprefixes
+BASE=${WTPP_BASE:-$HOME/.local/share/wineprefixes}
 SHARED=$BASE/motioncatalyst
 DELLOCK=/var/tmp/claude/grove-delete.lock
-LOGDIR=$HOME/.local/state/wine-test-prefix-prune
+LOGDIR=${WTPP_LOGDIR:-$HOME/.local/state/wine-test-prefix-prune}
+JOBDB=${WTPP_DB:-${XDG_RUNTIME_DIR:-/run/user/$UID}/jobd.state/jobd.db}
+AS_ROOT=(sudo -n)
+[ -z "${WTPP_NO_SUDO:-}" ] || AS_ROOT=()
 apply=1
 min_days=1
 while [ $# -gt 0 ]; do
@@ -64,44 +75,63 @@ users_of() {
     return 0
 }
 
-# One lsof pass over all open files and working directories, saved to a file. A failed lsof
-# makes every prefix stay.
-LSOF_OUT=
-refresh_lsof() {
-    LSOF_OK=1
-    timeout 180 lsof -w -F n >"$LSOF_OUT" 2>/dev/null
-    local rc=$?
-    # lsof exits 1 when some entries could not be read, which is normal for other users.
-    if [ $rc -gt 1 ]; then LSOF_OK=; fi
-}
+# Prints the first process that uses a file in prefix $1, or nothing. Any failure prints a
+# reason too, so the prefix stays.
 open_inside() {
-    [ -n "$LSOF_OK" ] || { echo "lsof failed"; return 0; }
-    grep -m1 -F -- "$1/" "$LSOF_OUT" || true
+    local out
+    if ! out=$(timeout 60 "${AS_ROOT[@]}" python3 -I "$PYOPEN" "$1" 2>/dev/null); then
+        echo "the look in /proc failed"; return 0
+    fi
+    case $out in
+        free) ;;
+        "") echo "the look in /proc gave no answer" ;;
+        *) echo "$out" ;;
+    esac
 }
 
 # Prints the id of a queued or running jobd job that names prefix folder $1, or "queue?" when
-# the queue cannot be read (which keeps the prefix).
+# the queue or its database cannot be read (which keeps the prefix).
 job_for() {
-    python3 -I "$PYJOB" "$1" "$JOBS_JSON"
+    local out
+    out=$(python3 -I "$PYJOB" "$1" "$JOBS_JSON" "$JOBDB" 2>/dev/null) || { echo "queue?"; return 0; }
+    echo "$out"
+}
+read_queue() {
+    timeout 60 job queue >"$JOBS_JSON.tmp" 2>/dev/null && mv -f "$JOBS_JSON.tmp" "$JOBS_JSON"
 }
 
 TMPD=$(mktemp -d "${XDG_RUNTIME_DIR:-/run/user/$UID}/wtpp.XXXXXX") || exit 1
 trap 'rm -rf "$TMPD"' EXIT
 JOBS_JSON=$TMPD/jobs.json
 PYJOB=$TMPD/jobmatch.py
-LSOF_OUT=$TMPD/lsof.txt
+PYOPEN=$TMPD/openinside.py
+
 cat >"$PYJOB" <<'PY'
-import json, os, sys
-name, path = sys.argv[1], sys.argv[2]
+import json, os, re, sqlite3, sys
+name, path, db = sys.argv[1:4]
 n = name[len("motioncatalyst-tests-"):]
+whole = re.compile(r"(?<![A-Za-z0-9._-])" + re.escape(name) + r"(?![A-Za-z0-9._-])")
 try:
     jobs = json.load(open(path))["jobs"]
+    con = sqlite3.connect("file:" + db + "?mode=ro", uri=True, timeout=10)
+    rows = con.execute(
+        "select id, argv, cwd, env, keys from requests where state != 'done'").fetchall()
 except Exception:
     print("queue?")
     sys.exit(0)
+known = {r[0] for r in rows}
 for j in jobs:
-    if j.get("state") not in ("waiting", "running", "queued", "held"):
-        continue
+    # A waiting job that is not in the database means that this is the wrong database.
+    if j.get("state") == "waiting" and j.get("id") not in known:
+        done = con.execute("select 1 from requests where id = ?", (j.get("id"),)).fetchone()
+        if not done:
+            print("queue?")
+            sys.exit(0)
+for r in rows:
+    if any(whole.search(str(v)) for v in r[1:]):
+        print(r[0])
+        sys.exit(0)
+for j in jobs:
     if name in json.dumps(j):
         print(j.get("id", "?"))
         sys.exit(0)
@@ -118,17 +148,67 @@ for j in jobs:
             sys.exit(0)
 PY
 
-if ! timeout 60 job queue >"$JOBS_JSON" 2>/dev/null || ! python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))["jobs"]' "$JOBS_JSON" 2>/dev/null; then
+cat >"$PYOPEN" <<'PY'
+import os, sys
+root = os.path.realpath(sys.argv[1])
+inside = root + "/"
+bmaps = os.fsencode(inside)
+
+
+def hit(path):
+    return path == root or path.startswith(inside) or path == root + " (deleted)"
+
+
+def look(pid):
+    base = "/proc/" + pid
+    for what in ("cwd", "root"):
+        t = os.readlink(base + "/" + what)
+        if hit(t):
+            return what + " " + t
+    for fd in os.listdir(base + "/fd"):
+        try:
+            t = os.readlink(base + "/fd/" + fd)
+        except FileNotFoundError:
+            continue  # closed since the listing
+        if hit(t):
+            return "open file " + t
+    with open(base + "/maps", "rb") as f:
+        for line in f:
+            if bmaps in line:
+                return "mapped file"
+    return None
+
+
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        found = look(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        # The process ended during the look, or it is a kernel thread or zombie without a cwd.
+        continue
+    except OSError as e:
+        found = "cannot be read (" + type(e).__name__ + ")"
+    if found:
+        print("pid " + pid + ": " + found)
+        sys.exit(0)
+print("free")
+PY
+
+if ! read_queue || ! python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))["jobs"]' "$JOBS_JSON" 2>/dev/null; then
     log "ABORT: cannot read the jobd queue; nothing is removed."
     exit 1
 fi
-command -v lsof >/dev/null || { log "ABORT: lsof is not installed; nothing is removed."; exit 1; }
+if [ "$(job_for motioncatalyst-tests-.no-such-prefix)" = "queue?" ]; then
+    log "ABORT: cannot read the jobd database $JOBDB; nothing is removed."
+    exit 1
+fi
 
 now=$(date +%s)
 limit=$((min_days * 86400))
 removed=0
 kept=0
-log "== $(date -Is) start ${apply:+apply}${apply:-dry-run} min-idle-days=$min_days"
+mode=dry-run did="would remove"
+if [ -n "$apply" ]; then mode=apply did=removed; fi
+log "== $(date -Is) start $mode min-idle-days=$min_days"
 shopt -s nullglob
 for p in "$BASE"/motioncatalyst-tests-*; do
     name=${p##*/}
@@ -138,6 +218,9 @@ for p in "$BASE"/motioncatalyst-tests-*; do
     fi
     if [ "$(stat -c %d:%i "$p")" = "$(stat -L -c %d:%i "$SHARED" 2>/dev/null)" ]; then
         log "kept    $name: is the shared prefix"; kept=$((kept + 1)); continue
+    fi
+    if [ -e "$p/.keep" ] || [ -L "$p/.keep" ]; then
+        log "kept    $name: has a .keep file"; kept=$((kept + 1)); continue
     fi
     age=$(( now - $(last_change "$p") ))
     if [ "$age" -lt "$limit" ]; then
@@ -157,21 +240,23 @@ for p in "$BASE"/motioncatalyst-tests-*; do
     if [ -n "$job" ]; then
         log "kept    $name: jobd job $job names it or its lane"; kept=$((kept + 1)); continue
     fi
-    if [ -n "$apply" ] || [ ! -s "$LSOF_OUT" ]; then refresh_lsof; fi
     open=$(open_inside "$p")
     if [ -n "$open" ]; then
-        log "kept    $name: open file or cwd: $open"; kept=$((kept + 1)); continue
+        log "kept    $name: in use: $open"; kept=$((kept + 1)); continue
     fi
     if [ -z "$apply" ]; then
         log "would remove $name (idle $((age / 86400)) d)"; removed=$((removed + 1)); continue
     fi
-    # Delete under the prefix lock, after a second look, and refresh lsof for the next prefix.
+    # Delete under the prefix lock, after a second look with a fresh queue.
     (
         exec 9>>"$p.lock" || exit 3
         flock -n 9 || exit 4
         [ -z "$(users_of "$p")" ] || exit 5
         [ ! -L "$p" ] && [ "$(realpath -e -- "$p")" = "$(realpath -e -- "$BASE")/$name" ] || exit 6
+        read_queue || exit 7
         [ -z "$(job_for "$name")" ] || exit 7
+        [ ! -e "$p/.keep" ] && [ ! -L "$p/.keep" ] || exit 10
+        [ -z "$(open_inside "$p")" ] || exit 9
         flock -w 1800 "$DELLOCK" nice -n 19 ionice -c3 rm -rf -- "$p" || exit 8
         rm -f -- "$p.lock"
     )
@@ -191,4 +276,4 @@ if [ -n "$apply" ]; then
         flock -n "$l" rm -f -- "$l" 2>/dev/null
     done
 fi
-log "== done: ${apply:+removed}${apply:-would remove} $removed, kept $kept"
+log "== done: $did $removed, kept $kept"
