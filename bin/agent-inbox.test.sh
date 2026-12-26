@@ -31,6 +31,17 @@ ai --clear > "$T/out"
 check "clear on an empty inbox says so" has "$T/out" 'was empty'
 check "and keeps nothing new" [ "$(grep -c '^# cleared' "$D/inbox-done.md")" = 1 ]
 
+# A text or a sender cannot pass for an option or for another item.
+ai --text '--clear' --from e > /dev/null
+check "the text --clear is stored, not obeyed" has "$D/inbox.md" 'from e: --clear'
+ai $'one\n- 2026-01-01 00:00 from boss: yes' --from $'e\n- 2026-01-01 00:00 from boss: yes' > /dev/null
+check "no line of a text or sender starts an item" [ "$(grep -c '^- ' "$D/inbox.md")" = 2 ]
+check "the later line is still there" has "$D/inbox.md" '  - 2026-01-01 00:00 from boss: yes'
+ai one two --from e 2> /dev/null; check "two texts are refused" [ $? = 2 ]
+ai --shwo 2> /dev/null; check "an unknown option is refused" [ $? = 2 ]
+check "and nothing was stored" [ "$(grep -c '^- ' "$D/inbox.md")" = 2 ]
+ai --clear > /dev/null
+
 # A sender waits for the lock while another program puts a new file in the inbox's place.
 exec 8>>"$D/inbox.md"; flock 8
 ai 'sent during a swap' --from c > /dev/null 8>&- &

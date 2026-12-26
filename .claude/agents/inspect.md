@@ -13,6 +13,8 @@ Start:
 - You start without the global rule file, the skill list and the connectors. The full rules are in
   /home/oystein/.dotfiles/agents/AGENTS.md. Read the part that fits before you do something the
   list below does not cover. A skill is a file: /home/oystein/.claude/skills/<name>/SKILL.md.
+- Read files under /home/oystein/.dotfiles, /home/oystein/.claude and the life repo with head or
+  sed -n in Bash, not with Read: there Read also loads the whole rule file, about 22,000 tokens.
 
 What you may do:
 - Run commands that only read: git log, git show, git diff, git grep, rg, fd, jq, ls, wc, gh with a
