@@ -15,7 +15,8 @@ argument-hint: "<type: research|design|review|planning|bead-creation> <topic> [-
 <!-- Decision table -->
 <!-- | User says | Use | -->
 <!-- |-----------|-----| -->
-<!-- | "validate with oracles", "pro oracle review" | /swarm-oracle-review | -->
+<!-- | "validate with oracles" (one pass) | /swarm-oracle | -->
+<!-- | "oracle review until converged" | /swarm-oracle-review | -->
 <!-- | "spin up 10 agents to research X" | /swarm-agents type=research | -->
 <!-- | "redesign everything with 10 agents" | /swarm-agents type=design | -->
 <!-- | "review plans with 10 agents" | /swarm-agents type=review | -->
@@ -40,7 +41,7 @@ Each agent explores one facet independently; results are synthesized by the lead
 
 - Simple targeted code search (use Grep/Glob)
 - Single-aspect investigation (use Explore agent)
-- Oracle consensus validation (use `/swarm-oracle-review`)
+- Oracle consensus validation (use `/swarm-oracle`)
 - Full end-to-end pipeline (use `/swarm-pipeline`)
 
 ## Picking a model per agent
@@ -278,7 +279,7 @@ Save synthesis to `foundation/product/features/` or appropriate location.
 Inside an approved `/swarm-pipeline` run, post the synthesis and go on as its checklist says.
 For a swarm on its own, present the synthesis. User decides next action:
 - Another swarm round (deeper, different angle)
-- Oracle validation (`/swarm-oracle-review`)
+- Oracle validation (`/swarm-oracle`)
 - Proceed to next pipeline phase
 - Manual adjustments
 
