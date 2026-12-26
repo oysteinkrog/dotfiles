@@ -43,7 +43,7 @@ fd "*.cs" src/ | cfclip       # take the file list from stdin
 
 ## rgg: find files by name
 
-A glob wrapper around `rg --files`.
+A glob wrapper around `rg --files`. It leaves out `.git`.
 
 ```bash
 rgg VideoDevice               # files with VideoDevice in the name
