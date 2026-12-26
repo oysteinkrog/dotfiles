@@ -140,6 +140,9 @@ $B batch jobs.jsonl out/ --cap 20                   # hundreds of images, half p
 $B fetch jobs.jsonl out/ --job <job name printed by batch>
 ```
 
+`batch` refuses while the output folder has an earlier batch that you have not fetched, so the same images are not
+paid for twice. Until the fetch, that batch counts in `--cap` with its estimate.
+
 What we learned on 2026-12-17 (synthetic-data imagegen lane, 500 golf apparel pictures):
 
 | Fact | Detail |
