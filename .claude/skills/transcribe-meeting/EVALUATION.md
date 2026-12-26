@@ -1,8 +1,7 @@
 # Engine evaluation (2026-08-19)
 
-Benchmark: real 48-min Google Meet screen recording (6 speakers: 4 Norwegian
-males + 1 US male + 1 presenter; one speaker leaves at 35:00; one speaks only
-7 seconds). Ground truth: frame-verified active-speaker labels (~25 Meet
+Benchmark: real 48-min Google Meet screen recording (6 speakers, one leaves
+early, one speaks only 7 seconds). Ground truth: frame-verified active-speaker labels (~25 Meet
 highlight frames, 2+ anchors per speaker), 62 turns. Metric: time-weighted
 speaker accuracy at 1 Hz over unambiguous ground-truth seconds (3 s boundary
 guard), best-case label mapping. Hardware: mizar (Ryzen 7 5800X, 16 threads,
@@ -11,12 +10,12 @@ no GPU), CPU-only.
 | Engine | Accuracy | Failure mode | Wall (48 min audio) | Token | Speakers |
 |---|---|---|---|---|---|
 | WhisperX large-v3-turbo + pyannote community-1 | pending token fix | (run blocked on HF fine-grained token lacking the gated-repos permission; literature: best-in-class DER, used by WhisperX as default backend) | ASR leg measured 14:35 | HF (gated) | unlimited |
-| senko, auto speaker count | 0.935 | found only 3 of 6 speakers; Jonatan/Nils/Adrian merged (0%) | 2:10 | none | auto (under-counts) |
-| **senko + oracle count from video roster** | **0.972** | only the 7-second speaker (Adrian) merges away; Daniel/Scott 99%, Espen 93%, Nils 87%, Jonatan 75% | 6:18 | none | caller-supplied |
-| franken_whisper 0.9.3 native (Sortformer) | 0.832 | Nils 0%, Adrian 0% — hard 4-speaker cap | 7:55 | none | max 4 |
+| senko, auto speaker count | 0.935 | found only 3 of 6 speakers; Speaker E/Speaker D/Speaker F merged (0%) | 2:10 | none | auto (under-counts) |
+| **senko + oracle count from video roster** | **0.972** | only the 7-second speaker (Speaker F) merges away; Speaker A/Speaker B 99%, Speaker C 93%, Speaker D 87%, Speaker E 75% | 6:18 | none | caller-supplied |
+| franken_whisper 0.9.3 native (Sortformer) | 0.832 | Speaker D 0%, Speaker F 0% — hard 4-speaker cap | 7:55 | none | max 4 |
 | franken_whisper acoustic / ecapa, unhinted | n/a | collapses to 1 speaker (status "unresolved", refuses to force occupancy) | 4:17 | none | unbounded |
-| franken_whisper ecapa(+fused) + 6 hard video-anchor hints | 0.553 | wrong name bindings (its "Espen" tracks Daniel, "Daniel" tracks Adrian); much of Scott unresolved; ecapa and ecapa-fused byte-identical | 4:16-4:37 | none | unbounded |
-| faster-whisper small + ECAPA clustering (2-stage) | 0.827 | Espen 1%, Nils 0% — similar voices merge | ~25 min (WSL1 box) | none | estimated |
+| franken_whisper ecapa(+fused) + 6 hard video-anchor hints | 0.553 | wrong name bindings (its "Speaker C" tracks Speaker A, "Speaker A" tracks Speaker F); much of Speaker B unresolved; ecapa and ecapa-fused byte-identical | 4:16-4:37 | none | unbounded |
+| faster-whisper small + ECAPA clustering (2-stage) | 0.827 | Speaker C 1%, Speaker D 0% — similar voices merge | ~25 min (WSL1 box) | none | estimated |
 
 Key lesson: overall accuracy flatters every engine because two speakers hold
 ~80% of the airtime. The metric that matters for meetings is per-speaker
