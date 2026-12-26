@@ -119,7 +119,7 @@ A fresh process with no tools gives an independent read, not an echo of your ses
 ```bash
 mkdir /var/tmp/claude/astra/<task>-<n>-opus
 cd /var/tmp/claude/astra/<task>-<n>-opus && timeout 900 claude -p --model claude-opus-5-6 \
-  --effort xhigh --tools "" --strict-mcp-config < /var/tmp/claude/astra/<task>-<n>/prompt.md > opus.md
+  --effort xhigh --tools "" --strict-mcp-config --safe-mode < /var/tmp/claude/astra/<task>-<n>/prompt.md > opus.md
 ```
 
 - Opus gets a folder of its own, because `astra-ask` refuses a folder with other files in it.
@@ -127,6 +127,10 @@ cd /var/tmp/claude/astra/<task>-<n>-opus && timeout 900 claude -p --model claude
 - `--strict-mcp-config` is required. A `claude -p` call without it loaded 437k tokens of
   connector text on 2026-12-22. With it, the fixed part was 26k tokens and a short
   question cost $0.21 (measured the same day).
+- `--safe-mode` leaves out the rule files, skills, plugins and hooks, which an oracle without
+  tools cannot use. The fixed part fell from 30k to 2.7k tokens, and a one-word answer from
+  $0.24 to $0.015 (measured 2026-12-26). The login and the saved transcript stay the same. So
+  put every rule that the oracle must know into `prompt.md`.
 - `--tools ""` is required: with tools on, the run acts with your account's rights.
 - An empty `opus.md` means the run failed: use the fallback.
 - A subagent works too: `Agent` with `subagent_type: "general-purpose"`, `model: "opus"`,
