@@ -12,6 +12,8 @@ Slice=jobd.slice
 # Each job runs as its own job-<attempt>.service, so a restart of jobd never
 # stops a job; jobd adopts the running ones when it comes back.
 KillMode=process
+# At a stop jobd copies its database to disk first. The default here is 10 s.
+TimeoutStopSec=60
 Restart=on-failure
 RestartSec=5
 MemoryMax=512M
