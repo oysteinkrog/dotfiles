@@ -64,7 +64,7 @@ Parse the tabular output. Classify each check:
 - `skipping` → finished without running (not pending)
 - `fail` → failed (diagnose)
 
-Note: `gh pr checks` does NOT support `--json`. Parse the tab-separated text output.
+For output that a script can read, use `gh pr checks <number> --repo <repo> --json name,bucket,link`. `bucket` is `pass`, `fail`, `pending`, `skipping` or `cancel`.
 
 Also check: if `skipping` checks depend on a failed check (e.g. Build skips when a gate fails), fix the gate first.
 
@@ -75,7 +75,7 @@ If checks are still running and none have failed, do not write a `sleep` loop (f
 pr-checks <number> --watch
 ```
 
-It polls every 60s, treats `skipping` as finished, and exits when every check is done: 0 = all passed, 1 = a check failed. It gives up after 30 min (exit 2) or when the pending set has not changed for 10 polls (exit 3). On exit 2 or 3, report status and ask the user. If `pr-checks` is missing, use `gh pr checks <number> --watch --fail-fast` the same way.
+It polls every 60s, treats `skipping` as finished, and exits when every check is done: 0 = all passed, 1 = a check failed. It gives up after 30 min (exit 2) or when the pending set has not changed for 10 polls (exit 3). On exit 2 or 3, report status and ask the user. Exit 4 means that `gh` gave an error and no check list. That can happen right after a push, before any check exists: wait a minute and start the watcher again, at most twice. If it still ends with 4, read the error line it printed and report it. If `pr-checks` is missing, use `gh pr checks <number> --watch --fail-fast` the same way.
 
 ### Step 3: Diagnose Failures
 

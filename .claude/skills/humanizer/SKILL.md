@@ -335,7 +335,9 @@ Avoiding AI patterns is only half the job. Sterile, voiceless writing is just as
 > While specific details about the company's founding are not extensively documented in readily available sources, it appears to have been established sometime in the 1990s.
 
 **After:**
-> The company was founded in the 1990s.
+> The company was probably founded in the 1990s. I found no exact date.
+
+Cut the padding, never the doubt. If the writer is not sure, the text must still say so.
 
 ---
 

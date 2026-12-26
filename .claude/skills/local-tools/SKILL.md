@@ -22,6 +22,11 @@ git hunks add 'src/main.c:@-10,6+10,7'
 git hunks add 'file1:@-10,6+10,7' 'file2:@-5,3+5,4'
 ```
 
+To commit only the hunks you staged, leave the file name out of `git commit`. With a file name,
+git commits the whole file. Look at `git diff --cached` first, and do this only in a checkout that
+no other agent uses. The `git-partial-stage` skill has the details in step 4. The same goes for
+`git addmatch` below.
+
 ## git-addmatch: stage hunks matching a pattern
 
 Stages only the hunks that match a regex. Needs `grepdiff` from `patchutils`.
