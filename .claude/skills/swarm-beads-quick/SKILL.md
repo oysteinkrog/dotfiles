@@ -29,7 +29,9 @@ Find the PRD's "Quality Gates" section and extract:
 - **Universal gates**: Commands that apply to ALL stories
 - **Conditional gates**: Commands for specific story types (e.g., "agent-editing stories")
 
-If no Quality Gates section exists, ask the user.
+If no Quality Gates section exists, take the commands from the repo's `CLAUDE.md` or `AGENTS.md`,
+then from its build and CI files. If they name none, ask the user with the question tool
+(`AskUserQuestion`).
 
 ---
 
@@ -123,7 +125,7 @@ This exports the SQLite database to `.beads/issues.jsonl` for git tracking.
 Then commit:
 ```bash
 git add .beads/
-git commit -m "Create beads from PRD: [feature name]"
+git commit -m "Create beads from PRD: [feature name]" -- .beads/
 ```
 
 ---
@@ -271,6 +273,6 @@ Before finishing:
 
 ## Related Skills
 - `/swarm-beads-create` — Multi-agent version: uses 3-6 parallel agents for complex plans with many beads
-- `/swarm-beads-quality` — Run quality pipeline on created beads (review, oracle, harden)
+- `/swarm-hardening`: Run the hardening loop on the created beads (review, oracle, harden, verify)
 - `/beads-polish` — Single-agent bead review and polish (lighter than swarm-beads-quality)
 
