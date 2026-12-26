@@ -35,7 +35,6 @@ units=(
   # Claude Code sessions
   claude-persist-snapshot.timer            # dotfiles: mux tab order for session restore
   claude-throttle-log.timer                # dotfiles: logs MemoryHigh throttling
-  claude-version-restart.timer             # dotfiles: restarts idle sessions on old versions
   claude-desktop-update.timer              # dotfiles: Claude Desktop from Anthropic's apt repo
   session-rest.timer                       # dotfiles: long-idle sessions to swap
   claude-transcript-vault.timer            # dotfiles: hard links to every transcript, so none is lost

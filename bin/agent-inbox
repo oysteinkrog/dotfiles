@@ -16,7 +16,7 @@ NAME=${1:-}; shift || true
 [ -n "$NAME" ] || { echo "usage: agent-inbox NAME \"TEXT\" [--from WHO] [--urgent] | --show" >&2; exit 2; }
 D=$HOME/.local/share/agents/$NAME
 BIN=$(dirname "$(readlink -f "$0")")
-TEXT= FROM=${HC_TERMINAL_ID:+terminal $HC_TERMINAL_ID} URG=0 TAG=0 SHOW=0 CLEAR=0
+TEXT= FROM=${HC_TERMINAL_ID:+terminal $HC_TERMINAL_ID} URG=0 TAG=0 SHOW=0 CLEAR=0 HAVE=0
 while [ $# -gt 0 ]; do
   case $1 in
     --from) FROM=$2; shift 2;;
@@ -24,9 +24,15 @@ while [ $# -gt 0 ]; do
     --urgent-tag) TAG=1; shift;;  # used through sudo: mark the item urgent, start nothing
     --show) SHOW=1; shift;;
     --clear) CLEAR=1; SHOW=1; shift;;  # SHOW=1 keeps the send-only paths (outbox, urgent) out
-    *) TEXT=$1; shift;;
+    # A text that may start with "--" (one from another machine) comes after --text, so that it
+    # is never read as an option.
+    --text) TEXT=${2-}; HAVE=1; shift; [ $# -eq 0 ] || shift;;
+    --*) echo "agent-inbox: unknown option ${1:0:40}; put a text that starts with -- after --text" >&2; exit 2;;
+    *) [ "$HAVE" = 0 ] || { echo "agent-inbox: two texts given; put the whole text in one pair of quotes" >&2; exit 2; }
+       TEXT=$1; HAVE=1; shift;;
   esac
 done
+FROM=${FROM//[$'\r\n']/ }
 # ~/.config/agents/auto-urgent, one agent name per line: every item to that agent starts a run
 # (or is typed into the run that is going), as if sent with --urgent. For review gates that other
 # sessions wait on, such as manager-security (Oystein, 2026-12-07: sessions were waiting up to
@@ -57,7 +63,7 @@ if [ -n "$R" ]; then
   args=("$NAME")
   if [ "$CLEAR" = 1 ]; then args+=(--clear)
   elif [ "$SHOW" = 1 ]; then args+=(--show)
-  else args+=("$TEXT" --from "${FROM:-?} ($(hostnamectl hostname 2>/dev/null || hostname))"); [ "$URG" = 0 ] || args+=(--urgent); fi
+  else args+=(--text "$TEXT" --from "${FROM:-?} ($(hostnamectl hostname 2>/dev/null || hostname))"); [ "$URG" = 0 ] || args+=(--urgent); fi
   q=$(printf '%q ' "${args[@]}")
   # A text with a line break is quoted as $'...', which a fish login shell cannot read. bash
   # then reads the command from stdin (job-system, 2026-12-25).
@@ -76,7 +82,7 @@ if [ -n "$RUNAS" ]; then
   args=("$NAME")
   if [ "$CLEAR" = 1 ]; then args+=(--clear)
   elif [ "$SHOW" = 1 ]; then args+=(--show)
-  else args+=("$TEXT" --from "$FROM"); [ "$TAG" = 0 ] || args+=(--urgent-tag); fi
+  else args+=(--text "$TEXT" --from "$FROM"); [ "$TAG" = 0 ] || args+=(--urgent-tag); fi
   sudo -n -u "$RUNAS" -H -- env ${AGENT_DEFS_DIR:+AGENT_DEFS_DIR="$AGENT_DEFS_DIR"} \
     "$RUNAS_HOME/bin/agent-inbox" "${args[@]}" || exit $?
   [ "$SHOW" = 0 ] && [ "$URG" = 1 ] || exit 0
@@ -111,6 +117,8 @@ else
   fi
   [ "$SHOW" = 1 ] && { cat "$D/inbox.md" 2>/dev/null || echo "(empty)"; exit 0; }
   [ -n "$TEXT" ] || { echo "agent-inbox: no text" >&2; exit 2; }
+  # Later lines are indented: a line of a text must never look like an item of its own.
+  TEXT=${TEXT//$'\r'/}; TEXT=${TEXT//$'\n'/$'\n'  }
   lock_inbox
   printf -- '- %s%s%s: %s\n' "$(date '+%F %H:%M')" "${FROM:+ from $FROM}" "$([ $TAG = 1 ] && echo ' [urgent]')" "$TEXT" >&9
   exec 9>&-

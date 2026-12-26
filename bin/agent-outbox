@@ -34,7 +34,7 @@ deliver() {  # json -> agent-inbox here; returns 0 when delivered
   from="$(jq -r '.from[0:120]' <<<"$j") ($(jq -r '"\(.user)@\(.host)"' <<<"$j"))"
   urg=$(jq -r 'if .urgent then "--urgent" else "" end' <<<"$j")
   ok_name "$name" && [ ${#text} -le 20000 ] || return 2
-  "$BIN/agent-inbox" "$name" "$text" --from "$from" $urg >/dev/null
+  "$BIN/agent-inbox" "$name" --text "$text" --from "$from" $urg >/dev/null
 }
 
 term_for() {  # live Claude terminal on this desktop: named NAME, or the first one in space NAME

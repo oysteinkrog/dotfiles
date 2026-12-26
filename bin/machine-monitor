@@ -72,7 +72,6 @@ agent-log-collect         26 manager-agentic
 cass-maintenance          74 manager-agentic
 claude-transcript-vault    2 manager-agentic
 claude-persist-snapshot    2 manager-agentic
-claude-version-restart     6 manager-agentic
 session-reaper             6 manager-agentic
 space-wake-due             2 manager-agentic
 space-kill-drain          50 manager-agentic
