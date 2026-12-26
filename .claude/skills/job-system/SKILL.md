@@ -19,8 +19,7 @@ jobd runs on both desktops (home since 2026-10-29). Each sends routed jobs to
 the other one: the office to `home`, home to `office` (`JOBD_PEER`). Home cannot
 reach the lab PC, which is on the office LAN.
 
-Code and design: `~/projects/job-system` (README.md has the full command table)
-and `/var/tmp/claude/job-system/DESIGN.md`.
+Code and design: `~/projects/job-system` (README.md has the full command table).
 
 ## 1. Normal builds and tests
 
