@@ -5,7 +5,8 @@ Description=Remove grove scratch lanes past their TTL (grove-autoreap)
 Type=oneshot
 # report: write what it would remove, change nothing. live: notify alive
 # owners, then run grove done on clean, pushed, idle lanes.
-Environment=GROVE_AUTOREAP_MODE=live
+# report until manager-security has read the first list (2026-12-26).
+Environment=GROVE_AUTOREAP_MODE=report
 Environment=PATH=%h/.cargo/bin:%h/bin:/usr/local/bin:/usr/bin
 ExecStart=%h/bin/grove-autoreap
 Nice=19

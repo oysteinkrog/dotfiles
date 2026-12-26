@@ -74,9 +74,34 @@ lane testout 1s
 lane shots 1s
 lane trace 1s
 lane queued 1s
+lane built 1s
+lane env 1s
+lane take 1s
+lane logs 1s
+lane nested 1s
+lane loosebin 1s
+lane trackedbin 1s
 
 # Ignored files, as in a lane that ran tests. An empty artifacts/ keeps nothing.
-echo '/artifacts/' >>"$W/master/.git/info/exclude"
+printf '%s\n' '/artifacts/' '.env' '*.take' 'logs/' 'nested/' 'bin/' 'obj/' 'target/' '__pycache__/' '*.secret' >>"$W/master/.git/info/exclude"
+# Only build output: goes. A cache with its own .gitignore is listed file by file.
+mkdir -p "$(lp built)/src/a/bin/x" "$(lp built)/src/a/obj" "$(lp built)/target/debug" "$(lp built)/.pytest_cache/v" "$(lp built)/p/__pycache__"
+for f in src/a/bin/x/a.dll src/a/obj/a.o target/debug/a .pytest_cache/README.md .pytest_cache/v/c p/__pycache__/a.pyc; do echo x >"$(lp built)/$f"; done
+echo '*' >"$(lp built)/.pytest_cache/.gitignore"
+echo x >"$(lp env)/.env"
+mkdir -p "$(lp take)/data dir"; echo x >"$(lp take)/data dir/swing.take"
+mkdir -p "$(lp logs)/src/logs"; echo x >"$(lp logs)/src/logs/run.txt"
+git init -q "$(lp nested)/nested/repo"
+git -C "$(lp nested)/nested/repo" commit -q --allow-empty -m only-here
+# git tracks a file in tools/bin, so an ignored file there is not build output.
+mkdir -p "$(lp trackedbin)/tools/bin/sub"
+echo x >"$(lp trackedbin)/tools/bin/run.sh"
+git -C "$(lp trackedbin)" add -f tools/bin/run.sh
+git -C "$(lp trackedbin)" commit -q -m tool
+git -C "$(lp trackedbin)" push -q my HEAD:refs/heads/tracked-bin
+echo x >"$(lp trackedbin)/tools/bin/sub/a.secret"
+# A file named like a build folder is not a build folder.
+echo x >"$(lp loosebin)/target.secret"
 mkdir -p "$(lp results)/artifacts/run 1" "$(lp empty-dir)/artifacts/run 1"
 echo passed >"$(lp results)/artifacts/run 1/result.txt"
 # Plain test output does not keep a lane; a picture, trace or recording in it does.
@@ -150,10 +175,20 @@ check "report: traces folder in test output keeps lane" "keep/artifacts" "$(verd
 check "report: waiting jobd job keeps lane" "keep/jobd" "$(verdict queued)"
 check "report: no size for a kept lane" "-" "$(column shots 4)"
 check "report: a size for a lane that would go" "1" "$(column clean 4 | grep -cE '^[0-9.]+$')"
+check "report: build folders and caches do not keep a lane" "reap/owner" "$(verdict built)"
+check "report: .env keeps lane" "keep/ignored" "$(verdict env)"
+check "report: .env is named" ".env" "$(column env 11)"
+check "report: take keeps lane" "keep/ignored" "$(verdict take)"
+check "report: take is named" "data?dir/swing.take" "$(column take 11)"
+check "report: log folder keeps lane" "keep/ignored" "$(verdict logs)"
+check "report: log folder is named" "src/logs/run.txt" "$(column logs 11)"
+check "report: nested repository keeps lane" "keep/ignored" "$(verdict nested)"
+check "report: ignored file under a tracked bin/ keeps lane" "keep/ignored" "$(verdict trackedbin)"
+check "report: unknown ignored file keeps lane" "keep/ignored" "$(verdict loosebin)"
 check "report: registry unchanged" "$registry_before" "$(md5sum <"$W/.grove/registry.json")"
-check "report: no lane removed" "15" "$(ls "$W/.scratch" | grep -vc fresh)"
+check "report: no lane removed" "22" "$(ls "$W/.scratch" | grep -vc fresh)"
 check "report: no notice written" "0" "$(wc -l <"$S/notices.tsv")"
-check "report: summary counts" "1" "$(grep -c 'would remove 4 ' <<<"$out")"
+check "report: summary counts" "1" "$(grep -c 'would remove 5 ' <<<"$out")"
 
 touch "$T/job-down"
 run env GROVE_AUTOREAP_MODE=report >/dev/null
@@ -162,7 +197,7 @@ rm "$T/job-down"
 
 HOUR=14 run env GROVE_AUTOREAP_MODE=live GROVE_AUTOREAP_NOW=$(( $(date +%s) - 1 )) >/dev/null
 check "live by day: nothing removed" "yes" "$([[ -d $(lp clean) ]] && echo yes || echo no)"
-check "live by day: the log says why" "4" "$(grep -c 'only between 22:00 and 07:00' "$S/reaped.log")"
+check "live by day: the log says why" "5" "$(grep -c 'only between 22:00 and 07:00' "$S/reaped.log")"
 rm -f "$S/notices.tsv" "$S/notices.log"
 
 # A file that appears between the scan and the removal keeps the lane: the
@@ -180,7 +215,7 @@ check "live: clean lane deregistered" "null" "$(jq -c '.projects.clean' "$W/.gro
 check "live: fork branch kept (--keep-remote)" "1" "$(git -C "$T/origin.git" branch --list pushed-branch | wc -l)"
 check "live: lane with plain test output removed" "no" "$([[ -d $(lp testout) ]] && echo yes || echo no)"
 check "live: late file keeps lane" "1" "$(grep -c 'skipped empty-dir: artifacts late at removal time' "$S/reaped.log")"
-for t in clean-2 dirty unpushed inuse hb owned frozen fresh results shots trace queued empty-dir; do
+for t in clean-2 dirty unpushed inuse hb owned frozen fresh results shots trace queued empty-dir env take logs nested loosebin trackedbin; do
   check "live: $t still on disk" "yes" "$([[ -d $(lp "$t") ]] && echo yes || echo no)"
 done
 check "live: the ignored file is still there" "passed" "$(cat "$(lp results)/artifacts/run 1/result.txt" 2>/dev/null)"
