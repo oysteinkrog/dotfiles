@@ -88,6 +88,7 @@ PlasmoidItem {
     // The fetch marks personal rows. The totals keep counting every job.
     property string scopeWanted: ""
     property string scopeError: ""
+    property int scopeCount: 0
     readonly property bool showPersonal: (scopeWanted || localQ.viewScope || "work") === "all"
     function inScope(row) {
         return showPersonal || row.personal !== true;
@@ -100,7 +101,10 @@ PlasmoidItem {
     function setScope(word) {
         scopeWanted = word;
         scopeError = "";
-        scopeShell.connectSource("\"$HOME/bin/view-scope\" " + word);
+        scopeWait.restart();
+        // The number is a shell comment: a source that still runs would not start again.
+        scopeCount += 1;
+        scopeShell.connectSource("\"$HOME/bin/view-scope\" " + word + " # " + scopeCount);
     }
     P5Support.DataSource {
         id: scopeShell
@@ -113,6 +117,12 @@ PlasmoidItem {
             if (code !== 0 && code !== 3)
                 root.scopeWanted = "";
         }
+    }
+    // The fetch writes every 5 s. After 15 s the file decides, also when it was changed elsewhere.
+    Timer {
+        id: scopeWait
+        interval: 15000
+        onTriggered: root.scopeWanted = ""
     }
     onLocalQChanged: {
         if (scopeWanted !== "" && localQ.viewScope === scopeWanted)
