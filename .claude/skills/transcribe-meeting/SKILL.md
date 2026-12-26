@@ -11,8 +11,8 @@ description: |
   output will be shared or quotes people, fast otherwise. Engines chosen by
   benchmark (see EVALUATION.md): faster-whisper ASR + senko diarization with
   the roster count from the meeting-UI tiles; WhisperX + pyannote
-  community-1 as the one-pass alternative. Local CPU/GPU or tech-pool
-  offload (mizar).
+  community-1 as the one-pass alternative. Runs only on the office or home
+  desktop.
 allowed-tools:
   - Bash
   - Read
@@ -33,17 +33,17 @@ Deliver (1) a timestamped transcript labeled with **real participant names**,
   tiles and passing that number raised senko from 93.5% to 97.2% on the
   benchmark (EVALUATION.md in this directory has the full table and method).
 
-Never upload the recording to an external service; everything runs locally or
-on company machines. Internal meeting audio may go to tech-pool boxes; check
-the data class before shipping anything more sensitive there.
+Never upload the recording to an external service. Everything runs on the
+office or home desktop where the recording is. Meeting audio never goes to a
+pool host (such as mizar), a research server or any other machine.
 
 ## Pick the mode first
 
 | | **fast** | **careful** |
 |---|---|---|
 | Use for | Triage, "what was this meeting about", personal notes | Anything shared, posted, or quoting people by name |
-| Turnaround (48-min meeting) | ~10-20 min on mizar | ~40-60 min plus review |
-| ASR | faster-whisper `small` locally / `large-v3-turbo` on mizar, no cleanup pass | `large-v3-turbo` (or WhisperX one-pass), plus a mis-hearing cleanup pass with corrections listed in the header |
+| Turnaround (48-min meeting) | ~10-20 min | ~40-60 min plus review |
+| ASR | faster-whisper `small` (or `large-v3-turbo` when it can wait), no cleanup pass | `large-v3-turbo` (or WhisperX one-pass), plus a mis-hearing cleanup pass with corrections listed in the header |
 | Diarization | senko with roster count (or auto if audio-only) | senko with roster count; WhisperX + pyannote community-1 instead when the HF token works, or as a cross-check on contested turns |
 | Name binding | 1 frame anchor per speaker, longest turn each; audio-only files keep SPEAKER_NN labels | 2+ independent anchors per speaker, micro-speaker sweep, content cross-checks, `[unverified]` markers on anything left |
 | Expected quality | ~93-97% attribution; short interjections may be mislabeled or lost; wording approximate | Every named turn anchored; measured 97%+ before frame pass, near-total after |
@@ -70,7 +70,7 @@ input: skip frames, get N from the user or filename context if available.
 
 ```bash
 export UV_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu UV_INDEX_STRATEGY=unsafe-best-match
-uv run scripts/asr_fw.py audio.wav asr.json large-v3-turbo   # fast mode locally: small
+uv run scripts/asr_fw.py audio.wav asr.json large-v3-turbo   # fast mode: small
 uv run scripts/diarize_senko.py audio.wav diar.json $N
 ```
 
@@ -78,21 +78,14 @@ One-pass alternative (careful mode, HF token set up, or any CUDA GPU):
 `with-secrets HF_TOKEN -- uv run scripts/transcribe_whisperx.py audio.wav out.json`
 gives word-aligned segments with SPEAKER_NN labels in a single run.
 
-**Where to run.** WSL1 (this laptop) is the slowest option and hits uv/wheel
-quirks; prefer a tech-pool box (CPU-only since the VFIO change, but a Ryzen
-5800X does large-v3-turbo ASR at ~3x realtime and senko in 2-6 min per hour
-of audio). rigel/vega have GPUs but are the research cluster; only use them
-when the data belongs there. Offload pattern:
-
-```bash
-ssh mizar 'mkdir -p /data/pool/$USER-transcribe'
-scp "$SCRATCH/audio.wav" ~/.claude/skills/transcribe-meeting/scripts/*.py mizar:/data/pool/$USER-transcribe/
-ssh mizar 'cd /data/pool/$USER-transcribe && export UV_EXTRA_INDEX_URL=... && uv run diarize_senko.py audio.wav diar.json 6'
-```
+**Where to run.** On the desktop where the recording is, through the job
+queue (load `job-system`), since a run can take more than 2 GB of memory. On
+a CPU like the Ryzen 5800X, large-v3-turbo runs at about 3x realtime and
+senko takes 2-6 min per hour of audio.
 
 **HF token setup (one-time, for the WhisperX path).** `HF_TOKEN` lives in the
-secret store (`with-secrets HF_TOKEN -- ...`; copy to `~/.hf_token` mode 600
-on a remote box). Two gates, both mandatory: the account must accept the
+secret store (`with-secrets HF_TOKEN -- ...`). Never copy it to a file or to
+another machine. Two gates, both mandatory: the account must accept the
 terms at hf.co/pyannote/speaker-diarization-community-1, AND a fine-grained
 token needs the global "read access to public gated repos" permission.
 Missing either produces `GatedRepoError: 403`. Verify with
@@ -170,7 +163,7 @@ limits in one header line.
 - senko pins `torch==2.8.0`; without the CPU index pin, torchaudio arrives
   CUDA-linked and dies at import (`libcudart.so`) on GPU-less boxes.
 - whisperx renamed its diarization kwarg (`use_auth_token` -> `token`).
-- Remote boxes need `ffmpeg` installed (whisperx shells out to it).
+- WhisperX needs `ffmpeg` on the PATH.
 
 ## Scripts
 
