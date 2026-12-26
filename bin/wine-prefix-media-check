@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Say whether a Wine test prefix may be deleted without losing a video, take, picture or database.
+
+  wine-prefix-media-check SHARED_PREFIX PREFIX...
+
+Prints one line per prefix, tab separated: the decision, the reason, the prefix's folder name.
+
+  none     it holds no such file
+  same     every such file has the same sha256 as one in the shared prefix
+  db-only  only databases differ (a test that ran in the prefix writes to them)
+  differs  a video, take or picture is not in the shared prefix
+  error    something could not be read, so nothing is known
+
+Only "none" and "same" allow a delete. The exit code is 0 when every prefix is one of those two, 1 when
+one is not, and 2 on a usage error or when the shared prefix cannot be read.
+
+The whole prefix folder is searched, since a delete takes all of it, and not only drive_c.
+
+A symbolic link is never followed, so the links to the real home folders are not searched. File names are
+never printed. Pictures count only outside the windows and Program Files folders, where programs keep
+their own icons. A file is found by its ending or, for a database, also by the first bytes of SQLite.
+"""
+import hashlib
+import os
+import stat
+import sys
+
+VIDEO = {'.mp4', '.mov', '.avi', '.mkv', '.nut', '.wmv', '.m4v', '.webm', '.mpg', '.mpeg', '.mts', '.m2ts',
+         '.ts', '.h264', '.hevc', '.raw'}
+TAKE = {'.take'}
+PICTURE = {'.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff'}
+DATABASE = {'.db', '.db3', '.sqlite', '.sqlite3', '.sdf'}
+PROGRAMS = {'windows', 'program files', 'program files (x86)'}
+SQLITE = b'SQLite format 3\x00'
+
+
+def fail(error):
+    raise error
+
+
+def kind_of(path, size, in_programs):
+    end = os.path.splitext(path)[1].lower()
+    if end in TAKE:
+        return 'take'
+    # SQLite's side files (x.db-wal, -shm, -journal) hold rows too.
+    if end in DATABASE or end.partition('-')[0] in DATABASE:
+        return 'database'
+    if in_programs:
+        # .ts and .raw are also endings of program files, so only real video endings count here.
+        return 'video' if end in VIDEO - {'.ts', '.raw'} else None
+    if end in VIDEO:
+        return 'video'
+    if end in PICTURE:
+        return 'picture'
+    if size >= 512:
+        with open(path, 'rb') as f:
+            if f.read(16) == SQLITE:
+                return 'database'
+    return None
+
+
+def files_of(prefix):
+    """(kind, size, path) of each file that counts. Any folder or file that cannot be read raises."""
+    drive = os.path.join(prefix, 'drive_c')
+    if os.path.islink(prefix) or os.path.islink(drive) or not os.path.isdir(drive):
+        raise OSError('no plain drive_c folder')
+    found = []
+    for folder, _, names in os.walk(prefix, onerror=fail, followlinks=False):
+        parts = os.path.relpath(folder, prefix).split(os.sep)
+        in_programs = parts[0] == 'drive_c' and len(parts) > 1 and parts[1].lower() in PROGRAMS
+        in_take = any(p.lower().endswith('.take') for p in parts)
+        for name in names:
+            path = os.path.join(folder, name)
+            # Among the programs only the ending counts, so most files there need no look at all.
+            if in_programs and not in_take and not kind_of(path, 0, True):
+                continue
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            kind = 'take' if in_take else kind_of(path, st.st_size, in_programs)
+            if kind:
+                found.append((kind, st.st_size, path))
+    return found
+
+
+def sha256(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def check(prefix, sizes, hashes):
+    files = files_of(prefix)
+    if not files:
+        return 'none', 'no video, take, picture or database'
+    differs = {}
+    for kind, size, path in files:
+        # A size the shared prefix does not have means another file, without reading it.
+        if size not in sizes or sha256(path) not in hashes:
+            differs[kind] = differs.get(kind, 0) + 1
+    if not differs:
+        return 'same', f'all {len(files)} files are in the shared prefix'
+    reason = ', '.join(f'{n} {kind}' for kind, n in sorted(differs.items()))
+    return ('db-only' if set(differs) == {'database'} else 'differs'), f'not in the shared prefix: {reason}'
+
+
+def main(argv):
+    if len(argv) < 2 or argv[0].startswith('-'):
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        shared = files_of(argv[0])
+        hashes = {sha256(path) for _, _, path in shared}
+    except OSError as e:
+        print(f'the shared prefix cannot be read: {type(e).__name__}', file=sys.stderr)
+        return 2
+    sizes = {size for _, size, _ in shared}
+    bad = 0
+    for prefix in argv[1:]:
+        prefix = prefix.rstrip('/')
+        try:
+            decision, reason = check(prefix, sizes, hashes)
+        except OSError as e:
+            decision, reason = 'error', type(e).__name__
+        bad += decision not in ('none', 'same')
+        print(decision, reason, os.path.basename(prefix), sep='\t', flush=True)
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
