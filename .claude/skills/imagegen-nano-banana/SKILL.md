@@ -22,6 +22,23 @@ Thin shell wrapper around
 Defaults to `gemini-3-pro-image-preview` (Nano Banana Pro). Decodes the inline
 base64 image straight to a file.
 
+## Which route to use
+
+Start with `nb-bulk live` (Vertex AI, section "Many images"), also for one image. The single-image
+script below runs on the AI Studio key `GEMINI_API_KEY`, and our notes say that key does not work
+for images. What the notes say, collected on 2026-12-26 without a test call:
+
+- **AI Studio key:** this skill says that it is free tier with a limit of 0 for image models.
+  `/consult-oracles` says that the old AI Studio key has no prepaid credit and returns 402. Not
+  checked: whether both mean the same key, and which one is right today.
+- **Vertex AI:** the bucket in the table at the end carries the id of the Cloud project that PAL uses
+  for Gemini. On 2026-12-22 billing there was off at the monthly budget cap (HTTP 403), and it is
+  expected back in January 2027. Not checked: whether `nb-bulk` fails now too, and whether
+  pictures count towards the same cap. If they do, a large run can also turn off the oracle calls.
+
+If a call ends with a billing, 402 or 403 error, do not repeat it. Say so, and offer the
+`imagegen-gpt-image` skill instead. When you learn which note is right, correct this section.
+
 ## Tool
 
 ```
@@ -100,7 +117,7 @@ clear error if the key is missing.
 
 1. Pick a prompt. If the user wasn't specific, ask one short clarifying question
    about subject + style + aspect ratio rather than guessing.
-2. Run the script via `Bash`. Pro at 2K typically returns in 8–12s.
+2. Choose the route (see "Which route to use") and run it via `Bash`. Pro at 2K typically returns in 8–12s.
 3. The script prints the output path on success — show the image to the user
    (`Read` it so it renders inline, or mention the path).
 4. For iteration, tweak the prompt (or add `-i previous.png` as a reference).
@@ -125,9 +142,8 @@ clear error if the key is missing.
 
 **Rule: more than about 50 images means `nb-bulk batch`** (half price, no 429s). Write your own script only if `nb-bulk` cannot do the job, and then call Vertex batch prediction from it, not one live call per image.
 
-For more than a handful of images, use `bin/nb-bulk` instead of the single-image script. It calls Vertex AI with
-Application Default Credentials, so the billing goes to a Google Cloud project, not to an AI Studio key. (The AI Studio
-`GEMINI_API_KEY` on this machine is free tier and has a limit of 0 for image models.)
+`bin/nb-bulk` calls Vertex AI with Application Default Credentials, so the billing goes to a Google Cloud project, not
+to an AI Studio key. For the state of both, see "Which route to use".
 
 ```bash
 export NB_VERTEX_PROJECT=<project id>      # Initial Force work: see the memory note gemini-image-via-vertex

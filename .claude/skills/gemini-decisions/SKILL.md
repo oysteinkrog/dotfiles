@@ -37,6 +37,9 @@ one call.
 - Check the key's tier before sending anything private. On the free tier Google may use
   inputs to improve its products; on the paid tier it does not. If you do not know the
   tier, ask the user first and send only public data until they answer.
+- The tier of our `GEMINI_API_KEY` is not confirmed. The `imagegen-nano-banana` skill notes it
+  as free tier. So treat it as free tier: public data only, until a person has confirmed a
+  paid tier.
 - Follow the project's own data rules on top of this. Many projects forbid sending
   real people's video, faces or ids to any outside model.
 
@@ -97,6 +100,10 @@ with an `error.code` such as `safety` or `image_safety`.
 Paid tier 1: 4,500 requests per minute, 3M tokens per minute, 150,000 requests per day.
 Free tier: 200 per minute, 10,000 per day. No batch API and no context caching. The
 helper retries 429 and 5xx three times.
+
+The global rules ask for a batch API above about 50 paid calls of the same kind, and this API has
+none. For a larger run, ask the user first with the number of calls and the cost, or use a model
+that has a batch mode.
 
 ## Good practice
 
