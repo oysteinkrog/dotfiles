@@ -70,11 +70,33 @@ lane fresh 14d
 lane pushed 1s
 lane results 1s
 lane empty-dir 1s
+lane testout 1s
+lane shots 1s
+lane trace 1s
+lane queued 1s
 
 # Ignored files, as in a lane that ran tests. An empty artifacts/ keeps nothing.
 echo '/artifacts/' >>"$W/master/.git/info/exclude"
 mkdir -p "$(lp results)/artifacts/run 1" "$(lp empty-dir)/artifacts/run 1"
 echo passed >"$(lp results)/artifacts/run 1/result.txt"
+# Plain test output does not keep a lane; a picture, trace or recording in it does.
+mkdir -p "$(lp testout)/artifacts/wine-tests/results-A" "$(lp testout)/artifacts/wine-tests_b" "$(lp testout)/artifacts/bin"
+echo ok >"$(lp testout)/artifacts/wine-tests/results-A/a.trx"
+echo ok >"$(lp testout)/artifacts/wine-tests_b/run.log"
+echo ok >"$(lp testout)/artifacts/bin/tool.bin"
+mkdir -p "$(lp shots)/artifacts/wine-tests/results-A" "$(lp shots)/artifacts/save-lab"
+echo x >"$(lp shots)/artifacts/wine-tests/results-A/a.PNG"
+echo x >"$(lp shots)/artifacts/save-lab/notes.txt"
+mkdir -p "$(lp trace)/artifacts/wine-tests/traces"
+echo x >"$(lp trace)/artifacts/wine-tests/traces/a.txt"
+# A fake jobd queue with one waiting job in "queued", and one in a lane whose
+# name only starts like "clean".
+cat >"$T/job" <<EOF
+#!/usr/bin/env bash
+[[ -e "$T/job-down" ]] && exit 69
+printf '{"jobs":[{"id":"1","state":"waiting","cwd":"%s","lane":null,"argv":["x"]},{"id":"2","state":"waiting","cwd":"/x","lane":null,"argv":["sh","-c","cd %s && y"]},{"id":"3","state":"waiting","cwd":"%s-x/src","lane":null,"argv":["x"]}]}' "$(lp queued)/src" "$(lp hb)" "$(lp clean)"
+EOF
+chmod +x "$T/job"
 echo scratch >"$(lp dirty)/notes.txt"
 git -C "$(lp unpushed)" commit -q --allow-empty -m local-only
 git -C "$(lp pushed)" commit -q --allow-empty -m pushed
@@ -89,7 +111,11 @@ echo owned >"$T/alive"
 sleep 2
 
 S=$T/state
-run() { GROVE_AUTOREAP_GROVE=$T/grove GROVE_AUTOREAP_STATE=$S "$@" "$reap"; }
+run() {
+  GROVE_AUTOREAP_GROVE=$T/grove GROVE_AUTOREAP_STATE=$S GROVE_AUTOREAP_JOB=$T/job \
+    GROVE_AUTOREAP_LOCK=$T/delete.lock GROVE_AUTOREAP_HOUR=${HOUR:-23} "$@" "$reap"
+}
+column() { awk -F'\t' -v t="$1" -v c="$2" '$1 == t {print $c}' "$(ls -t "$S"/report-*.tsv | head -1)"; }
 # "verdict/reason" for a tag in the newest report. The owner of a test lane is
 # gone or unknown depending on the environment, so owner-* reasons become owner.
 verdict() {
@@ -117,10 +143,33 @@ check "report: unexpired lane is not a candidate" "" "$(verdict fresh)"
 check "report: commit pushed to the fork counts as pushed" "reap/owner" "$(verdict pushed)"
 check "report: ignored file in artifacts/ keeps lane" "keep/artifacts" "$(verdict results)"
 check "report: empty artifacts/ does not keep a lane" "reap/owner" "$(verdict empty-dir)"
+check "report: plain test output does not keep a lane" "reap/owner" "$(verdict testout)"
+check "report: picture in test output and a named folder keep lane" "keep/artifacts" "$(verdict shots)"
+check "report: the folders are named" "save-lab wine-tests" "$(column shots 11)"
+check "report: traces folder in test output keeps lane" "keep/artifacts" "$(verdict trace)"
+check "report: waiting jobd job keeps lane" "keep/jobd" "$(verdict queued)"
+check "report: no size for a kept lane" "-" "$(column shots 4)"
+check "report: a size for a lane that would go" "1" "$(column clean 4 | grep -cE '^[0-9.]+$')"
 check "report: registry unchanged" "$registry_before" "$(md5sum <"$W/.grove/registry.json")"
-check "report: no lane removed" "11" "$(ls "$W/.scratch" | grep -vc fresh)"
+check "report: no lane removed" "15" "$(ls "$W/.scratch" | grep -vc fresh)"
 check "report: no notice written" "0" "$(wc -l <"$S/notices.tsv")"
-check "report: summary counts" "1" "$(grep -c 'would remove 3 ' <<<"$out")"
+check "report: summary counts" "1" "$(grep -c 'would remove 4 ' <<<"$out")"
+
+touch "$T/job-down"
+run env GROVE_AUTOREAP_MODE=report >/dev/null
+check "report: no answer from the queue keeps lane" "keep/jobd" "$(verdict clean)"
+rm "$T/job-down"
+
+HOUR=14 run env GROVE_AUTOREAP_MODE=live GROVE_AUTOREAP_NOW=$(( $(date +%s) - 1 )) >/dev/null
+check "live by day: nothing removed" "yes" "$([[ -d $(lp clean) ]] && echo yes || echo no)"
+check "live by day: the log says why" "4" "$(grep -c 'only between 22:00 and 07:00' "$S/reaped.log")"
+rm -f "$S/notices.tsv" "$S/notices.log"
+
+# A file that appears between the scan and the removal keeps the lane: the
+# delete lock is held until it is there.
+( flock 7; : >"$T/lock-held"; sleep 12; mkdir -p "$(lp empty-dir)/artifacts/late"; echo x >"$(lp empty-dir)/artifacts/late/x.txt" ) 7>"$T/delete.lock" &
+pids+=($!)
+until [[ -e $T/lock-held ]]; do sleep 0.1; done
 
 now=$(date +%s)
 out=$(run env GROVE_AUTOREAP_MODE=live GROVE_AUTOREAP_NOW="$now")
@@ -129,7 +178,9 @@ check "live: clean lane removed" "no" "$([[ -d $(lp clean) ]] && echo yes || ech
 check "live: pushed lane removed" "no" "$([[ -d $(lp pushed) ]] && echo yes || echo no)"
 check "live: clean lane deregistered" "null" "$(jq -c '.projects.clean' "$W/.grove/registry.json")"
 check "live: fork branch kept (--keep-remote)" "1" "$(git -C "$T/origin.git" branch --list pushed-branch | wc -l)"
-for t in clean-2 dirty unpushed inuse hb owned frozen fresh results; do
+check "live: lane with plain test output removed" "no" "$([[ -d $(lp testout) ]] && echo yes || echo no)"
+check "live: late file keeps lane" "1" "$(grep -c 'skipped empty-dir: artifacts late at removal time' "$S/reaped.log")"
+for t in clean-2 dirty unpushed inuse hb owned frozen fresh results shots trace queued empty-dir; do
   check "live: $t still on disk" "yes" "$([[ -d $(lp "$t") ]] && echo yes || echo no)"
 done
 check "live: the ignored file is still there" "passed" "$(cat "$(lp results)/artifacts/run 1/result.txt" 2>/dev/null)"
