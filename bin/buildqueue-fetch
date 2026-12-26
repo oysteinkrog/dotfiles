@@ -1701,8 +1701,9 @@ def view_scope():
 def personal_marker(st, projects, reqs, now):
     """A function (lane, owner, request id) -> True for a personal project's job. It goes by the
     project jobd gave the job, then by the match lists: names, the job's folder, and last the
-    folder rules' own last part against the lane name (a finished job has no folder here).
-    A lane learned from a live job keeps its kind for a week. No match means work."""
+    folder rules' own last part, when it has a wildcard, against the lane name (a finished job
+    has no folder here). A row without a live job takes the kind its lane had with one, kept
+    for a week. No match means work."""
     from fnmatch import fnmatchcase
 
     kinds = {p["id"]: p.get("kind") == "personal" for p in projects}
@@ -1712,43 +1713,48 @@ def personal_marker(st, projects, reqs, now):
             if m.startswith(("/", "~/")):
                 dirs.append((str(HOME) + m[1:] if m[0] == "~" else m, p["id"]))
                 tail = m.rstrip("/").rsplit("/", 1)[-1]
-                if tail.strip("*?"):
+                if "*" in tail and tail.strip("*?"):
                     tails.append((tail, p["id"]))
             else:
                 names.append((m, p["id"]))
-    learned = st.setdefault("laneKind", {})  # lane -> [personal, seen]
+    # lane -> [project id, or "" for no project, seen]. The id, so a changed kind counts at once.
+    learned = st.setdefault("laneProject", {})
+    live = {}  # lane -> project id of its live jobs in this round; a work job wins
     for lane in [k for k, (_, seen) in learned.items() if seen < now - LANE_KIND_KEEP_S]:
         del learned[lane]
 
     def first(rules, values):
-        return next((kinds[pid] for glob, pid in rules if any(v and fnmatchcase(v, glob) for v in values)), None)
+        return next((pid for glob, pid in rules if any(v and fnmatchcase(v, glob) for v in values)), None)
 
-    def personal(lane, owner="", req=""):
+    def personal(lane, owner="", req="", cwd=""):
         r = (reqs or {}).get(req) or {}
         lane = lane or "(none)"
-        hit = kinds.get(r.get("jproject", ""))
+        cwd = r.get("cwd") or cwd
+        hit = r["jproject"] if r.get("jproject") in kinds else None
+        if hit is None and not r and lane in learned and (not learned[lane][0] or learned[lane][0] in kinds):
+            return kinds.get(learned[lane][0], False)
         if hit is None:
             hit = first(names, (lane, r.get("lane", ""), owner))
-        if hit is None and r.get("cwd"):
-            hit = first(dirs, (r["cwd"],))
-        if hit is not None and r and lane not in ("(none)", "~"):
-            learned[lane] = [hit, now]
-        if hit is None and lane in learned:
-            hit = learned[lane][0]
+        if hit is None and cwd:
+            hit = first(dirs, (cwd,))
         if hit is None:
             hit = first(tails, (lane,))
-        return bool(hit)
+        if r and lane not in ("(none)", "~") and (lane not in live or kinds.get(live[lane])):
+            live[lane] = hit or ""
+            learned[lane] = [live[lane], now]
+        return kinds.get(hit, False)
 
     return personal
 
 
-def first_rows(rows, count):
-    """The first COUNT rows, and the first COUNT that are not personal, in their order."""
+def first_rows(rows, count, personal_of):
+    """The first COUNT waiting jobs, and the first COUNT that are not personal, in their order."""
     out, work = [], 0
     for i, r in enumerate(rows):
-        if i < count or (work < count and not r["personal"]):
+        mine = personal_of[r[0]]
+        if i < count or (work < count and not mine):
             out.append(r)
-        work += not r["personal"]
+        work += not mine
         if i >= count and work >= count:
             break
     return out
@@ -1904,7 +1910,7 @@ def remote_view(r, now, owner, reqs=None, conf=None):
         key=lambda kv: kv[1].get("start", 0),
     )
     running = [
-        {"worker": j["worker"], "project": os.path.basename(j.get("cwd", "")) or "(none)", "cmd": j.get("argv0", ""),
+        {"worker": j["worker"], "cwd": j.get("cwd", ""), "project": os.path.basename(j.get("cwd", "")) or "(none)", "cmd": j.get("argv0", ""),
          "age": int(now - j.get("start", now)), **owner(os.path.basename(j.get("cwd", ""))),
          **routed_by(j, reqs or {})}
         for _, j in jobs if "end" not in j and "start" in j
@@ -2275,16 +2281,15 @@ def build(st, now, ow):
 
     nxt = [
         {"project": j[5] or "(none)", "cls": j[4], "prio": j[2], "waited": int(now - j[1]), "est": j[6], "cause": cause(j[0]), "remoteOk": remote_ok(st, j, now), "queue": j[10], "personal": queue_personal[j[0]], **owner(j[5], j[9])}
-        for j in queue[:QUEUE_SHOWN]
+        for j in first_rows(queue, NEXT_SHOWN, queue_personal)
     ]
-    nxt = first_rows(nxt, NEXT_SHOWN)
     # Every job in the order heavy-build runs it: the running ones, then the queue.
     queue_rows = [
         {"state": "running", "project": b["project"] or "(none)", "cls": b["cls"], "prio": b["prio"], "age": b["runtime"], "queue": b.get("queue", ""), "personal": b["personal"], **owner(b["project"], b["owner"])}
         for b in running
     ] + [
         {"state": "waiting", "pos": pos[j[0]], "project": j[5] or "(none)", "cls": j[4], "prio": j[2], "age": int(now - j[1]), "cause": cause(j[0]), "remoteOk": remote_ok(st, j, now), "queue": j[10], "personal": queue_personal[j[0]], **owner(j[5], j[9])}
-        for j in queue[:QUEUE_SHOWN]
+        for j in first_rows(queue, QUEUE_SHOWN, queue_personal)
     ]
     write_marks(st, current_marks(st, queue, now), now)
     waiting_ids = {j[0] for j in queue}
@@ -2304,7 +2309,7 @@ def build(st, now, ow):
 
     remote = remote_view(update_remote(st, now), now, owner, jobd)
     for x in remote["running"]:
-        x["personal"] = personal(x["project"], x.get("owner", ""))
+        x["personal"] = personal(x["project"], x.get("owner", ""), cwd=x.pop("cwd", ""))
     tried = tried_view(st, db["tries"], jobd, now)
     for x in tried:
         x["personal"] = personal(x["project"], "", x["id"])

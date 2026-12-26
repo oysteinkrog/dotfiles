@@ -12,6 +12,7 @@ work. The Build Queue panel and the Herdr sidebar read it. It only changes what 
 jobs, ranks and sessions are not touched. The other desktops are the hosts in
 ~/.config/buildqueue/peers; one that does not answer keeps its own setting (exit code 3).
 """
+import fcntl
 import os
 import pathlib
 import subprocess
@@ -59,8 +60,14 @@ def main():
         word = "work" if read() == "all" else "all"
     write(word)
     print(word)
+    if local:
+        return 0
+    # One at a time, and always the newest word: two quick switches end the same everywhere.
+    lock = open(FILE.with_name("view-scope.lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    word = read()
     failed = []
-    for host in [] if local else peers():
+    for host in peers():
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, "bin/view-scope", word, "--local"]
         try:
             ok = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=15).returncode == 0
