@@ -27,8 +27,12 @@ git hunks add 'file1:@-10,6+10,7' 'file2:@-5,3+5,4'
 Stages only the hunks that match a regex. Needs `grepdiff` from `patchutils`.
 
 ```bash
-git addmatch "pattern"
+git addmatch "pattern"                 # in every changed file of the repo
+git addmatch "pattern" -- src/ a.txt   # only in these paths
 ```
+
+It shows the matching hunks and stages them at once. In a checkout that others also use, always
+give paths, or you stage their changes too.
 
 ## cfclip: copy file contents to the Windows clipboard
 
@@ -39,7 +43,7 @@ fd "*.cs" src/ | cfclip       # take the file list from stdin
 
 ## rgg: find files by name
 
-A glob wrapper around `rg --files`.
+A glob wrapper around `rg --files`. It leaves out `.git`.
 
 ```bash
 rgg VideoDevice               # files with VideoDevice in the name

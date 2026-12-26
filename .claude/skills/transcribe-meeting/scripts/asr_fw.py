@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["faster-whisper>=1.0"]
+# dependencies = ["faster-whisper>=1.0", "av<14"]  # faster-whisper breaks on PyAV 15 or newer
 # ///
 """ASR only (no diarization): faster-whisper, CPU int8.
 

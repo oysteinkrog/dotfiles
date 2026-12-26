@@ -12,12 +12,14 @@ Modes:
          once on any other error (billing errors included). Good for tens of images.
   batch  Writes the jobs as a Vertex batch prediction input, uploads it to gs://BUCKET/<run>/in.jsonl, submits one
          batch job, and returns the job name. Half the live price, no 429s; Google runs it when it has room
-         (minutes, at most 24 h). Use for hundreds of images.
+         (minutes, at most 24 h). Use for hundreds of images. Refuses while OUTDIR has an earlier batch that
+         was not fetched, since a second one would pay for the same images again.
   fetch  Polls a batch job (--job NAME) until it ends, downloads the predictions and writes each image to its
          "out" path, plus the ledger rows.
 
 Cost: every image appends a row to OUTDIR/ledger.jsonl with the real usage tokens and the cost at the rates below.
 --cap stops a live run before a call that could pass it; batch prints the estimate and refuses if it would pass.
+A batch that was not fetched yet counts in the cap with its estimate.
 
 Needs: Application Default Credentials (gcloud auth application-default login) with Vertex access, and
 NB_VERTEX_PROJECT (the Google Cloud project). Batch also needs NB_BATCH_BUCKET (a bucket in that project).
@@ -25,6 +27,7 @@ NB_VERTEX_PROJECT (the Google Cloud project). Batch also needs NB_BATCH_BUCKET (
 
 import argparse
 import base64
+import glob
 import json
 import os
 import random
@@ -71,6 +74,31 @@ def spent(outdir):
     return sum(json.loads(x).get("cost_usd") or 0 for x in open(p)) if os.path.exists(p) else 0.0
 
 
+def batches(outdir):
+    """(path, record) of every batch submitted from OUTDIR."""
+    return [(f, json.load(open(f))) for f in sorted(glob.glob(os.path.join(glob.escape(outdir), "*.batch.json")))]
+
+
+def unfetched(outdir):
+    """The batches without results. fetch fills in "fetched" at its end. Records from before that key existed
+    count as fetched when the ledger has a row for the job."""
+    p = os.path.join(outdir, "ledger.jsonl")
+    seen = {json.loads(x).get("job") for x in open(p)} if os.path.exists(p) else set()
+    return [(f, r) for f, r in batches(outdir) if not r.get("fetched", r["job"] in seen)]
+
+
+def mark_fetched(outdir, job):
+    for f, r in batches(outdir):
+        if r["job"] == job:
+            r["fetched"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            with open(f, "w") as out:
+                json.dump(r, out)
+
+
+def batch_estimate(model, n):
+    return EST.get(model, 0.05) * 0.5 * n
+
+
 def ledger(outdir, row, lock):
     with lock:
         with open(os.path.join(outdir, "ledger.jsonl"), "a") as f:
@@ -87,6 +115,7 @@ def live(a, jobs):
 
     client = genai.Client(vertexai=True, project=os.environ["NB_VERTEX_PROJECT"], location="global")
     lock = threading.Lock()
+    pending = sum(batch_estimate(r["model"], r["n"]) for _, r in unfetched(a.outdir))
     st = {"spent": spent(a.outdir), "stop": None, "last_ok": time.time(), "n429": 0}
     cfg = types.GenerateContentConfig(response_modalities=["IMAGE"],
                                       image_config=types.ImageConfig(aspect_ratio=a.aspect) if a.aspect else None)
@@ -95,8 +124,8 @@ def live(a, jobs):
         if st["stop"] or os.path.exists(j["out"]):
             return
         with lock:
-            if st["spent"] + EST.get(a.model, 0.05) * a.workers > a.cap:
-                st["stop"] = f"STOP cap {a.cap}: spent {st['spent']:.3f}"
+            if st["spent"] + pending + EST.get(a.model, 0.05) * a.workers > a.cap:
+                st["stop"] = f"STOP cap {a.cap}: spent {st['spent']:.3f}, unfetched batches {pending:.3f}"
                 return
         parts = [types.Part.from_bytes(data=open(p, "rb").read(), mime_type=mime(p)) for p in j.get("images", [])]
         k = 0
@@ -149,11 +178,20 @@ def live(a, jobs):
 
 
 def batch(a, jobs):
+    waiting = unfetched(a.outdir)
+    if waiting:
+        sys.exit("refused: this output folder has a batch that was not fetched, and a new one could pay for the "
+                 "same images again.\n" + "".join(
+                     f"  {f}: {r['n']} images, estimate ${batch_estimate(r['model'], r['n']):.2f}\n"
+                     f"    fetch it: nb-bulk fetch {r['jobs_file']} {a.outdir} --job {r['job']}\n"
+                     for f, r in waiting)
+                 + "If that job failed and has no results, move its .batch.json out of the folder. "
+                   "For other images, use another output folder.")
     from google import genai
     from google.genai import types
 
     todo = [j for j in jobs if not os.path.exists(j["out"])]
-    est = EST.get(a.model, 0.05) * 0.5 * len(todo)
+    est = batch_estimate(a.model, len(todo))
     if spent(a.outdir) + est > a.cap:
         sys.exit(f"refused: spent {spent(a.outdir):.2f} + estimate {est:.2f} would pass cap {a.cap}")
     bucket = os.environ["NB_BATCH_BUCKET"].removeprefix("gs://").rstrip("/")
@@ -172,7 +210,7 @@ def batch(a, jobs):
     client = genai.Client(vertexai=True, project=os.environ["NB_VERTEX_PROJECT"], location="global")
     job = client.batches.create(model=a.model, src=f"gs://{bucket}/{run}/in.jsonl",
                                 config=types.CreateBatchJobConfig(dest=f"gs://{bucket}/{run}/out", display_name=run))
-    json.dump({"job": job.name, "run": run, "bucket": bucket, "model": a.model, "n": len(todo),
+    json.dump({"job": job.name, "run": run, "bucket": bucket, "model": a.model, "n": len(todo), "fetched": "",
                "jobs_file": os.path.abspath(a.jobs)}, open(os.path.join(a.outdir, f"{run}.batch.json"), "w"))
     print(f"submitted {job.name} ({len(todo)} images, estimate ${est:.2f}); fetch with: nb-bulk fetch {a.jobs} "
           f"{a.outdir} --job {job.name}")
@@ -191,6 +229,7 @@ def fetch(a, jobs):
         time.sleep(a.poll)
     dest = j.dest.gcs_uri if j.dest else None
     if not dest:
+        mark_fetched(a.outdir, a.job)  # it ended without results, so nothing is left to fetch
         sys.exit(f"no output: {j.error}")
     tmp = os.path.join(a.outdir, "batch_out_" + a.job.rsplit("/", 1)[-1])
     os.makedirs(tmp, exist_ok=True)
@@ -223,6 +262,7 @@ def fetch(a, jobs):
                 os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
                 open(out, "wb").write(img)
                 n += 1
+    mark_fetched(a.outdir, a.job)
     print(f"wrote {n} images, {bad} without image; state {j.state}")
 
 
