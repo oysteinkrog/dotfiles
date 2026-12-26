@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep music procurement running and rotate Soulseek accounts
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/home/oystein/projects/life/scripts/music/supervise_procurement.sh
+Restart=always
+RestartSec=15
+Nice=5
+
+[Install]
+WantedBy=default.target
