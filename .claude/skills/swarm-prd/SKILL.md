@@ -12,12 +12,15 @@ Create detailed, agent-operable plans optimized for AI agent execution. The goal
 ## The Job
 
 1. Receive a feature description from the user
-2. Ask 3-5 essential clarifying questions (with lettered options) - one set at a time
-3. **Always ask about quality gates** (what commands must pass)
-4. After each answer, ask follow-up questions if needed (adaptive exploration)
-5. Generate a comprehensive plan when you have enough context
-6. Output the plan wrapped in `[PRD]...[/PRD]` markers
-7. **Offer critique cycles** — ask if user wants refinement passes before finalizing
+2. Read the repo first, and answer from it what you can
+3. Ask the user only about the goal, the scope and product choices, with the question tool
+   (`AskUserQuestion`). A question in plain text can stall the session
+4. **Read the quality gates from the repo** (what commands must pass): its `CLAUDE.md` or
+   `AGENTS.md`, then its build and CI files
+5. Decide the rest yourself. When you are unsure, ask the oracles (`/consult-oracles`)
+6. Generate a comprehensive plan when you have enough context
+7. Run the critique (below) and apply its valid findings
+8. Output the plan wrapped in `[PRD]...[/PRD]` markers
 
 **Important:** Do NOT start implementing. Just create the plan.
 
@@ -25,28 +28,24 @@ Create detailed, agent-operable plans optimized for AI agent execution. The goal
 
 ## Step 1: Clarifying Questions (Iterative)
 
-Ask questions one set at a time. Each answer should inform your next questions. Focus on:
+Ask the user, with `AskUserQuestion`, only what the request and the repo leave open about:
 
 - **Problem/Goal:** What problem does this solve?
 - **Core Functionality:** What are the key actions?
 - **Scope/Boundaries:** What should it NOT do?
 - **Success Criteria:** How do we know it's done?
+
+Give each question a few options and a recommendation. Skip the questions when nothing is open.
+
+Find these out yourself, from the repo and the oracles:
+
 - **Integration:** How does it fit with existing features?
 - **Quality Gates:** What commands must pass for each story? (REQUIRED)
 - **Security/Privacy:** What's the threat model?
 - **Performance:** Any latency/throughput/cost targets?
 
-### Format Questions Like This:
-
-```
-1. What is the primary goal of this feature?
-   A. Improve user onboarding experience
-   B. Increase user retention
-   C. Reduce support burden
-   D. Other: [please specify]
-```
-
-This lets users respond with "1A, 2C" for quick iteration. Typically 2-4 rounds.
+Write what you decided, and why, in the plan. Put a point that only the user can settle under
+Open Questions, and ask it with the question tool.
 
 ---
 
@@ -169,13 +168,9 @@ The plan will be executed by AI coding agents. Therefore:
 
 ## Post-Generation: Critique Cycles
 
-After generating the plan, offer the user refinement:
-
-> "Plan generated. Want me to run critique passes to improve it? Options:
-> A. Single critique pass (I review and propose diff-based improvements)
-> B. Oracle review (spawn 3 expert agents: PM, engineer, security)
-> C. Skip — plan is good enough, proceed to beads conversion
-> D. Other"
+After generating the plan, run the normal plan check without asking: Opus and Astra in parallel
+on the same brief (`/consult-oracles`, decision consult). Apply the valid findings. Ask the user
+only when a finding changes the goal, the scope or what the product does.
 
 ### Critique Pass Format
 For each proposed change:
@@ -191,8 +186,8 @@ Stop critique cycles when improvements become incremental (only minor wording tw
 
 Before outputting the plan:
 
-- [ ] Asked clarifying questions with lettered options
-- [ ] Asked about quality gates (REQUIRED)
+- [ ] Asked about open goal, scope and product choices with the question tool
+- [ ] Quality gates taken from the repo (REQUIRED)
 - [ ] Goals AND non-goals defined
 - [ ] Architecture section with components, boundaries, data flow
 - [ ] Security & privacy model included
@@ -203,7 +198,7 @@ Before outputting the plan:
 - [ ] Operational plan (deploy, observability, rollback)
 - [ ] Risk register with mitigations
 - [ ] Plan is wrapped in `[PRD]...[/PRD]` markers
-- [ ] Offered critique cycles
+- [ ] Critique run, valid findings applied
 
 ## Related Skills
 - `/swarm-pipeline` — Full feature pipeline that uses PRDs as input to research→design→beads cycle

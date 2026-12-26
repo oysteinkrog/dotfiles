@@ -100,6 +100,14 @@ Ask the user if they want to:
 - Commit the staged changes now
 - Review the full staged diff before committing
 
+**Commit without a path.** `git commit -m "..." -- <file>` takes the whole file from the working
+tree and ignores what you staged, so it also commits the groups you left out. First check that
+`git diff --cached` shows only your groups, then run `git commit -m "..."`.
+
+A commit without a path takes everything that is staged. So do this only in a checkout that no
+other agent uses. In a shared checkout the global rule stands (never a bare `git commit`): do not
+stage parts of a file there, and make the split in a worktree of your own.
+
 ## Key details
 
 - **Group numbers are 1-indexed** and global across all hunks in the file

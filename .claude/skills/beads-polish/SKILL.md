@@ -16,10 +16,11 @@ Carefully review every bead in the project, find issues, and fix them — before
 Collect all bead IDs and read them in full:
 
 ```bash
-# Get all open bead IDs
-br ready --json 2>/dev/null | jq -r '.[].id'
-br blocked --json 2>/dev/null | jq -r '.[].id'
+# Open and in-progress beads
+br list --status open --status in_progress --limit 0 --json | jq -r '.issues[].id'
 ```
+
+Do not change a bead that is `in_progress`: an agent is working from its text. Report what you find.
 
 Then read each bead:
 
@@ -49,7 +50,7 @@ Check every bead super carefully. For each bead, ask:
 3. **Is it correctly placed?** Does it belong in the right track/epic?
 4. **Are the acceptance criteria machine-verifiable?** "Works correctly" → BAD. Specific, checkable criteria → GOOD.
 5. **Is it self-contained?** Can an agent implement it without reading other beads or the full PRD?
-6. **Does it include tests?** Must include comprehensive unit tests AND integration/K8s test scripts with detailed logging.
+6. **Does it include tests?** It must name the tests this repo needs, or link a separate test bead.
 7. **Is it over-specified?** Remove implementation details that constrain the agent unnecessarily.
 8. **Are dependencies correct?** No false deps (would serialize work that could parallelize). No missing deps (would cause conflicts).
 9. **Are there contradictions?** Comments, descriptions, or acceptance criteria that conflict with each other.
@@ -124,13 +125,7 @@ For an independent read of a large bead set, paste the `br show` output into one
 ## Step 5: Final Verification
 
 ```bash
-bv --robot-insights 2>&1 | python3 -c "
-import json, sys
-j = json.load(sys.stdin)
-print('Cycles:', j.get('cycles', 'None'))
-for node in j.get('nodes', []):
-    print(f\"{node['id']}: direct={node.get('direct',0)}, trans={node.get('trans',0)}\")
-"
+br dep cycles
 ```
 
 Zero cycles = clean graph. Then sync:
@@ -138,7 +133,7 @@ Zero cycles = clean graph. Then sync:
 ```bash
 br sync --flush-only
 git add .beads/
-git commit -m "chore: polish beads pre-implementation"
+git commit -m "chore: polish beads pre-implementation" -- .beads/
 ```
 
 ---
@@ -151,15 +146,15 @@ Before finishing:
 - [ ] All contradictions resolved
 - [ ] All beads are in the correct track
 - [ ] All acceptance criteria are machine-verifiable
-- [ ] All beads include test requirements (unit + integration/K8s with logging)
+- [ ] All beads name the tests this repo needs, or link a test bead
 - [ ] No over-specification (no unnecessary implementation constraints)
 - [ ] No features or functionality lost
-- [ ] Dependency graph is acyclic (`bv --robot-insights` shows zero cycles)
+- [ ] Dependency graph is acyclic (`br dep cycles` finds none)
 - [ ] Beads are self-contained (implementable without reading other beads)
 - [ ] Changes committed to `.beads/`
 
 ## Related Skills
-- `/swarm-beads-quality` — Multi-agent bead quality pipeline (10-agent review + oracle + hardening). Use for thorough quality assurance on large bead sets.
+- `/swarm-beads-quality`: Bead checklists for each round of `/swarm-hardening`
 - `/swarm-beads-rewrite` — Rewrite beads after architecture audit findings
-- `/swarm-hardening` — Full hardening loop (review → oracle → fresh-eyes → verify)
+- `/swarm-hardening`: Full hardening loop (review → oracle → fresh-eyes → verify). Use it for large bead sets
 

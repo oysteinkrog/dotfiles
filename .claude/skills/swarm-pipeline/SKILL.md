@@ -18,7 +18,7 @@ argument-hint: "<feature description or Jira issue>"
 <!-- | "validate with oracles" | /swarm-oracle | -->
 <!-- | "plan this properly", "do the full pipeline" | /swarm-pipeline | -->
 <!-- | "create beads from plan" | /swarm-beads-create | -->
-<!-- | "harden these beads" | /swarm-beads-quality | -->
+<!-- | "harden these beads" | /swarm-hardening | -->
 <!-- | Small fix (1-3 files) | Just implement it | -->
 
 # Feature Pipeline — Large-Scale AI-Assisted Development
@@ -101,7 +101,7 @@ Scale team size to match uncertainty and facet count, not raw complexity.
 | 4 + 1 (Astra runs) | Final verification | 4 verifiers + 1 oracle |
 | 6 | Doc updates, bead creation/rewriting, applying known changes | 1-2 epics per agent |
 | 6 (Astra runs) | Review (default) | 1 lens per run, at most 4 at once |
-| 8 | Foundry doc updates, bead hardening with specific fixes | 1 doc/fix-category per agent |
+| 8 | Foundry doc updates, bead hardening with specific fixes | 1 doc or 1 slice of beads per agent |
 | 10 | Research, design, audit | 1 facet per agent |
 | 20 | Deep impl planning (only for large features, 10+ subsystems) | 10 phase + 5 cross-cut + 3 integration + 2 risk |
 
@@ -359,12 +359,12 @@ Each bead: description, Given/When/Then ACs, file paths, test reqs, deps, priori
 Use `br create` + `br dep add`. Target 1-3 files per bead.
 
 ## Phase 9: Bead Hardening Loop
-**Use:** `/swarm-beads-quality` or `/swarm-hardening`
+**Use:** `/swarm-hardening`, with the bead checklists in `/swarm-beads-quality`
 
 Four rounds with convergence tracking (see Pattern 4):
 1. 6 Astra runs: all 10 lenses, grouped as in `/swarm-hardening` Step 1
 2. 2 Astra: oracle challenge on readiness
-3. 8 Sonnet: **fresh eyes** (see Pattern 5) — fix specs, embed cross-cutting, GWT
+3. Up to 8 Sonnet, one epic or slice each, so no two agents change the same bead: **fresh eyes** (see Pattern 5) — fix specs, embed cross-cutting, GWT
 4. 4 Astra verifier runs + 1 Astra oracle: final correctness
 
 ## Phase 10: Architecture Audit (Optional)
@@ -422,8 +422,12 @@ Plan: [IMPL PLAN] | Reviews: [FINDINGS]
 Each bead: title, description, Given/When/Then ACs, file paths (verified),
 test reqs, deps, priority. Use br create + br dep add.
 Target: 1-3 files per bead. Split if larger.
-After: br sync --flush-only && git add .beads/ && git commit
+Do NOT commit. The leader commits the beads of all agents.
 ```
+
+When all bead creators are done, the leader runs `br sync --flush-only`, `git add .beads/` and
+`git commit -m "chore: create beads for [FEATURE]" -- .beads/`. Do the same after the bead changes
+of Phases 9, 11 and 12.
 
 ### Auditor (Phase 10)
 ```
@@ -542,9 +546,9 @@ foundation/product/features/
 | `/swarm-review` | Review | 6 review lenses by default, chosen from 10 |
 | `/swarm-oracle` | Validation | FOR/AGAINST Astra oracle consensus |
 | `/swarm-oracle-review` | Validation | Combined oracle + hardening loop |
-| `/swarm-hardening` | Quality | 4-round iterative hardening |
+| `/swarm-hardening` | Quality | 4-round iterative hardening, also for beads |
 | `/swarm-beads-create` | Bead creation | Convert plans to beads (multi-agent) |
-| `/swarm-beads-quality` | Bead QA | Review + oracle + harden beads |
+| `/swarm-beads-quality` | Bead QA | Bead checklists for `/swarm-hardening` |
 | `/swarm-beads-rewrite` | Bead maintenance | Apply audit findings to beads |
 | `/beads-polish` | Bead QA (light) | Single-agent bead review |
 | `/swarm-beads-quick` | Bead creation (light) | Single-agent PRD→beads |

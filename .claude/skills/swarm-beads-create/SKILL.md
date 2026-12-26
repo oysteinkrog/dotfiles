@@ -166,7 +166,7 @@ br dep add <child-id> <parent-id>
 br dep cycles
 
 # Verify graph structure
-br graph
+br graph --all
 
 # List ready beads (should be leaf nodes only)
 br ready
@@ -187,8 +187,18 @@ Apply two-track priority labels:
 
 ```bash
 # Label beads by track
-br update <id> -l "track-a" -p 0
-br update <id> -l "track-b" -p 2
+br update <id> --add-label "track-a" -p 0
+br update <id> --add-label "track-b" -p 2
+```
+
+### Step 8: Commit the Beads
+
+`br` never commits. When several agents create beads, only the leader does this, once at the end:
+
+```bash
+br sync --flush-only
+git add .beads/
+git commit -m "chore: create beads from plan" -- .beads/
 ```
 
 ## Given/When/Then Conversion Patterns

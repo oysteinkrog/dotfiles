@@ -62,7 +62,7 @@ one high-stakes question, and say why.
 | Oracle | How to reach | When to Use |
 |--------|--------------|-------------|
 | **Opus 5.6 at `xhigh`** (`claude-opus-5-6`) | `claude -p` with tools off (see "Opus run"), or a fresh `Agent` subagent with `model: "opus"` and `effort: "xhigh"` | **Default in every decision consult**, beside Astra. In a review: the fallback when Codex fails, and the cross-check when Astra's reasoning looks wrong |
-| **GPT-6.3 Astra** (`gpt-6.3-astra`) | Always `astra-ask` (see "Bounded Astra run"). A PreToolUse hook (`astra-guard.py`) blocks a bare Codex call to Astra with the shell tool on | **Default in every decision consult and every review.** Beside Opus in a decision consult, alone in a review. Not reachable via PAL. `astra-ask` picks the model version |
+| **GPT-6.3 Astra** (`gpt-6.3-astra`) | Always `astra-ask` (see "Bounded Astra run"). A PreToolUse hook (`astra-guard.py`) blocks a bare Codex call to Astra with the shell tool on | **Default in every decision consult and every review.** Beside Opus in a decision consult, alone in a review. Never through PAL. `astra-ask` picks the model version |
 | **Gemini 4 Neon** (`gemini-4-neon`) | `mcp__pal__chat` | **Tiebreaker** when Opus and Astra disagree. Stands in for either one in a decision consult. In reviews only for English text or design, never for security |
 | Fable 5.2 (`claude-fable-5-2`) | The Opus run with `--model claude-fable-5-2`, or an `Agent` subagent with `model: "fable"` | Last fallback, when Neon also fails. Flag the substitution |
 | **Gemini 4 Carbon** (`gemini-4-carbon`) | `mcp__pal__chat` | Fourth oracle, the "ultra" option. Only when Oystein asks for it. $2 in and $10 out per 1M tokens, but long thinking at `max` makes each call large |
@@ -134,7 +134,9 @@ cd /var/tmp/claude/astra/<task>-<n>-opus && timeout 900 claude -p --model claude
   Use it only together with `--tools ""`: it also turns off our hooks, and with them the
   command guard.
 - `--tools ""` is required: with tools on, the run acts with your account's rights.
-- An empty `opus.md` means the run failed: use the fallback.
+- Use the Bash tool's `run_in_background`. A foreground call stops after 2 minutes by default and
+  10 at most, and a stopped run leaves an empty `opus.md`.
+- An empty `opus.md` after the run has ended means the run failed: use the fallback.
 - A subagent works too: `Agent` with `subagent_type: "general-purpose"`, `model: "opus"`,
   `effort: "xhigh"`, and a prompt that starts "You are acting as an independent expert
   oracle. Do not assume any context beyond this prompt. Answer from this prompt only; do
@@ -206,9 +208,8 @@ in this session: run `claude mcp list` and see the PAL section of the dotfiles R
 ### Consensus (Multiple PAL Models)
 
 When the user explicitly wants a structured multi-model debate, `mcp__pal__consensus`
-works for the PAL-reachable models (GPT-5.5, Gemini 4 Neon and Carbon). Opus, Fable and
-Astra are not PAL-reachable; run them with their own calls and synthesize all the answers
-together:
+works for the models that `mcp__pal__listmodels` shows. Do not use it for Opus, Fable or
+Astra: run them with their own calls (above) and synthesize all the answers together:
 
 ```
 mcp__pal__consensus with:

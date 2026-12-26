@@ -118,7 +118,7 @@ Load `/swarm-oracle` and run its FOR/AGAINST debate on the scorecard. By default
 - **FOR:** score generously and name the strengths.
 - **AGAINST:** score critically and name the gaps.
 
-A scorecard is a review, so it stays Astra alone, with no Neon run. When the two Astra scores differ by more than 2 points on any pillar, ask one Fable subagent to break the tie on those pillars. `/swarm-oracle` owns the invocation, the Fable fallback when Codex fails, and the approval rule for sending proprietary code off the machine.
+A scorecard is a review, so it stays Astra alone, with no Neon run. When the two Astra scores differ by more than 2 points on any pillar, ask one Opus 5.6 run at effort `xhigh` (`/consult-oracles`, Opus run) to break the tie on those pillars. `/swarm-oracle` owns the invocation, the fallbacks when Codex fails, and the rule on which providers may get proprietary code.
 
 Pass your verified inventory analysis as the evaluation input. Use the agent findings, not assumptions.
 
@@ -134,7 +134,7 @@ Include in the evaluation prompt:
 Present a consensus scorecard with sub-area detail:
 
 ```
-| Pillar                    | Astra FOR | Astra AGAINST | Fable (if run) | Consensus |
+| Pillar                    | Astra FOR | Astra AGAINST | Opus (if run)  | Consensus |
 |---------------------------|-----------|---------------|----------------|-----------|
 | Context Engineering       |           |               |                |           |
 |   Static context          |           |               |                |           |

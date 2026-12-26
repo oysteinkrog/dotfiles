@@ -30,9 +30,9 @@ A script that calls heavy-build for each of its steps must not itself run under
 heavy-build. Inside a build scope, a nested heavy-build runs its command straight away,
 with no admission and no estimate of its own.
 
-Stress tests, benchmarks and canaries go through heavy-build too, or through
-`systemd-run --user --slice=builds.slice -p CPUQuota=800% ...` with a quota that fits the
-job. Never use a bare `systemd-run --user`: it puts the job in app.slice next to
+Stress tests, benchmarks and canaries go through heavy-build too. Only a job that stays under
+2 GB of memory may instead use `systemd-run --user --slice=builds.slice -p CPUQuota=800% ...`
+with a quota that fits the job: jobd does not check its memory. Never use a bare `systemd-run --user`: it puts the job in app.slice next to
 Oystein's apps. On 2026-10-22 a bare systemd-run y-cruncher run used 32 threads, pushed
 the load to about 700 and made the UI lag. The `systemd-run-slice-guard.sh` hook warns
 when a slice is missing.
@@ -86,8 +86,8 @@ even in bypass mode, and nobody may be there to answer.
 3. When it passes, run the full suite once.
 
 **Wine tests: check that it compiles first.** After a code change, run
-`tools/wine/run-tests.sh --build-only <project>` (master only; on a stable branch build the
-one project, see section 5), and submit the Wine run when that is green. On 22 to 24
+`tools/wine/run-tests.sh --build-only <project>` (master and stable/26.2; on stable/26.1 build
+the one project, see section 5), and submit the Wine run when that is green. On 22 to 24
 December 2026, 139 of 556 failed Wine runs at the office stopped at the build. They had
 waited 91 hours in the queue together. A compile check waited a median of 3 minutes and
 ran for 3.
@@ -122,9 +122,9 @@ MotionCatalyst-cli). The .NET 10 SDK on stable/26.1 refuses `-r` on a `.sln` too
 solution build. Map the changed files to their projects and compile the ones your test runs
 did not already build, one project at a time:
 `dotnet build <project>.csproj -c Debug -r win-x64 -p:EnableWindowsTargeting=true` (a RID on
-a project is fine). `tools/wine/run-tests.sh --build-only` exists on master only; stable/26.2
-rejects the option. Three lanes lost runs to this on 2026-11-01 and 11-02, and
-three more on 2026-11-18 after waiting up to 58 min in the queue.
+a project is fine). `tools/wine/run-tests.sh --build-only` exists on master and stable/26.2, not on
+stable/26.1 (checked 2026-12-26). Three lanes lost runs to a branch without the option on
+2026-11-01 and 11-02, and three more on 2026-11-18 after waiting up to 58 min in the queue.
 
 ## 6. Parallel builds of one tree
 
@@ -176,8 +176,10 @@ fine.
   `events.log` when a running job's Wine processes use another prefix than its key.
 
 Headless MotionCatalyst has its own rules for display, prefix and memory: load the
-`headless-app-ui` skill. Start a headless MC through
-`heavy-build --class app-run [--ready-file PATH] [--wait-timeout S] -- <cmd>`.
+`headless-app-ui` skill. Call `headless-mc.sh start` directly: it takes its own `app-run` scope.
+Never wrap only `start` in heavy-build, because the outer scope ends when `start` returns and takes
+MC with it. For one script that does the start, the work and the stop, use
+`heavy-build --class app-run [--ready-file PATH] [--wait-timeout S] -- <script>`.
 An app run is capped at 8 CPU threads (CPUQuota 800%); to raise it, set
 `HEAVY_BUILD_APP_CPU_QUOTA` (in percent, 0 for no cap) in the environment or in
 `~/.config/heavy-build.conf`.
@@ -220,9 +222,11 @@ skill". Do not copy the old `flock ... systemd-run ...` line into prompts.
 ## 11. Disk after the build
 
 - **Clean up a merged lane's build output.** When a lane or worktree's work has merged,
-  its owner deletes that worktree's `target/` (and removes the worktree itself once its
-  refs are kept) in the same turn. Keep one warm tree only if it is the next cut, and say
-  so to manager-home. On 2026-11-24 126 lane worktrees under `/var/tmp/claude` held
+  its owner deletes that worktree's `target/` in the same turn, and removes a plain worktree
+  itself once its refs are kept. Remove a grove lane (the monorepo) only with the lane delete
+  command in the `grove-workflow` skill: after 22:00, one at a time, through the lock. Keep one
+  warm tree only if it is the next cut, and say so to the manager of that desktop
+  (manager-office or manager-home). On 2026-11-24 126 lane worktrees under `/var/tmp/claude` held
   473 GB of `target/` and free disk on `/` fell to 493 GB. machine-monitor warns once a
   week when `/` is over 85% used and lists the 10 biggest `target/` dirs.
 

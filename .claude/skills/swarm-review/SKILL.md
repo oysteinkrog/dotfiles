@@ -51,7 +51,7 @@ For **general review** (plans, docs, decisions), replace lenses 3-5 with:
 
 Determine what is being reviewed:
 - **Plan file(s):** Read the plan document(s)
-- **Beads:** `br list --status open --json` or specific bead IDs
+- **Beads:** `br list --status open --limit 0 --json` (rows under `.issues[]`) or specific bead IDs
 - **Code:** File paths or git diff range
 - **Architecture decision:** PDR YAML or design doc
 
@@ -109,9 +109,10 @@ Return a JSON array:
 ]
 ```
 
-Run each prompt file as a bounded Astra run with `-o <scratchpad>/review-<lens>.md`,
-up to 4 per leader message with `run_in_background: true`. An empty output file after
-exit 0 means that lane failed: rerun it on the fallback.
+Give each lens its own new folder, `/var/tmp/claude/astra/<session>-<task>-<lens>`, that holds
+only its `prompt.md`. Run `astra-ask <folder>` for each one, up to 4 per leader message with
+`run_in_background: true`. The answer is in `out.md` in that folder. Any exit code but 0 means
+that the lane gave no answer: run it on the fallback.
 
 ### Step 4: Compile Findings
 

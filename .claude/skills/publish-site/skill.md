@@ -49,7 +49,8 @@ git -C <checkout> remote -v      # must match the repo you chose
 ## Arguments
 
 - **source**: directory of static content, must contain `index.html`
-- **category**: top-level grouping, such as `okrs`, `bv`, `docs`, `reports`
+- **category**: top-level grouping, such as `bv`, `docs`, `reports`. Never `okrs` in the company
+  repo: a workflow in ifkb builds that folder, and a page put there by hand can be overwritten
 - **slug**: unique name inside the category
 
 Infer from context or ask if not given.
@@ -80,7 +81,9 @@ Set `REPO` and `CHECKOUT` from the table above, then:
    git -C <CHECKOUT> push origin gh-pages
    ```
 5. Report the live URL:
-   - Company: `https://initialforce.github.io/sites/<category>/<slug>/` (org login needed)
+   - Company: `https://internal.initialforce.com/<category>/<slug>/` (employee login needed). Do not
+     link to the github.io address: the company policy forbids it, and only GitHub org members can
+     open it
    - Personal: `https://oysteinkrog.github.io/sites/<category>/<slug>/`
 
 Note: `/c/work/sites-repo` may sit on a working branch rather than `gh-pages`. Check with
