@@ -26,6 +26,8 @@ ok_session() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9\ ,._\(\)-]{0,99}$ ]]; }
 slug() { tr '[:upper:]' '[:lower:]' <<<"$1" | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//'; }
 alias_of() { [ -f ~/.config/agents/session-names ] && awk -F' *= *' -v n="$1" '!/^#/ && $1 == n {print $2; exit}' ~/.config/agents/session-names; }
 log() { echo "$(date '+%F %T') $*" >> "$A/outbox.log"; }
+# A line break in a sender or a text must never make a line that looks like another item.
+one_line() { tr '\r\n' '  '; }
 mkdir -p "$A"
 
 deliver() {  # json -> agent-inbox here; returns 0 when delivered
@@ -100,7 +102,7 @@ pull)
     if ok_name "$name" && deliver "$j" 2>/dev/null; then
       done_files+=("$f"); log "pull $T $f -> $name: delivered"
     elif [ -n "$t" ] && mkdir -p "$A/$dir" && printf -- '- %s from %s: %s\n' "$(date '+%F %H:%M')" \
-        "$(jq -r '"\(.from[0:120]) (\(.user)@\(.host))"' <<<"$j")" "$(jq -r .text <<<"$j" | tr '\n' ' ')" >> "$A/$dir/inbox.md"; then
+        "$(jq -r '"\(.from[0:120]) (\(.user)@\(.host))"' <<<"$j" | one_line)" "$(jq -r .text <<<"$j" | one_line)" >> "$A/$dir/inbox.md"; then
       # No agent definition (a plain lane such as kpp), but a live Claude session by that name:
       # the full text is now in its inbox file; the session is told below.
       done_files+=("$f"); log "pull $T $f -> $name: delivered to live terminal $t"
@@ -114,7 +116,7 @@ pull)
       continue
     fi
     # A live session does not read its inbox file between starts: tell it in its terminal.
-    [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j"): $(jq -r '.text[0:600]' <<<"$j") [full text: ~/.local/share/agents/$dir/inbox.md]" >/dev/null 2>&1
+    [ -n "$t" ] && hc send "$t" "New inbox item for $name from $(jq -r '"\(.from[0:80]) (\(.user)@\(.host))"' <<<"$j" | one_line): $(jq -r '.text[0:600]' <<<"$j" | one_line) [full text: ~/.local/share/agents/$dir/inbox.md]" >/dev/null 2>&1
   done <<<"$batch"
   [ ${#done_files[@]} -eq 0 ] || ssh -o BatchMode=yes "$T" "cd ~/.local/share/agents/outbox-relay && rm -f -- ${done_files[*]}"
   ;;
