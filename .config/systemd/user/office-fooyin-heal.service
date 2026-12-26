@@ -1,0 +1,5 @@
+[Unit]
+Description=Keep the office fooyin refresh timer enabled
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh -o StrictHostKeyChecking=no -o ConnectTimeout=8 office "systemctl --user enable --now fooyin-refresh.timer; systemctl --user start fooyin.service"
