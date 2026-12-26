@@ -34,7 +34,7 @@ if [ "${MODE:-}" = run ]; then
   log "waiting for $TERM_ID to be idle (max $WAIT_MIN min)"
   end=$(( $(date +%s) + WAIT_MIN * 60 )) quiet=0
   while [ "$(date +%s)" -lt "$end" ]; do
-    st=$(hc get "$TERM_ID" --json 2>/dev/null | jq -r '.status // empty')
+    st=$(hc get "$TERM_ID" --json 2>/dev/null | jq -r '.status.state // empty')
     case $st in idle|done) quiet=$((quiet + 5)) ;; *) quiet=0 ;; esac
     if [ $quiet -ge 20 ]; then
       out=$(bash "$F" freeze "$SPACE" 2>&1)
