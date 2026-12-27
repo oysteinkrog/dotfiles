@@ -156,15 +156,21 @@ Eighth change, 2026-12-27 (away_claude_until, 0 is off; approved by Oystein as
 a 24 h trial): nobody is at the PC, and many Claude sessions together carry the
 stall. Memory full avg10 is dropped as a pause trigger, in the enter test and
 in the leave test, while all of these hold:
-  - the clock is before away_claude_until (seconds since 1970), and that time
-    is at most 25 h ahead. So the trial ends by itself, and a wrong number
-    that is too far ahead turns nothing on;
+  - the clock is between away_claude_from and away_claude_until (seconds
+    since 1970), and they are at most 25 h apart. So the trial ends by itself,
+    and a wrong end time turns nothing on, now or later;
   - presence-detect says away (the override file of the fifth change);
   - MemAvailable >= away_claude_avail_gib (5), with no doubling in the leave test;
   - app.slice memory full avg10 is readable and under claude_ignore_app_full;
   - claude.slice memory full avg10 is at least claude_stall_share (0.5) of
-    memory full avg10, and higher than that of builds.slice.
-Memory full still gives slow. Every other pause trigger is unchanged, and so is
+    memory full avg10;
+  - builds.slice memory full avg10 is at most half of that of claude.slice
+    (away_claude_builds_share), and readable when the slice is there.
+Pressure shows who waits, not who took the memory: a build that pushes the
+sessions out to swap can still pass this test. The 5 GiB bar, the swap triggers
+and each job's own memory check are the guards for that. The rule needs
+ignore_claude_stall=1, or two stalled sessions still pause. Memory full still
+gives slow. Every other pause trigger is unchanged, and so is
 heavy-build's own test on claude.slice (HEAVY_BUILD_MAX_MEM_PSI, 5%). The
 seventh change needs one scope that carries half of the stall; with 40 sessions
 no single one does. From 2026-12-26 14:00 to 12-27 14:50 the level was pause in
@@ -240,10 +246,12 @@ DEFAULTS: dict[str, float] = {
     "claude_stall_share": 0.5,
     # Stall of all Claude sessions together while away (eighth change,
     # 2026-12-27, 0 is off): no pause from memory full until this time.
+    "away_claude_from": 0,
     "away_claude_until": 0,
+    "away_claude_builds_share": 0.5,
     "away_claude_avail_gib": 5,
 }
-AWAY_CLAUDE_MAX_AHEAD = 25 * 3600
+AWAY_CLAUDE_MAX_SECS = 25 * 3600
 LEVELS = ("normal", "slow", "pause")
 SLICES = ("claude.slice", "app.slice", "session.slice")
 SWAP_SLICES = ("claude.slice", "builds.slice")
@@ -528,8 +536,12 @@ class Coordinator:
         wall = time.time() if now is None else now
         is_away = self.away(wall)
         away = self.cfg["away_ignore_desktop"] > 0 and is_away
-        until = self.cfg["away_claude_until"]
-        trial = is_away and wall < until <= wall + AWAY_CLAUDE_MAX_AHEAD
+        t_from, t_until = cfg["away_claude_from"], cfg["away_claude_until"]
+        trial = (
+            is_away
+            and 0 < t_from <= wall < t_until
+            and t_until - t_from <= AWAY_CLAUDE_MAX_SECS
+        )
         sl_name, sl_pct = self.slice_swap()
         # Read per unit only where a pause reason can name the slice: at 90% of
         # the trigger, the level that keeps a pause going.
@@ -539,14 +551,17 @@ class Coordinator:
         desk_some, _ = psi(self.usvc / "session.slice" / "memory.pressure")
         _, app_full = psi(self.usvc / "app.slice" / "memory.pressure")
         _, claude_full = psi(self.usvc / "claude.slice" / "memory.pressure")
-        _, builds_full = psi(self.usvc / "builds.slice" / "memory.pressure")
+        # builds.slice is gone while no job runs: no stall. There but not
+        # readable: -1, and the eighth change does not hold.
+        builds = self.usvc / "builds.slice"
+        builds_full = psi(builds / "memory.pressure")[1] if builds.is_dir() else 0.0
         (r_some, r_slice, r_name), r_second = self.some_rank
         return {
             # -1 when session.slice's pressure file is unreadable.
             "desktop_some": desk_some,
             # -1 when app.slice's pressure file is unreadable.
             "app_full": app_full,
-            # -1 when unreadable; builds.slice has no file while it is empty.
+            # -1 when unreadable.
             "claude_full": claude_full,
             "builds_full": builds_full,
             "away_trial": 1.0 if trial else 0.0,
@@ -654,7 +669,8 @@ class Coordinator:
         cl = float(s.get("claude_full", -1))
         if cl <= 0 or cl < c["claude_stall_share"] * float(s.get("mem_full", 0)):
             return False
-        return cl > float(s.get("builds_full", -1))
+        builds = float(s.get("builds_full", -1))
+        return 0 <= builds <= c["away_claude_builds_share"] * cl
 
     def triggers(
         self, s: dict[str, float | str], lvl: int, scale: float = 1.0
@@ -1740,9 +1756,10 @@ def self_test() -> int:
             name: str,
             want: str,
             until: float = 3600,
+            start: float = -60,
             here: bool = False,
-            claude: float = 5,
-            builds: float = 1,
+            claude: float = 4.5,
+            builds: float | None = 1,
             app_full: float = 0,
             **w: float,
         ) -> None:
@@ -1753,10 +1770,14 @@ def self_test() -> int:
             else:
                 away_file.write_text(f"expires={int(t0) + 500}\n")
             setp(cs, claude, claude)
-            setp(bs, builds, builds)
+            if builds is None:
+                bs.unlink(missing_ok=True)
+            else:
+                setp(bs, builds, builds)
             setp(app, app_full, app_full)
             co = fresh()
             co.cfg["ignore_claude_stall"] = 1
+            co.cfg["away_claude_from"] = t0 + start if until else 0
             co.cfg["away_claude_until"] = t0 + until if until else 0
             # No single session carries half of the stall (some 1%).
             world_args = {"mem_full": 7, "avail_gib": 8, "sess_some": 1, **w}
@@ -1767,17 +1788,23 @@ def self_test() -> int:
         together("trial off (default)", "pause", until=0)
         together("trial has ended", "pause", until=-1)
         together("trial ends in this run", "pause", until=10)
-        together("end time over 25 h ahead is not trusted", "pause", until=26 * 3600)
+        together("start and end 26 h apart", "pause", until=26 * 3600)
+        together("26 h apart, in the last hour", "pause", start=-25 * 3600, until=3600)
+        together("trial has not begun", "pause", start=600)
         together("somebody is here", "pause", here=True)
         together("4.5 GiB available", "pause", avail_gib=4.5)
         together("app.slice full 5%", "pause", app_full=5)
         together("sessions carry under half", "pause", claude=3)
-        together("builds stall more than the sessions", "pause", claude=5, builds=6)
+        together("builds stall more than the sessions", "pause", builds=6)
+        together("builds stall nearly as much", "pause", builds=4.4)
+        together("builds.slice unreadable", "pause", builds=None)
         together("disk swap-in", "pause", swapin_add=500000)
         together("swap room 6 GiB", "pause", swap_total_gib=100, swap_used_gib=84)
         cs.unlink()
         co = fresh()
+        co.cfg["away_claude_from"] = t0 - 60
         co.cfg["away_claude_until"] = t0 + 3600
+        setp(bs, 0, 0)
         run_for(co, t0, 30, mem_full=7, avail_gib=8, sess_some=1)
         check("away, all sessions: claude.slice unreadable: pause", lvl(co) == "pause", co.reason)
 
@@ -1790,6 +1817,7 @@ def self_test() -> int:
         co = fresh()
         t = run_for(co, t0, 30, mem_full=7, avail_gib=8, sess_some=1)
         check("away, all sessions: pause before the trial", lvl(co) == "pause", co.reason)
+        co.cfg["away_claude_from"] = t
         co.cfg["away_claude_until"] = t + 3600
         away_file.write_text(f"expires={int(t) + 500}\n")
         t = run_for(co, t, 80, mem_full=7, avail_gib=8, sess_some=1)
@@ -1802,7 +1830,17 @@ def self_test() -> int:
         away_file.unlink()
         t = run_for(co, t, 30, mem_full=7, avail_gib=8, sess_some=1)
         check("away, all sessions: pause again on return", lvl(co) == "pause", co.reason)
-        for f in (cs, bs, app):
+        # No builds.slice at all (no job runs): the rule can hold.
+        bs.unlink()
+        bs.parent.rmdir()
+        t0 += 1000
+        away_file.write_text(f"expires={int(t0) + 500}\n")
+        co = fresh()
+        co.cfg["away_claude_from"] = t0
+        co.cfg["away_claude_until"] = t0 + 3600
+        run_for(co, t0, 30, mem_full=7, avail_gib=8, sess_some=1)
+        check("away, all sessions: no builds.slice: slow", lvl(co) == "slow", co.reason)
+        for f in (cs, app, away_file):
             f.unlink()
 
         # 12. Never signals anything: no kill calls in this file.
