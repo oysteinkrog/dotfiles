@@ -232,6 +232,11 @@ the other pool hosts, and to the home desktop. `job check` must accept the tree.
   compile check, or `tools/wine/run-tests.sh`, without `--no-build`. A job first waits 60 s at
   the office, a high job 120 s. Wine and dotnet jobs go only while Oystein is away.
 
+**A green Wine run on mizar never replaces the Wine job in CI.** Videos, photos and most data files
+are left out of the tree there, and the tests that need them are skipped: 56 of 166 in the run of
+27 December 2026. Read how many tests were skipped, not only the exit code. Wine tests do not go
+from the queue to mizar yet.
+
 **Only the log and the exit code come back,** and the `.trx` files of a direct `dotnet test`.
 Everything else that the job writes stays on the other machine: a Wine run's reports in
 `artifacts/wine-tests/`, pictures, DLLs and `target/`. The files in your folder are then from
