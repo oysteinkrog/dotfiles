@@ -50,6 +50,8 @@ import urllib.request
 
 HOME = os.path.expanduser("~")
 SNAPSHOTS = os.path.join(HOME, ".local/state/claude-persist/sessions")
+HELD = os.path.join(HOME, ".config/agent-hold/sessions")
+_held_warned = False
 MAX_AGE_S = 35 * 86400  # the server refuses older sightings
 INTERVAL_S = 60
 HEARTBEAT_S = 30 * 60  # repost an unchanged sighting or name this often
@@ -254,6 +256,26 @@ def session_is_live(snap):
         return False
 
 
+class _EverySession:
+    def __contains__(self, sid):
+        return True
+
+
+def held_sessions():
+    """Session ids to skip, one per line in a private file; `#` starts a comment. Without the
+    file nothing is skipped. If it is there but cannot be read, every session is skipped."""
+    global _held_warned
+    try:
+        with open(HELD) as f:
+            lines = [ln.split("#")[0].strip() for ln in f]
+        return {ln for ln in lines if ln}
+    except (OSError, ValueError) as exc:
+        if not _held_warned:
+            _held_warned = True
+            log(f"list of sessions to skip not read: {exc}")
+        return set() if isinstance(exc, FileNotFoundError) else _EverySession()
+
+
 def recently_written(path):
     """True when `path` was written in the last ACTIVE_S seconds."""
     try:
@@ -270,6 +292,7 @@ def claude_sessions(where, titles, subagents, cutoff_s):
     says it was, at the snapshot's time: today's layout may have reused its
     terminal for something else."""
     sightings, names = [], []
+    on_hold = held_sessions()
     for path in glob.glob(os.path.join(SNAPSHOTS, "*.json")):
         try:
             mtime = os.path.getmtime(path)
@@ -313,13 +336,17 @@ def claude_sessions(where, titles, subagents, cutoff_s):
                 "_active": active,
             }
         )
-        title = titles.title(snap["transcript"]) if snap.get("transcript") else None
+        # A held session keeps its place and its saved name, but none of its files is opened.
+        # The path counts as well as the id: they can name different sessions.
+        log_id = os.path.basename(snap.get("transcript") or "").removesuffix(".jsonl")
+        readable = log_id and sid not in on_hold and log_id not in on_hold
+        title = titles.title(snap["transcript"]) if readable else None
         name = title or snap.get("name")
         if name:
             names.append(("session", sid, name, seen))
         if terminal and hc.get("name"):
             names.append(("terminal", terminal, hc["name"], seen))
-        if snap.get("transcript"):
+        if readable:
             session_dir = snap["transcript"][: -len(".jsonl")]
             for aid, desc, at in subagents.names(session_dir):
                 names.append(("subagent", aid, desc, at))

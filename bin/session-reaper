@@ -77,6 +77,8 @@ LOG = STATE + "/log.jsonl"
 CONF = HOME + "/.config/session-reaper.conf"
 FS = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "space-freeze")
 FREEZE = os.environ.get("SPACE_KILL_FREEZE") or HOME + "/.config/herdr-app/mods/space-freeze/freeze.sh"  # override: tests
+HELD = HOME + "/.config/agent-hold/sessions"
+_held_warned = False
 RESUMECHK = HOME + "/.claude/hooks/claude-persist-resume.py"
 PERSIST = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "claude-persist/sessions")
 
@@ -180,7 +182,29 @@ def read_json(path):
         return None
 
 
+class _EverySession:
+    def __contains__(self, sid):
+        return True
+
+
+def held_sessions():
+    """Session ids to skip, one per line in a private file; `#` starts a comment. Without the
+    file nothing is skipped. If it is there but cannot be read, every session is skipped."""
+    global _held_warned
+    try:
+        with open(HELD) as f:
+            lines = [ln.split("#")[0].strip() for ln in f]
+        return {ln for ln in lines if ln}
+    except (OSError, ValueError) as exc:
+        if not _held_warned:
+            _held_warned = True
+            print(f"session-reaper: list of sessions to skip not read: {exc}", file=sys.stderr)
+        return set() if isinstance(exc, FileNotFoundError) else _EverySession()
+
+
 def transcript_of(sid):
+    if sid in held_sessions():
+        return None
     hits = glob.glob(f"{HOME}/.claude/projects/*/{sid}.jsonl")
     return hits[0] if hits else None
 
@@ -430,6 +454,10 @@ def judge(sp, frozen_state, persist, jobs, sched, idle_hours, allow_shown=False)
     claudes = [t for t in terms if t["kind"] == "claude" and t.get("session")]
     if not claudes:
         r.update(verdict="skip", why=["no Claude session"]); return r
+
+    on_hold = held_sessions()
+    if any(t.get("session") in on_hold for t in claudes):
+        r.update(verdict="skip", why=["on the list of sessions to skip"]); return r
 
     why, held = [], []
     newest = 0

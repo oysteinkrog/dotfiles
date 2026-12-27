@@ -26,6 +26,12 @@ herdr-app ls                     # spaces and tabs with ids, and which are activ
 
 ## Make a new space from an agent
 
+**Not for a handover.** Oystein, 2026-12-27: never hand a session's work over to a new session that is
+a copy of it. "Hand over" and "kill this session" mean that a session that already runs takes the work and
+the old one ends, so fewer sessions run. A long context or a large log is no reason for a new session.
+The full rule is in the global `AGENTS.md`, "Never hand over to a clone". The only exception is a move to
+another machine that a person asked for.
+
 Oystein, 2026-11-23: spaces that agents make kept landing at the bottom of the sidebar,
 outside every folder. When you make a space for a new agent or task, choose its sidebar
 folder on purpose.
@@ -147,8 +153,8 @@ refused.
 A SendMessage to a frozen session fails with "not reachable". Do not stop there: wake it, unless
 its context is over about 200k tokens and the job is small. A wake writes the whole context to
 the cache again at twice the input price, and `space-wake` does not check the size. For a big session, leave
-the message in its inbox (`agent-inbox NAME "text" --from ME`), or give the job to a fresh session
-with a short brief.
+the message in its inbox (`agent-inbox NAME "text" --from ME`), or do the job in a session that
+already runs, with a subagent and a short brief. Do not start a new session for it.
 
 ```sh
 space-wake SPACE "Check your hub inbox and answer what is there."

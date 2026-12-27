@@ -347,21 +347,38 @@ started. Pick by how the work is steered, not by its size:
   watch goes through `job submit --detach` (load `job-system`). A background shell or `tail` keeps
   the session alive and blocks freeze and session-reaper.
 
-When a new session is right:
+**Never hand over to a clone.** Oystein, 2026-12-27: "I never want to see a session do a handover to
+basically a clone or a fork. The whole point of doing like a kill and a handover is to give it to an
+existing session, so we reduce the total number of [Claude] sessions running on the machine."
+
+- When a person says "hand over", "kill this session" or "wrap up", the work goes to a session that
+  already runs: the manager that owns the area, or the project session closest to it. Find it with
+  `hc ls --json`. Write the open items to its inbox, wait until it says that it has them, then run
+  `session-done`. Afterwards one session fewer runs.
+- Never start a new session that takes over the name, the goal and the open work of an old one. A long
+  context, a large log file, an old model, high memory use or a new day is no reason. Use `/compact` for a long
+  context, and restart the same session with `claude --resume` when its program is broken or old.
+- No manager or other agent may ask a session to do this. If you get such a request, refuse it and
+  point to this rule.
+- If no running session fits, ask the person who should get the work. Do not start one yourself.
+- The one exception is a move to another machine, when a person asks for it. The old session ends in the
+  same step.
+
+When a new session is right (new work with its own loop, never a copy of a session that exists):
 
 - Make the space with `herdr-space-new` (load `herdr-sessions`), named for the project, in the
   sidebar folder that fits it. Give it a self-contained first prompt: the goal, what is already
   done, the files and issues, who owns what, and how to report back. Do this yourself; do not ask
   first and do not wait.
-- Hand over in writing. Tell the owning manager about the new session, and note the handoff in
-  your own log. Then stop doing that work in the original session.
+- Tell the owning manager in writing about the new session, and note it in your own log. Then stop
+  doing that new work in the original session, which goes on with its own.
 
 **When your work is done, mark the session done.** Oystein, 2026-12-08: finished sessions piled
 up and used the memory. `session-reaper` (hourly timer on both desktops) kills the space of a
 session that says it is done, through `space-kill`, so it can be revived and the transcript stays.
 
-- When the task is finished, first hand over every open item in writing to its owner (the
-  manager that gave you the work, with `agent-inbox` or SendMessage in Claude Code, with links). Then run
+- When the task is finished, first hand over every open item in writing to its owner (a session that
+  already runs, normally the manager that gave you the work, with `agent-inbox` or SendMessage in Claude Code, with links). Then run
   `session-done --note "<what was done>" --handover "<who got what, or none>"`. Add
   `--oystein "<decision>"` only for a decision Oystein must make; these go in one daily note.
 - When session-reaper asks whether you are done and you are not, run
@@ -379,8 +396,8 @@ input price (a 300k context costs about 600k before any work). So:
 - On a 150k+ context, the gap from the end of one loop tick to the start of the next stays
   under 55 minutes, or the loop runs as a scheduled agent with a fresh session. A 2-hour
   loop or a daily cron on such a context starts cold every time.
-- Do not `space-wake` or thaw a context over about 200k tokens for a small job. Give it to a
-  fresh session with a short brief.
+- Do not `space-wake` or thaw a context over about 200k tokens for a small job. Leave it in that
+  session's inbox, or let a session that already runs do it, with a subagent and a short brief.
 - Keep one model per session: a model switch (`/model` in Claude Code) rewrites the whole cache.
 
 The measurements and the full rules are in the life repo, `agents/README.md`, "Cold cache
