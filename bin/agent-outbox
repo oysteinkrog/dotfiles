@@ -39,7 +39,11 @@ deliver() {  # json -> agent-inbox here; returns 0 when delivered
   "$BIN/agent-inbox" "$name" --text "$text" --from "$from" $urg >/dev/null
 }
 
-term_for() { "$BIN/agent-terminal" "$1"; }  # the live Claude terminal of NAME on this desktop
+# Sets LIVE to the live Claude terminal of NAME on this desktop. Each name is looked up once in a run: on
+# 2026-12-27, 308 old messages to 40 names that do not exist made each pull take 5 minutes, and new
+# messages waited behind them.
+declare -A TERMS=() DEAD=()
+find_term() { [ -n "${TERMS[$1]+x}" ] || TERMS[$1]=$("$BIN/agent-terminal" "$1"); LIVE=${TERMS[$1]}; }
 
 case ${1:-} in
 dispatch)
@@ -85,13 +89,14 @@ pull)
   while IFS= read -r j; do
     f=$(jq -r .file <<<"$j"); [[ $f =~ ^[a-z0-9-]+-[0-9]+-[0-9]+\.json$ ]] || continue
     name=$(jq -r .name <<<"$j"); dir=$name
-    [ -n "$(term_for "$name")" ] || "$BIN/agent-paths" "$name" >/dev/null || { a=$(alias_of "$name"); [ -z "$a" ] || { name=$a; dir=$a; }; }
+    find_term "$name"
+    [ -n "$LIVE" ] || "$BIN/agent-paths" "$name" >/dev/null || { a=$(alias_of "$name"); [ -z "$a" ] || { name=$a; dir=$a; }; }
     ok_name "$name" || { ok_session "$name" && dir=$(slug "$name") && [ -n "$dir" ]; } || continue
-    t=$(term_for "$name")
+    find_term "$name"; t=$LIVE
     # Text typed into a session with an open question would answer that question: wait.
     [ -z "$t" ] || [ "$(hc ls --json 2>/dev/null | jq -r --arg t "$t" '.terminals[] | select(.address == $t) | .status // empty')" != blocked ] || continue
     # A name without a definition is a plain session: its text goes in below, with one notice.
-    if ok_name "$name" && { "$BIN/agent-paths" "$name" >/dev/null || [ -z "$t" ]; } && deliver "$j" 2>/dev/null; then
+    if [ -z "${DEAD[$name]:-}" ] && ok_name "$name" && { "$BIN/agent-paths" "$name" >/dev/null || [ -z "$t" ]; } && deliver "$j" 2>/dev/null; then
       done_files+=("$f"); log "pull $T $f -> $name: delivered"
     elif [ -n "$t" ] && mkdir -p "$A/$dir" && printf -- '- %s from %s: %s\n' "$(date '+%F %H:%M')" \
         "$(jq -r '"\(.from[0:120]) (\(.user)@\(.host))"' <<<"$j" | one_line)" "$(jq -r .text <<<"$j" | one_line)" >> "$A/$dir/inbox.md"; then
@@ -99,6 +104,8 @@ pull)
       # the full text is now in its inbox file; the session is told below.
       done_files+=("$f"); log "pull $T $f -> $name: delivered to live terminal $t"
     else
+      # No session and no agent has this name, so its other messages need no try in this run.
+      [ -n "$t" ] || "$BIN/agent-paths" "$name" >/dev/null || DEAD[$name]=1
       if ! grep -qF "$f -> $name: NOT delivered" "$A/outbox.log" 2>/dev/null; then
         log "pull $T $f -> $name: NOT delivered (left on $T)"
         # Only the office desktop tells the sender: the other desktop never has the session.

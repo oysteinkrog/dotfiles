@@ -6,7 +6,7 @@
 # Run: bash ~/.dotfiles/bin/agent-outbox.test.sh
 set -uo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-SCRIPT=$HERE/agent-outbox
+SCRIPT=${SCRIPT:-$HERE/agent-outbox}
 mkdir -p /var/tmp/claude; T=$(mktemp -d /var/tmp/claude/agent-outbox-test.XXXXXX)
 trap 'chmod -R u+w "$T"; rm -rf -- "$T"' EXIT
 mkdir -p "$T/bin" "$T/home"
@@ -57,5 +57,18 @@ is "agent-inbox reaches a session without a definition" \
   "$RC $(grep -c 'from me: hello' "$T/home/.local/share/agents/new-title/inbox.md") $(wc -l < "$T/sent")" "0 1 1"
 run bash "$HERE/agent-inbox" nobody 'hello' --from me
 is "an unknown name is still an error" "$RC" 2
+
+# Many old messages to a name that does not exist must not hold up a new one: one lookup for each name.
+rm -f "$T/sent" "$T/calls" "$I"
+{ for n in $(seq 40); do jq -nc --arg f "u-1-$n.json" '{file:$f,name:"ghost",from:"e",text:"old",user:"u",host:"h",urgent:false}'; done
+  jq -nc '{file:"u-2-1.json",name:"lane-x",from:"e",text:"new",user:"u",host:"h",urgent:false}'
+  jq -nc '{file:"u-2-2.json",name:"lane-x",from:"e",text:"newer",user:"u",host:"h",urgent:false}'; } > "$T/msg"
+fake ssh 'case "$*" in *"rm -f"*) echo "$*" > "$TT/removed";; *) cat "$TT/msg";; esac'
+fake hc 'echo "$1" >> "$TT/calls"; case $1 in ls) echo "{\"terminals\":[{\"name\":\"lane-x\",\"agent\":\"claude\",\"address\":\"t1\",\"where\":\"\",\"status\":\"idle\"}]}";; send) printf "%s\n" "$3" >> "$TT/sent";; esac'
+run bash "$SCRIPT" pull castor
+is "both new messages behind 40 old ones arrive" "$(grep -cE 'from e .u@h. *: new' "$I")" 2
+is "only the delivered ones are removed there" "$(grep -o 'u-[0-9]*-[0-9]*.json' "$T/removed" | tr '\n' ' ')" "u-2-1.json u-2-2.json "
+is "each old one is in the log" "$(grep -c 'ghost: NOT delivered' "$T/home/.local/share/agents/outbox.log")" 40
+is "a dead name is looked up once, not 40 times" "$([ "$(grep -c ls "$T/calls")" -le 6 ] && echo few || grep -c ls "$T/calls")" few
 
 exit $fail
