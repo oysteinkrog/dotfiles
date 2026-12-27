@@ -18,6 +18,13 @@ The rules that cause the most trouble when missed:
 - Lake batches go in `/data/research/<project>/<batch-id>/` with a `MANIFEST.yaml`. The
   servers hold batches for a limited time and are never the only copy. Results go back to
   the lake within 7 days.
+- Research always comes first on both servers, and the researchers' own jobs come before
+  everything else (Oystein, 2026-12-27). The kind of job decides, not the user name, because
+  Oystein's account runs both kinds. Order: (1) the researchers' jobs; (2) research of our
+  agents (experiments, study data, model training and scoring): `--qos=low --nice` 0 to 300;
+  (3) development and product work (builds, tests, CI, release work): `--qos=low --nice=10000
+  --requeue`, at most 15 minutes, and only when no research job waits. Put `class=research` or
+  `class=product` in `--comment`.
 - Slurm is the only GPU scheduler (`batch` opened 2026-12-09). Run GPU work only through
   `sbatch` or `srun`, never through Ray or by hand over ssh. Never ask Ray for a GPU
   (`--entrypoint-num-gpus`, `num_gpus` in a task or actor).
