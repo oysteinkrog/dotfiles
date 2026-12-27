@@ -229,8 +229,11 @@ the other pool hosts, and to the home desktop. `job check` must accept the tree.
   stays at the office.
   jobd's line "dotnet-build is not routed now" is about the home desktop, not mizar.
   A `dotnet build` in a tree that holds output of earlier builds (`artifacts/`,
-  `src/motioncatalyst/BUILD/`) stays at the office too. For a compile check, run it by hand:
-  `job run --on mizar -- dotnet build PROJECT`. The DLLs stay on mizar.
+  `src/motioncatalyst/BUILD/`) stays at the office too, so use a tree without that output for a
+  compile check. The DLLs stay on mizar.
+  **Do not start `job run --on mizar` by hand.** jobd does not count such a run, so it can start
+  another job beside it. On 27 December 2026 two jobs used 14.0 GiB together that way, while the
+  limit for our jobs was 10 GiB. If a job can run only there, ask the job-system agent for a time.
 - **Home:** `cargo test`, `check`, `clippy` or `nextest`, `dotnet test`, `dotnet build` as a
   compile check, or `tools/wine/run-tests.sh`, without `--no-build`. A job first waits 60 s at
   the office, a high job 120 s. Wine and dotnet jobs go only while Oystein is away.
