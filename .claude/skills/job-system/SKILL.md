@@ -231,8 +231,8 @@ the other pool hosts, and to the home desktop. `job check` must accept the tree.
   A `dotnet build` in a tree that holds output of earlier builds (`artifacts/`,
   `src/motioncatalyst/BUILD/`) stays at the office too, so use a tree without that output for a
   compile check. The DLLs stay on mizar.
-  **Do not start `job run --on mizar` by hand.** jobd does not count such a run, so it can start
-  another job beside it. On 27 December 2026 two jobs used 14.0 GiB together that way, while the
+  **Do not start `job run --on mizar` by hand.** Such a run checks no memory limit, and jobd's
+  own limit for the hours does not see it. On 27 December 2026 two jobs used 14.0 GiB together that way, while the
   limit for our jobs was 10 GiB. If a job can run only there, ask the job-system agent for a time.
 - **Home:** `cargo test`, `check`, `clippy` or `nextest`, `dotnet test`, `dotnet build` as a
   compile check, or `tools/wine/run-tests.sh`, without `--no-build`. A job first waits 60 s at
