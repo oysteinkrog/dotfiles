@@ -228,6 +228,9 @@ the other pool hosts, and to the home desktop. `job check` must accept the tree.
   `dotnet test` of the monorepo. A build with `-o`, `--output`, `--no-restore` or a publish
   stays at the office.
   jobd's line "dotnet-build is not routed now" is about the home desktop, not mizar.
+  A `dotnet build` in a tree that holds output of earlier builds (`artifacts/`,
+  `src/motioncatalyst/BUILD/`) stays at the office too. For a compile check, run it by hand:
+  `job run --on mizar -- dotnet build PROJECT`. The DLLs stay on mizar.
 - **Home:** `cargo test`, `check`, `clippy` or `nextest`, `dotnet test`, `dotnet build` as a
   compile check, or `tools/wine/run-tests.sh`, without `--no-build`. A job first waits 60 s at
   the office, a high job 120 s. Wine and dotnet jobs go only while Oystein is away.
@@ -243,8 +246,11 @@ Everything else that the job writes stays on the other machine: a Wine run's rep
 an older run. Read the result from the log, or set `JOB_LOCAL=1` when you need the files.
 
 To keep a job at the office, set `JOB_LOCAL=1` in its environment. If the other machine cannot
-take a job, it goes back in line at the office. A test that fails on a pool host runs once more
-at the office, and that run gives the result. `events.log` marks a routed start with
+take a job, it goes back in line at the office. A failed `cargo test` or `dotnet test` on a pool
+host counts at once (since 27 December 2026) when the runner names the failed tests, the same
+test project passed on that host before, and nothing in the log points at the host. Any other
+failed test there runs once more at the office, and that run gives the result. To run a failed
+test at the office yourself, set `JOB_LOCAL=1 HEAVY_BUILD_ALLOW_RERUN=1`. `events.log` marks a routed start with
 `worker=<machine>`, and `live.log` says why a job stays (`route=skip reason=`).
 
 ## 7. Running a job on another machine yourself
