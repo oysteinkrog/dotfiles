@@ -739,11 +739,9 @@ all on one desktop.
 - **The office desktop** (RTX 5070 Ti) is for the rest: short jobs, work someone waits for, big
   GPU jobs, and data that may not leave it. Never bring athlete or research data
   here: only what the safety rules and the machine notes above allow.
-- **mizar** is open for jobd jobs since 2026-12-25: `cargo` check, clippy and test, for projects
-  on jobd's list. All jobs there share 12 cores and 11 GB, two at a time. No .NET and no normal
-  graphics card jobs yet; the card is for booked runs, ask manager-rigs. Run a long job at the
-  office. jobd picks the pool host, so never log in there to run work. The limits of each pool
-  host are in the Life repo, `setup/pool-rd-rules.md`.
+- **Pool hosts** (mizar and others) take some jobd jobs. Which host is open, for what work and with
+  which limits is in the Life repo, `setup/pool-rd-rules.md`, which manager-rigs keeps current. jobd
+  picks the host, so never log in there to run work.
 - **Always through the job system** (`job submit`, `job run --on <worker>`; load
   `job-system`). Never start R&D work on these machines over plain ssh or as a background
   shell. jobd checks memory, GPU slots and priority, and it keeps the logs.
