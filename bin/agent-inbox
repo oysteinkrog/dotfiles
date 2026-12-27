@@ -135,7 +135,7 @@ else
     if [ "$(hc get "$LANE" --json 2>/dev/null | jq -r '.status.state // empty')" = blocked ]; then
       echo "agent-inbox: $NAME has an open question in $LANE; the item waits in $INBOX"
     else
-      hc send "$LANE" "New inbox item for $NAME${FROM:+ from $FROM} ($(date +%H:%M)): read $INBOX and handle it." >/dev/null &&
+      hc send "$LANE" "New inbox item for $NAME ($(date +%H:%M)): read $INBOX and handle it." >/dev/null &&
         echo "agent-inbox: $NAME is a live session; told it in terminal $LANE"
     fi
     exit 0
