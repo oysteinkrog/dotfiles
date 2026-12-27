@@ -119,6 +119,7 @@ echo x >"$(lp trace)/artifacts/wine-tests/traces/a.txt"
 cat >"$T/job" <<EOF
 #!/usr/bin/env bash
 [[ -e "$T/job-down" ]] && exit 69
+if [[ -e "$T/job-once" ]]; then [[ -e "$T/job-asked" ]] && exit 69; touch "$T/job-asked"; fi
 printf '{"jobs":[{"id":"1","state":"waiting","cwd":"%s","lane":null,"argv":["x"]},{"id":"2","state":"waiting","cwd":"/x","lane":null,"argv":["sh","-c","cd %s && y"]},{"id":"3","state":"waiting","cwd":"%s-x/src","lane":null,"argv":["x"]}]}' "$(lp queued)/src" "$(lp hb)" "$(lp clean)"
 EOF
 chmod +x "$T/job"
@@ -191,9 +192,19 @@ check "report: no notice written" "0" "$(wc -l <"$S/notices.tsv")"
 check "report: summary counts" "1" "$(grep -c 'would remove 5 ' <<<"$out")"
 
 touch "$T/job-down"
-run env GROVE_AUTOREAP_MODE=report >/dev/null
-check "report: no answer from the queue keeps lane" "keep/jobd" "$(verdict clean)"
+reports_before=$(md5sum "$S"/report-*.tsv)
+run env GROVE_AUTOREAP_MODE=report >/dev/null 2>"$T/silent.err"
+check "no answer from the queue: exit 75" "75" "$?"
+check "no answer from the queue: says so" "1" "$(grep -c 'jobd did not answer' "$T/silent.err")"
+check "no answer from the queue: no new report" "$reports_before" "$(md5sum "$S"/report-*.tsv)"
+check "no answer from the queue: nothing removed" "yes" "$([[ -d $(lp clean) ]] && echo yes || echo no)"
 rm "$T/job-down"
+
+# jobd answers at the start and then stops answering.
+rm -f "$T/job-asked"; touch "$T/job-once"
+run env GROVE_AUTOREAP_MODE=report >/dev/null
+check "report: queue silent later keeps lane" "keep/jobd-silent" "$(verdict clean)"
+rm "$T/job-once"
 
 HOUR=14 run env GROVE_AUTOREAP_MODE=live GROVE_AUTOREAP_NOW=$(( $(date +%s) - 1 )) >/dev/null
 check "live by day: nothing removed" "yes" "$([[ -d $(lp clean) ]] && echo yes || echo no)"

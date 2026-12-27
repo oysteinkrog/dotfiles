@@ -7,7 +7,7 @@ Type=oneshot
 # owners, then run grove done on clean, pushed, idle lanes.
 # report until manager-security has read the first list (2026-12-26).
 Environment=GROVE_AUTOREAP_MODE=report
-Environment=PATH=%h/.cargo/bin:%h/bin:/usr/local/bin:/usr/bin
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin
 ExecStart=%h/bin/grove-autoreap
 Nice=19
 IOSchedulingClass=idle

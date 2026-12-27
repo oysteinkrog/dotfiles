@@ -14,8 +14,9 @@
 #   frozen       the lane is frozen in grove
 #   in-use       a process has its cwd, executable or an open file inside
 #   heavy-build  a running or queued heavy-build job has a lock key on it
-#   jobd         a running or waiting jobd job names the lane, or `job queue`
-#                gave no answer
+#   jobd         a running or waiting jobd job names the lane
+#   jobd-silent  `job queue` gave no answer for this lane. When it gives none at
+#                the start, the run ends with exit 75 and writes no report.
 #   dirty        `git status --porcelain` prints anything (untracked included)
 #   unpushed     HEAD or the lane's branch is not reachable from a remote ref
 #   git-error    git failed or timed out, so the lane's state is unknown
@@ -144,17 +145,24 @@ heavy_build_on() {
   return 1
 }
 
-# True when a jobd job names the lane in its folder, command or lock lane, or
-# when the queue cannot be read.
-jobd_on() {
+# The jobd queue as JSON. Fails when jobd gives no answer or not a job list.
+jobd_queue() {
   local out
-  out=$(timeout 20 "$JOB" queue </dev/null 2>/dev/null) || return 0
+  out=$(timeout 20 "$JOB" queue </dev/null 2>/dev/null) || return 1
+  jq -e '.jobs | type == "array"' <<<"$out" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$out"
+}
+
+# Prints "jobd" when a jobd job names the lane in its folder, command or lock
+# lane, "jobd-silent" when the queue cannot be read, or nothing.
+jobd_reason() {
+  local out
+  out=$(jobd_queue) || { echo jobd-silent; return; }
   jq -e --arg lane "$1" '
     [.jobs[] | [.cwd, .lane, .argv] | flatten[] | strings
      | select((. + "/") | contains($lane + "/")
               or test("(^|[^A-Za-z0-9._/-])" + ($lane | gsub("(?<c>[.+])"; "\\\(.c)")) + "($|[^A-Za-z0-9._-])"))]
-    | length == 0' <<<"$out" >/dev/null 2>&1 && return 1
-  return 0
+    | length == 0' <<<"$out" >/dev/null 2>&1 || echo jobd
 }
 
 # Prints the reason the lane must stay, or nothing when it is clean and pushed.
@@ -273,7 +281,7 @@ keep_reason() {
   [[ $frozen == true ]] && { echo frozen; return; }
   lane_in_use "$used" "$path" && { echo in-use; return; }
   heavy_build_on "$path" && { echo heavy-build; return; }
-  jobd_on "$path" && { echo jobd; return; }
+  r=$(jobd_reason "$path"); [[ -n $r ]] && { echo "$r"; return; }
   r=$(git_reason "$path" "$branch"); [[ -n $r ]] && { echo "$r"; return; }
   holds_dump "$path" && { echo dump; return; }
   r=$(ignored_reason "$path"); [[ -n $r ]] && { echo "$r"; return; }
@@ -304,6 +312,11 @@ owner_of() {
 notice_epoch() { awk -F'\t' -v t="$1" '$1 == t {print $2; exit}' "$notices"; }
 
 gib() { awk -v b="$1" 'BEGIN {printf "%.2f", b / 1073741824}'; }
+
+if ! jobd_queue >/dev/null; then
+  echo "grove-autoreap: jobd did not answer, so this run ends without a report" >&2
+  exit 75
+fi
 
 used=$(in_use_paths)
 printf 'tag\tverdict\treason\tgib\texclusive_bytes\texpired_at\towner_status\towner_session\towner_agent\tpath\tdetail\n' >"$report.tmp"
