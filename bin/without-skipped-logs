@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""without-skipped-logs CMD [ARGS...]: run CMD so that it cannot see some session logs.
+
+The ids stand in ~/.config/agent-hold/sessions, one per line, `#` starts a comment. For CMD, each
+of their logs under ~/.claude/projects is an empty file, and each of their folders is empty
+(bubblewrap, for CMD and its children only; nothing on the disk changes). Everything else is as usual.
+No list: CMD runs unchanged. A list that cannot be read, or no bwrap: CMD does not run (exit 78).
+"""
+
+import os
+import shutil
+import sys
+
+HOME = os.path.expanduser("~")
+LIST = os.path.join(HOME, ".config/agent-hold/sessions")
+LOGS = os.path.join(HOME, ".claude/projects")
+
+
+def stop(why):
+    print(f"without-skipped-logs: {why}; the command was not run", file=sys.stderr)
+    sys.exit(78)
+
+
+def skipped():
+    try:
+        with open(LIST) as f:
+            lines = [ln.split("#")[0].strip() for ln in f]
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        stop(f"list of sessions to skip not read: {exc}")
+    return {ln for ln in lines if ln}
+
+
+def hide(ids):
+    """bwrap options for every log and folder of these ids. Looks at names only."""
+    opts = []
+    real = os.path.realpath(LOGS)
+    for project in sorted(os.listdir(real)) if os.path.isdir(real) else []:
+        folder = os.path.join(real, project)
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            if name in ids:
+                opts += ["--tmpfs", os.path.join(folder, name)]
+            elif name.split(".")[0] in ids:
+                # A real empty file: /dev/null cannot be opened there, and cass then stops with an error.
+                empty = os.memfd_create("empty", 0)
+                opts += ["--ro-bind-data", str(empty), os.path.join(folder, name)]
+    return opts
+
+
+def main():
+    cmd = sys.argv[1:]
+    if not cmd:
+        sys.exit(__doc__)
+    ids = skipped()
+    opts = hide(ids) if ids else []
+    if opts:
+        bwrap = shutil.which("bwrap")
+        if not bwrap:
+            stop("bwrap is not installed")
+        # Through a file descriptor, so that the paths do not show in the process list.
+        fd = os.memfd_create("bwrap-args", 0)
+        os.write(fd, b"".join(os.fsencode(o) + b"\0" for o in ["--dev-bind", "/", "/", *opts]))
+        os.lseek(fd, 0, os.SEEK_SET)
+        cmd = [bwrap, "--args", str(fd), "--", *cmd]
+    os.execvp(cmd[0], cmd)
+
+
+if __name__ == "__main__":
+    main()
