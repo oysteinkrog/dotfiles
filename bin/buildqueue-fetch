@@ -77,6 +77,8 @@ STATE = CACHE / "state.json"
 OWNERS = CACHE / "owners.json"
 SESSIONS = HOME / ".claude/sessions"
 TRANSCRIPTS = HOME / ".claude/projects"
+HELD = HOME / ".config/agent-hold/sessions"
+_held_warned = False
 
 # How far back the first run reads, before there is an offset.
 FIRST_LIVE_BYTES = 6 << 20
@@ -857,6 +859,26 @@ def save_owners(ow):
     write_atomic(OWNERS, json.dumps(ow, separators=(",", ":")))
 
 
+class _EverySession:
+    def __contains__(self, sid):
+        return True
+
+
+def held_sessions():
+    """Session ids to skip, one per line in a private file; `#` starts a comment. Without the
+    file nothing is skipped. If it is there but cannot be read, every session is skipped."""
+    global _held_warned
+    try:
+        with open(HELD) as f:
+            lines = [ln.split("#")[0].strip() for ln in f]
+        return {ln for ln in lines if ln}
+    except (OSError, ValueError) as exc:
+        if not _held_warned:
+            _held_warned = True
+            print(f"buildqueue-fetch: list of sessions to skip not read: {exc}", file=sys.stderr, flush=True)
+        return set() if isinstance(exc, FileNotFoundError) else _EverySession()
+
+
 def update_sessions(ow, now):
     """Refresh the session list (id -> name, folder, live) and each live session's transcript
     files, once a minute."""
@@ -898,8 +920,9 @@ def update_sessions(ow, now):
     # are kept for the last two days' files only: older ones do not grow again.
     offsets = ow.get("offsets", {})
     paths, keep = [], []
+    on_hold = held_sessions()
     for sid, s in sessions.items():
-        if s["live"] and sid in dirs:
+        if s["live"] and sid in dirs and sid not in on_hold:
             d = pathlib.Path(dirs[sid])
             main = str(d / f"{sid}.jsonl")
             paths.append([sid, main])
@@ -925,9 +948,12 @@ def update_mentions(ow):
     offsets = ow.setdefault("offsets", {})
     counts = ow.setdefault("counts", {})  # tag -> {session id: mentions}
     budget = OWNER_READ_BYTES
+    on_hold = held_sessions()  # again here: the paths can be up to a minute old, or from the cache
     for sid, path in ow.get("files", []):
         if budget <= 0:
             break
+        if sid in on_hold or pathlib.Path(path).stem in on_hold:
+            continue
         try:
             size = os.stat(path).st_size
         except OSError:
