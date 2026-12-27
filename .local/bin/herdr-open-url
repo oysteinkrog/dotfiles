@@ -1,0 +1,14 @@
+#!/bin/sh
+# Opens a link from a herdr-app panel (helm's Artifacts panel calls this when it is on PATH).
+# Those links are claude.ai artifacts and pages from work sessions, so they go to the work
+# Chrome profile, where claude.ai is signed in. The system default differs per machine (home
+# opens chrome-personal), which put them in the wrong profile.
+# setsid -f returns at once, so a Chrome that starts here is not tied to the caller.
+case "$1" in
+  http://*|https://*) ;;
+  *) echo "herdr-open-url: only http and https links" >&2; exit 2 ;;
+esac
+if command -v chrome-work >/dev/null 2>&1; then
+  exec setsid -f chrome-work "$1" >/dev/null 2>&1 </dev/null
+fi
+exec setsid -f xdg-open "$1" >/dev/null 2>&1 </dev/null

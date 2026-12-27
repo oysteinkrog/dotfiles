@@ -241,6 +241,7 @@ if [ -n "$native_linux" ]; then
     .local/bin/chrome-personal
     .local/bin/chrome-work
     .local/bin/chrome-profile-icon
+    .local/bin/herdr-open-url
     .local/share/applications/chrome-personal.desktop
     .local/share/applications/chrome-work.desktop
     .local/share/applications/office-rdp.desktop
