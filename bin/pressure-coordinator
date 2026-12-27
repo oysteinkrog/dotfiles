@@ -1797,6 +1797,8 @@ def self_test() -> int:
         together("sessions carry under half", "pause", claude=3)
         together("builds stall more than the sessions", "pause", builds=6)
         together("builds stall nearly as much", "pause", builds=4.4)
+        together("builds at two thirds of the sessions", "pause", builds=3)
+        together("builds just under half of the sessions", "slow", builds=2.2)
         together("builds.slice unreadable", "pause", builds=None)
         together("disk swap-in", "pause", swapin_add=500000)
         together("swap room 6 GiB", "pause", swap_total_gib=100, swap_used_gib=84)
@@ -1822,6 +1824,15 @@ def self_test() -> int:
         away_file.write_text(f"expires={int(t) + 500}\n")
         t = run_for(co, t, 80, mem_full=7, avail_gib=8, sess_some=1)
         check("away, all sessions: the trial ends that pause", lvl(co) == "slow", co.reason)
+        co.cfg["away_claude_until"] = t + 10
+        t = run_for(co, t, 5, mem_full=7, avail_gib=8, sess_some=1)
+        check("away, all sessions: slow before the end time", lvl(co) == "slow", co.reason)
+        t = run_for(co, t, 30, mem_full=7, avail_gib=8, sess_some=1)
+        check("away, all sessions: pause after the end time", lvl(co) == "pause", co.reason)
+        co.cfg["away_claude_until"] = t + 3600
+        away_file.write_text(f"expires={int(t) + 500}\n")
+        t = run_for(co, t, 80, mem_full=7, avail_gib=8, sess_some=1)
+        check("away, all sessions: slow again in a new trial", lvl(co) == "slow", co.reason)
         log = (state / "log").read_text()
         check(
             "away, all sessions: log has claude_full10=, builds_full10=, away_claude=1",
