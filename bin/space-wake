@@ -85,6 +85,10 @@ fi
 log() { echo "$(date +%T) $*"; }
 result() { log "result: $*"; exit "${2:-0}"; }
 state() { hc get "$1" --json 2>/dev/null | jq -r '.status.state // empty'; }
+# The live terminals of the space on this machine. From hc and not from herdr-app, which knows
+# them only while its window is open (seen 26 December 2026: jobs were not delivered).
+space_terms() { hc ls --json --label "herdr.space=$SPACE" 2>/dev/null | jq -r '.terminals[].address | select(contains("/") | not)'; }
+space_name() { hc ls --json --label "herdr.space=$SPACE" 2>/dev/null | jq -r '[.terminals[].where // empty][0] // "" | split(" / ")[0] // ""'; }
 entry_for() {  # claude-persist entry file for a terminal, with a live pid
   local f
   for f in "$HOME"/.local/state/claude-persist/sessions/*.json; do
@@ -115,7 +119,8 @@ out=$(bash "$F" thaw "$SPACE" 2>&1); rc=$?; log "thaw: $out"
 left=$(tail -1 <<<"$out" | jq -r '.left // 0' 2>/dev/null)
 [ "${left:-1}" = 0 ] || result "thaw left ${left:-?} program(s) frozen; check by hand" 1
 
-terms=$(herdr-app ls | jq -r --arg s "$SPACE" '.spaces[] | select(.id == $s) | .tabs[].terminals[].terminal')
+terms=$(space_terms)
+[ -n "$terms" ] || result "hc shows no terminal in the space after the thaw; left running, check by hand" 1
 for t in $terms; do hc label "$t" herdr.autothawed=1 >/dev/null; done
 clear_label() { for t in $terms; do hc label "$t" herdr.autothawed= >/dev/null 2>&1; done; }
 
@@ -175,7 +180,7 @@ why=
 [ "$(hc get "$T" --json | jq -r '.labels["herdr.autothawed"] // empty')" = 1 ] || why="autothawed label is gone (someone took the space over)"
 # Every Claude in the space, read again now: a freeze stops them all.
 others= pids=$cpid
-terms=$(herdr-app ls | jq -r --arg s "$SPACE" '.spaces[] | select(.id == $s) | .tabs[].terminals[].terminal')
+terms=$(space_terms)
 for t in $terms; do
   [ "$t" = "$T" ] && continue
   [ "$(hc get "$t" --json | jq -r '.status.app // empty')" = claude-code ] || continue
@@ -205,7 +210,7 @@ if [ -z "$why" ]; then
   sid=$(basename "$tr" .jsonl)
   title=$(grep -o '"customTitle":"[^"]*"' "$tr" | tail -1 | cut -d'"' -f4)
   names=$(jq -nc --arg a "$sid" --arg b "$title" --arg c "$(hc get "$T" --json | jq -r '.name // empty')" \
-    --arg d "$(herdr-app ls | jq -r --arg s "$SPACE" '.spaces[] | select(.id == $s) | .name')" '[$a,$b,$c,$d] | map(select(length > 0))')
+    --arg d "$(space_name)" '[$a,$b,$c,$d] | map(select(length > 0))')
   n=$(job queue 2>/dev/null | jq --arg c "$cwd" --arg h "$HOME" --argjson names "$names" \
     '[.jobs[]? | select((.session as $s | $names | index($s)) or ($c != $h and .cwd == $c))] | length')
   [ "${n:-0}" -eq 0 ] || why="$n jobd job(s) from its folder still waiting or running"
