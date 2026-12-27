@@ -1,0 +1,120 @@
+---
+name: update-profile-picture
+description: Change Oystein's profile picture everywhere at once (home and office desktop login and lock screens, GitHub, work Slack, Google account), check each place, and keep the old pictures so they can be put back. Use when Oystein says "set this as my profile picture", "update my profile picture everywhere", "change my avatar", names a picture for GitHub, Slack, Google or the login screen, or wants the old picture back.
+---
+
+# Update the profile picture everywhere
+
+Every step here was done on 2026-12-27, except where it says otherwise.
+
+| Place | How | Who |
+|---|---|---|
+| Home and office desktop | `~/.face` and AccountsService | agent |
+| GitHub | Chrome, `github.com/settings/profile` | agent |
+| Work Slack | the Slack desktop app, or Chrome if it is signed in | agent, after Oystein signs in |
+| Google | Chrome, `myaccount.google.com/personal-info` | easiest for Oystein |
+
+Not done yet: any other site. If Oystein says "everywhere", do these four and ask in one
+question whether there are more. When you add one, add it to the table.
+
+## Before you change anything
+
+1. **Oystein names the picture and the places.** That is the yes for those places only. A
+   liked or starred picture is not a yes. For a place that was not named, ask.
+2. **Ask which Google account**, private or work, if it was not said. Look at the picture that is
+   there now. If it shows other people, say so before you replace it.
+3. **Save the old pictures** in `~/Pictures/profile-pictures/final/before/`, with the date in
+   the name. Never overwrite a file there.
+   - Desktop: copy `~/.face` from each machine.
+   - GitHub: `https://avatars.githubusercontent.com/<login>?s=460`
+   - Slack: `profile.image_original` from `users.info`
+   - Google: the `lh3.googleusercontent.com/a/...` image on the page, with the size at the end
+     changed to `=s0`
+4. **Make the files** in `~/Pictures/profile-pictures/final/`, square, from the PNG original:
+
+   ```sh
+   magick ORIGINAL.png -resize 1024x1024 -strip -quality 94 NAME-1024.jpg   # web, keep under 1 MB
+   magick ORIGINAL.png -resize 512x512 -strip NAME-512.png                  # desktops
+   ```
+
+   Look at the picture as a small circle first. GitHub and Slack show it at 20 to 40 px.
+
+## Home and office desktops
+
+Run this on each machine. For the other one, copy the file with `scp` to `~/.face` and run the
+rest over `ssh`. The remote shell is fish, so do not use `$?`.
+
+```sh
+cp NAME-512.png ~/.face
+ln -s .face ~/.face.icon      # only if the link is missing
+sudo -n busctl --system call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 \
+  org.freedesktop.Accounts.User SetIconFile s /home/oystein/.face
+```
+
+AccountsService copies the file to `/var/lib/AccountsService/icons/oystein`. The login screen
+cannot read the home folder, so `~/.face` alone is not enough.
+
+Check: `md5sum ~/.face /var/lib/AccountsService/icons/oystein` gives the same sum twice.
+
+Both desktops sign in automatically, so the **lock screen** is the one Oystein sees. The size of
+the picture is set in the code of the lock and login screens. Both are our own builds: see the
+`plasma-desktop` and `plasma-login-manager` recipes in `~/src/localbuilds`.
+
+## GitHub
+
+There is no API for this. Load `claude-in-chrome`.
+
+1. Open `https://github.com/settings/profile` and check that the login is right.
+2. Use `find` to get the hidden file input "Upload a photo...", and `file_upload` with the
+   1024 px JPEG. Do not click the Edit button: it opens a file window that you cannot see.
+3. Look at the crop, then press "Set new profile picture".
+
+Check: download the public avatar again and compare it with the new file. Some pages show the old
+picture for a few minutes.
+
+## Work Slack
+
+The bot tokens can read the profile but cannot change the photo. Never take a login token out of
+the Slack app or the browser.
+
+Use Chrome if it is signed in to the workspace. If not, use the desktop app. If that is signed out
+too, ask Oystein to sign in (Google login), and wait. Do not sign in without a yes.
+
+In the desktop app, tell Oystein first that you will use the mouse and keyboard for a minute:
+
+- `kdotool` needs `KDE_SESSION_VERSION=6` in an agent shell. Find the window with
+  `kdotool search --class slack`, bring it to the front, and take a picture of it with
+  `spectacle -b -n -a -o FILE`.
+- Click with `dotool` (`mouseto X Y`, then `click left`). X and Y are fractions of the whole
+  desktop, all screens together. Check the aim with `kdotool getmouselocation` before you click.
+- Before every click, check that Slack is the active window. Take a new picture after every click.
+- **Never type or paste in the Slack window.** The cursor may be in a channel's message box.
+- Path: own picture at the bottom left, Profile, Edit next to the name, Upload Photo.
+  "Sign out" is in the same menu, so aim carefully.
+- In the "Open File" window, check its title, paste the full path from the clipboard, look, and
+  press Enter. Put the old clipboard text back afterwards.
+- Press Save in the photo window. That saves the photo at once, so close the profile window with
+  Cancel.
+
+Check: `users.info` shows a new `image_original` address, and name and title are unchanged.
+
+## Google
+
+The picker is in a frame that `find` and `file_upload` do not reach, and its file window does not
+open while the tab is in the background. So:
+
+1. Open `https://myaccount.google.com/personal-info`, check the account, and open "Profile picture".
+2. Ask Oystein to press "Upload from Device" and choose the file. Give the full path.
+   Or, with a yes, take over the screen for a minute as for Slack. This second way is not tested.
+
+Google keeps old ones under "Past profile pictures" in the same window.
+
+## Put the old picture back
+
+Use the files in `final/before/` and the same steps.
+
+## When you are done
+
+- Close the browser tabs you opened.
+- Tell Oystein place by place: changed and checked, changed by Oystein, or not done and why.
+- Update the memory note of the profile picture project with the picture and the date.

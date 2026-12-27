@@ -390,6 +390,7 @@ bin/logs/
 !.claude/skills/transcribe-meeting/
 !.claude/skills/tweet-reader/
 !.claude/skills/ui-ux-polish/
+!.claude/skills/update-profile-picture/
 !.claude/skills/visual-design/
 !.claude/skills/web-design/
 !.claude/skills/write-docs/
