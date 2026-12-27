@@ -222,9 +222,12 @@ high rule for work nobody is waiting on. Too many high jobs only reorders the qu
 jobd sends some waiting tests and checks to another machine on its own: to `mizar` and
 the other pool hosts, and to the home desktop. `job check` must accept the tree.
 
-- **Pool hosts:** `cargo check`, `clippy` and `test`, on mizar also some pytest runs, and only
-  for the repos on jobd's list. A normal or low job can go at once. High and critical jobs
-  never go to a pool host.
+- **Pool hosts:** `cargo check`, `clippy` and `test`, and only for the repos on jobd's list. A
+  normal or low job can go at once. High and critical jobs never go to a pool host.
+- **mizar** also takes some pytest runs and, since 27 December 2026, `dotnet build` and
+  `dotnet test` of the monorepo. A build with `-o`, `--output`, `--no-restore` or a publish
+  stays at the office.
+  jobd's line "dotnet-build is not routed now" is about the home desktop, not mizar.
 - **Home:** `cargo test`, `check`, `clippy` or `nextest`, `dotnet test`, `dotnet build` as a
   compile check, or `tools/wine/run-tests.sh`, without `--no-build`. A job first waits 60 s at
   the office, a high job 120 s. Wine and dotnet jobs go only while Oystein is away.
