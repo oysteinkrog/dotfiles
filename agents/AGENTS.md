@@ -741,9 +741,11 @@ all on one desktop.
   here: only what the safety rules and the machine notes above allow.
 - **Pool hosts** (mizar and others) take some jobd jobs. Which host is open, for what work and with
   which limits is in the Life repo, `setup/pool-rd-rules.md`, which manager-rigs keeps current. jobd
-  picks the host, so never log in there to run work.
-- **Always through the job system** (`job submit`, `job run --on <worker>`; load
-  `job-system`). Never start R&D work on these machines over plain ssh or as a background
+  picks the host, so never log in there to run work, and never start `job run --on` a pool host by
+  hand: such a run skips the memory check. Use `heavy-build` or `job submit` without `--on`. If a job
+  can run only on one pool host, ask the job-system agent for a time.
+- **Always through the job system** (`job submit`, or `job run --on` for the home desktop and the
+  test PCs; load `job-system`). Never start R&D work on these machines over plain ssh or as a background
   shell. jobd checks memory, GPU slots and priority, and it keeps the logs.
 - **Data rules still hold.** `job run --on` sends the whole folder tree, so start it from a folder
   that holds only what the job needs. A pool host may hold only our code, committed test data,

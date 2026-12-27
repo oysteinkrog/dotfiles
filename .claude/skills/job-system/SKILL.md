@@ -300,7 +300,8 @@ systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
 ### Rules, all hard
 
 - jobd picks the pool host (mizar or another one). For anything there other than the
-  jobs in section 6, ask manager-rigs first. The global AGENTS.md has mizar's current state.
+  jobs in section 6, ask manager-rigs first. The state of each pool host is in the Life repo,
+  `setup/pool-rd-rules.md`.
 - Workers: `home` and `office` (the desktops, each the other's worker) and
   `trd-lab-pc` (the lab PC, renamed from Hawk on 2026-11-05; `hawk` still works as
   an alias for now). rigel and vega are not approved.
