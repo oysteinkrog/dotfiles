@@ -1,0 +1,16 @@
+[Unit]
+Description=Helper waits: one inbox note when a Claude helper waits at a permission prompt (herdr-helm, read only)
+# The script is the one herdr-setup installs with the helm mod. The window's engine runs the same
+# script; both share its state file under a lock, so a note goes out once.
+ConditionPathExists=%h/.config/herdr-app/mods/helm/bin/helper-asks.py
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/bin:%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=/usr/bin/python3 -I %h/.config/herdr-app/mods/helm/bin/helper-asks.py
+# Each run prints the open list for the window; the journal doesn't need it every minute.
+StandardOutput=null
+Nice=10
+IOSchedulingClass=idle
+CPUWeight=20
+TimeoutStartSec=120

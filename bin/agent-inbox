@@ -33,6 +33,38 @@ while [ $# -gt 0 ]; do
   esac
 done
 FROM=${FROM//[$'\r\n']/ }
+# Text typed into a terminal ends with Enter. Over a dialog of the program there, that Enter picks
+# the dialog's highlighted first choice: "Yes" on a permission prompt, or the first option of a
+# question. A foreground helper's (subagent's) prompt is such a dialog, and it does not make the
+# terminal's status "blocked", so hc send types into it (manager-agentic, 2026-12-28). So the
+# notice is typed only when hc can read the screen and it shows no dialog; otherwise nothing is
+# typed and the item waits in the inbox. type_note TERMINAL TEXT: 0 when typed.
+# What decides is the last line on the screen that starts with a cursor (❯ in Claude, › in Codex),
+# also inside a box border. In a session that waits for input it is the input box, and in Claude
+# the box's ─── border is right above it. In any dialog it is the selected choice, which has a
+# number (the cursor may be on any choice). So nothing is typed when that line has a number, when
+# there is no such line, or when a ❯ line has no border above it. A wrong refusal only holds the
+# notice back; the item is in the inbox either way.
+# Codex (›) draws its input box and its pickers alike, so a › line never counts as safe: nothing
+# is typed into a Codex screen. Any grep error refuses too.
+CURSOR_RE='^[^[:alnum:]❯›]*(❯|›)'
+NOTYPE="typed nothing: an open question or dialog, or a screen or status it can't read"
+type_note() {  # 0 typed; 1 refused (nothing typed); 2 hc send failed (it may have typed part)
+  local st screen hits last n line rc
+  st=$(hc get "$1" --json 2>/dev/null | jq -er '.status | if type == "object" then .state else . end | strings | select(length > 0)') || return 1
+  case $st in idle|working|done) ;; *) return 1;; esac
+  screen=$(hc read "$1" 2>/dev/null) || return 1
+  hits=$(grep -nE "$CURSOR_RE" <<<"$screen") || return 1
+  last=${hits##*$'\n'}
+  n=${last%%:*} line=${last#*:}
+  case $line in *❯*) ;; *) return 1;; esac
+  grep -qE "${CURSOR_RE}[[:space:]]*[0-9]+[.)]" <<<"$line"; rc=$?
+  [ "$rc" = 1 ] || return 1
+  [ "$n" -gt 1 ] || return 1
+  sed -n "$((n - 1))p" <<<"$screen" | grep -qE '^[[:space:]]*─{3,}'; rc=$?
+  [ "$rc" = 0 ] || return 1
+  hc send "$1" "$2" >/dev/null || { NOTYPE="hc send failed and may have typed part of the notice"; return 2; }
+}
 # ~/.config/agents/auto-urgent, one agent name per line: every item to that agent starts a run
 # (or is typed into the run that is going), as if sent with --urgent. For review gates that other
 # sessions wait on, such as manager-security (Oystein, 2026-12-07: sessions were waiting up to
@@ -131,12 +163,10 @@ else
   echo "agent-inbox: left for $NAME"
   INBOX=$D/inbox.md
   if [ -n "$LANE" ]; then
-    # Text typed into a session with an open question would answer that question.
-    if [ "$(hc get "$LANE" --json 2>/dev/null | jq -r '.status.state // empty')" = blocked ]; then
-      echo "agent-inbox: $NAME has an open question in $LANE; the item waits in $INBOX"
+    if type_note "$LANE" "New inbox item for $NAME ($(date +%H:%M)): read $INBOX and handle it."; then
+      echo "agent-inbox: $NAME is a live session; told it in terminal $LANE"
     else
-      hc send "$LANE" "New inbox item for $NAME ($(date +%H:%M)): read $INBOX and handle it." >/dev/null &&
-        echo "agent-inbox: $NAME is a live session; told it in terminal $LANE"
+      echo "agent-inbox: $NAME not told in terminal $LANE ($NOTYPE); the item waits in $INBOX"
     fi
     exit 0
   fi
@@ -158,13 +188,19 @@ if [ "$URG" = 1 ]; then
     t=$(cat "$D/terminal")
     case $(hc get "$t" --json 2>/dev/null | jq -r '.status.app // empty') in
       ''|fish|bash|zsh|sh) echo "agent-inbox: a run is starting in terminal $t; it reads the inbox";;
-      *) hc send "$t" "New urgent inbox item ($(date +%H:%M)): read $INBOX and handle it in this run." >/dev/null &&
-           echo "agent-inbox: a run is going; told it in terminal $t";;
+      *) if type_note "$t" "New urgent inbox item ($(date +%H:%M)): read $INBOX and handle it in this run."; then
+           echo "agent-inbox: a run is going; told it in terminal $t"
+         else
+           echo "agent-inbox: the run in terminal $t not told ($NOTYPE); the item waits in $INBOX"
+         fi;;
     esac
   elif live=$(live_terminal "$NAME") && [ -n "$live" ]; then
     # A live session (no **Space:** line, so agent-run cannot start it): type the note into it.
-    hc send "$live" "New urgent inbox item ($(date +%H:%M)) for $NAME: read $INBOX and handle it." >/dev/null &&
+    if type_note "$live" "New urgent inbox item ($(date +%H:%M)) for $NAME: read $INBOX and handle it."; then
       echo "agent-inbox: $NAME is a live session; told it in terminal $live"
+    else
+      echo "agent-inbox: $NAME not told in terminal $live ($NOTYPE); the item waits in $INBOX"
+    fi
   elif command -v agent-run >/dev/null 2>&1; then
     agent-run "$NAME" --why "urgent inbox"
   else
