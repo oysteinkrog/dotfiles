@@ -29,12 +29,12 @@ ADDONS=(
   "herdr-artifacts|https://github.com/jmoyers/herdr-artifacts.git|7d85899|artifacts=mods/claude-artifacts|claude-artifacts"
   "herdr-agent-ask|https://github.com/sachin-philip/herdr-agent-ask.git|764155f|mods/asks=mods/asks mods/tabs-asks=mods/tabs-asks mods/spaces-asks=mods/spaces-asks|herdr-agent-ask"
   # helm: one mod for the whole krog layout, tried as the krog-next layout beside krog. Our own repo, no patch.
-  "herdr-helm|https://github.com/oysteinkrog/herdr-helm.git|4ed3c3f|helm=mods/helm layouts/krog.json=layouts/krog-next.json|"
+  "herdr-helm|https://github.com/oysteinkrog/herdr-helm.git|f1b6e2a|helm=mods/helm layouts/krog.json=layouts/krog-next.json|"
 )
 # Shepherdr from Oystein's fork: branch oystein/main is upstream 3.1.39 plus our commits (Ctrl+K switcher
 # keys and fuzzy search, Assistant in new spaces off by default, chat links open in the right Chrome profile, the
 # web app through a trusted HTTPS front for Headscale, docs/web-front.md). Our changes are commits there, not patches.
-SHEPHERDR="shepherdr|https://github.com/oysteinkrog/shepherdr.git|7165976e"
+SHEPHERDR="shepherdr|https://github.com/oysteinkrog/shepherdr.git|0310e6bb"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'herdr-setup: %s\n' "$*" >&2; exit 1; }
