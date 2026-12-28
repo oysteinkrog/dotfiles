@@ -33,37 +33,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 FROM=${FROM//[$'\r\n']/ }
-# Text typed into a terminal ends with Enter. Over a dialog of the program there, that Enter picks
-# the dialog's highlighted first choice: "Yes" on a permission prompt, or the first option of a
-# question. A foreground helper's (subagent's) prompt is such a dialog, and it does not make the
-# terminal's status "blocked", so hc send types into it (manager-agentic, 2026-12-28). So the
-# notice is typed only when hc can read the screen and it shows no dialog; otherwise nothing is
-# typed and the item waits in the inbox. type_note TERMINAL TEXT: 0 when typed.
-# What decides is the last line on the screen that starts with a cursor (❯ in Claude, › in Codex),
-# also inside a box border. In a session that waits for input it is the input box, and in Claude
-# the box's ─── border is right above it. In any dialog it is the selected choice, which has a
-# number (the cursor may be on any choice). So nothing is typed when that line has a number, when
-# there is no such line, or when a ❯ line has no border above it. A wrong refusal only holds the
-# notice back; the item is in the inbox either way.
-# Codex (›) draws its input box and its pickers alike, so a › line never counts as safe: nothing
-# is typed into a Codex screen. Any grep error refuses too.
-CURSOR_RE='^[^[:alnum:]❯›]*(❯|›)'
-NOTYPE="typed nothing: an open question or dialog, or a screen or status it can't read"
-type_note() {  # 0 typed; 1 refused (nothing typed); 2 hc send failed (it may have typed part)
-  local st screen hits last n line rc
-  st=$(hc get "$1" --json 2>/dev/null | jq -er '.status | if type == "object" then .state else . end | strings | select(length > 0)') || return 1
-  case $st in idle|working|done) ;; *) return 1;; esac
-  screen=$(hc read "$1" 2>/dev/null) || return 1
-  hits=$(grep -nE "$CURSOR_RE" <<<"$screen") || return 1
-  last=${hits##*$'\n'}
-  n=${last%%:*} line=${last#*:}
-  case $line in *❯*) ;; *) return 1;; esac
-  grep -qE "${CURSOR_RE}[[:space:]]*[0-9]+[.)]" <<<"$line"; rc=$?
-  [ "$rc" = 1 ] || return 1
-  [ "$n" -gt 1 ] || return 1
-  sed -n "$((n - 1))p" <<<"$screen" | grep -qE '^[[:space:]]*─{3,}'; rc=$?
-  [ "$rc" = 0 ] || return 1
-  hc send "$1" "$2" >/dev/null || { NOTYPE="hc send failed and may have typed part of the notice"; return 2; }
+# The notice is typed through hc-type, which types only when the screen shows Claude's input box:
+# an Enter over a dialog would pick its selected choice, Yes on a permission prompt (2026-12-28).
+# Otherwise nothing is typed and the item waits in the inbox. type_note TERMINAL TEXT: 0 typed,
+# 1 refused, 2 hc send failed; NOTYPE then says why.
+NOTYPE=
+type_note() {
+  local why rc
+  why=$("$BIN/hc-type" "$1" "$2" 2>&1 >/dev/null); rc=$?
+  NOTYPE=${why#hc-type: }
+  return $rc
 }
 # ~/.config/agents/auto-urgent, one agent name per line: every item to that agent starts a run
 # (or is typed into the run that is going), as if sent with --urgent. For review gates that other
