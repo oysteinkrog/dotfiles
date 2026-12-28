@@ -34,8 +34,12 @@ question whether there are more. When you add one, add it to the table.
 
    ```sh
    magick ORIGINAL.png -resize 1024x1024 -strip -quality 94 NAME-1024.jpg   # web, keep under 1 MB
-   magick ORIGINAL.png -resize 512x512 -strip NAME-512.png                  # desktops
+   magick ORIGINAL.png -resize 1024x1024 -unsharp 0x2.5+1.3+0 -strip -quality 95 NAME-desktop-sharp.jpg   # desktops
    ```
+
+   The desktops get a sharpened file because their screens run at 125% (home) and 110% (office).
+   At such a scale the lock and login screens resize the picture twice, and it looks blurry. Keep
+   that file under 1 MB, or AccountsService may refuse it (limit from memory, not tested).
 
    Look at the picture as a small circle first. GitHub and Slack show it at 20 to 40 px.
 
@@ -45,7 +49,7 @@ Run this on each machine. For the other one, copy the file with `scp` to `~/.fac
 rest over `ssh`. The remote shell is fish, so do not use `$?`.
 
 ```sh
-cp NAME-512.png ~/.face
+cp NAME-desktop-sharp.jpg ~/.face
 ln -s .face ~/.face.icon      # only if the link is missing
 sudo -n busctl --system call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 \
   org.freedesktop.Accounts.User SetIconFile s /home/oystein/.face
@@ -56,9 +60,17 @@ cannot read the home folder, so `~/.face` alone is not enough.
 
 Check: `md5sum ~/.face /var/lib/AccountsService/icons/oystein` gives the same sum twice.
 
-Both desktops sign in automatically, so the **lock screen** is the one Oystein sees. The size of
-the picture is set in the code of the lock and login screens. Both are our own builds: see the
-`plasma-desktop` and `plasma-login-manager` recipes in `~/src/localbuilds`.
+Both desktops sign in automatically, so the **lock screen** is the one Oystein sees.
+
+**Size of the picture.** Our own builds of the lock and login screens (recipes `plasma-desktop` and
+`plasma-login-manager` in `~/src/localbuilds`) have a setting for it. The normal size is 7. Both
+desktops use 14, twice as wide, since 2026-12-28. No new build is needed to change it:
+
+- Lock screen: `kwriteconfig6 --file kscreenlockerrc --group Greeter --group LnF --group General --key faceSize 14`
+- Login screen: `FaceSize=14` under `[Greeter]` in `/etc/plasmalogin.conf` (root)
+
+**The name under the picture** is the full name of the account. Change it with the same `busctl`
+call, with `SetRealName s "Øystein Krog"` in place of `SetIconFile s ...`.
 
 ## GitHub
 
