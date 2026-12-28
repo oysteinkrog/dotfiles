@@ -477,8 +477,9 @@ These rules hold whether or not a skill is loaded:
   files by themselves and read 264k and 342k tokens instead of about 60k.
 
   **A `claude -p` oracle or review call runs with its tools off**, from an empty folder:
-  `claude -p --model claude-opus-5-6 --effort xhigh --tools "" --strict-mcp-config < prompt.md`.
-  Keep `--strict-mcp-config`: a `claude -p` call without it loaded 437k tokens of connector
+  `claude -p --model claude-opus-5-6 --effort xhigh --tools "" --strict-mcp-config --safe-mode < prompt.md`.
+  Keep `--safe-mode`: without it, the Stop hook of a scheduled agent made the oracle write a second
+  answer, and manager-ci lost two reviews on 2026-12-28. Keep `--strict-mcp-config`: a `claude -p` call without it loaded 437k tokens of connector
   text on 2026-12-22. A Claude subagent (`Agent` tool with `model: "opus"` and
   `effort: "xhigh"`) is the other safe form. This file asks for that effort, so pass it. On 2026-12-15 a Fable review run
   with `claude -p` from manager-ci's account had every tool, and it acted as manager-ci:
