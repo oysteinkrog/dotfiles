@@ -64,10 +64,19 @@ Both desktops sign in automatically, so the **lock screen** is the one Oystein s
 
 **Size of the picture.** Our own builds of the lock and login screens (recipes `plasma-desktop` and
 `plasma-login-manager` in `~/src/localbuilds`) have a setting for it. The normal size is 7. Both
-desktops use 14, twice as wide, since 2026-12-28. No new build is needed to change it:
+desktops use 28 since 2026-12-28. No new build is needed to change it:
 
-- Lock screen: `kwriteconfig6 --file kscreenlockerrc --group Greeter --group LnF --group General --key faceSize 14`
-- Login screen: `FaceSize=14` under `[Greeter]` in `/etc/plasmalogin.conf` (root)
+- Lock screen: `kwriteconfig6 --file kscreenlockerrc --group Greeter --group LnF --group General --key faceSize 28`
+- Login screen: `FaceSize=28` under `[Greeter]` in `/etc/plasmalogin.conf` (root)
+
+**Both desktops show a living picture (a shader), not `~/.face`.** A new `~/.face` does not show there until
+the living picture is switched off or changed. The settings are in the same two places:
+
+- `faceShader` and `FaceShader`: the name of a folder in `/usr/share/live-face/`, now `e02` (dark) or `m18`
+  (light, white background). Empty shows the still picture.
+- `alwaysShowFace` and `AlwaysShowFace`: `true` keeps the picture on the screen when nobody touches the computer.
+
+How to make and install an effect: `login-shader/README.md` in `~/Pictures/profile-pictures`.
 
 **The name under the picture** is the full name of the account. Change it with the same `busctl`
 call, with `SetRealName s "Øystein Krog"` in place of `SetIconFile s ...`.
