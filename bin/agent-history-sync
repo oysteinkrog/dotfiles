@@ -125,6 +125,7 @@ EOF
 # append-only (no --delete) into ~/.local/share/agent-history-remote/LABEL/ before the stores
 # below are copied, so the remote-agents store carries them to the NAS.
 REMOTE=$HOME/.local/share/agent-history-remote
+AGENTS_SKIP=${AGENT_HISTORY_SKIP:-$HOME/.config/agents/history-skip}
 pull_remote() {
   local f=$HOME/.config/agents/history-pull label target d
   # Low disk priority on the other side: agents work there at the same time. The search index of
@@ -232,8 +233,9 @@ EOF
     # Agent inboxes, run logs and notes: only the text files right inside each agent's folder,
     # and records of removed server installs. Never dreaming (private data stays on this
     # machine), and nothing deeper: work folders there hold builds and browser profiles.
-    # ~/.config/agents/history-skip (not in git) holds more rsync "- /folder/" lines.
-    agents) cat "$HOME/.config/agents/history-skip" 2>/dev/null; cat <<'EOF'
+    # ~/.config/agents/history-skip (not in git) holds more rsync "- /folder/" lines. A machine
+    # with nothing to leave out needs the file too, with one comment line: see sync_store.
+    agents) cat "$AGENTS_SKIP"; echo; cat <<'EOF'
 - /dreaming/
 + /*/
 + /*/server-records/
@@ -344,6 +346,10 @@ rc_ok() { # RC OUTFILE
 sync_store() { # NAME SRC FLAGS
   local name=$1 src=$2 flags=$3 rules="$TMP/$1.rules" out="$TMP/$1.out" rc1 rc2 extra=() t0
   [ -d "$src" ] || { log "$name: source $src missing, skipped"; return 0; }
+  # Without its list of folders to leave out, the store does not go at all.
+  if [ "$name" = agents ] && ! { [ -r "$AGENTS_SKIP" ] && grep -q . "$AGENTS_SKIP"; }; then
+    log "ERROR $name: $AGENTS_SKIP is missing, empty or unreadable; store left out"; return 1
+  fi
   {
     cat "$TMP/secrets.rules"
     [ -n "$(sqlite_files "$name")" ] && cat "$TMP/sqlite.rules"
