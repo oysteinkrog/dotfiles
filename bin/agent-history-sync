@@ -159,6 +159,7 @@ STORES=(
   "voxtype-history|$HOME/.local/share/voxtype/history/|"
   "claude-throttle|$HOME/.local/state/claude-throttle/|"
   "sheepdog|$HOME/.local/share/sheepdog/|"
+  "agents|$HOME/.local/share/agents/|scratch"
   "var-tmp-claude|/var/tmp/claude/claude-$(id -u)/|scratch"
   "claude-desktop|$HOME/.config/Claude/|"
 )
@@ -226,6 +227,18 @@ EOF
 + /cards.jsonl
 + /notes.jsonl
 - *
+EOF
+    ;;
+    # Agent inboxes, run logs and notes. Out: dreaming (private data stays on this machine),
+    # the ee stores and other live databases, and copies of server folders.
+    agents) cat <<'EOF'
+- /dreaming/
+- /*/.ee/
+- *.db
+- *.db-wal
+- *.db-shm
+- *.sqlite*
+- /*/server-records/
 EOF
     ;;
     # Claude Desktop: its session history only, never the app, caches or
