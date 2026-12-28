@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""jobd-live-keep: keep a compressed copy of each rotated jobd live.log.
+
+jobd moves live.log over live.log.1 at 20 MB, about every 5 hours on a busy
+desktop, so the part that was in live.log.1 is lost. Agent logs are kept
+forever, so this copies live.log.1 to live-keep/live-TIME-SIZE.log.zst beside
+it. The daily agent-history-sync takes that folder to the NAS.
+
+It only reads live.log.1, and never touches live.log. It deletes nothing and
+overwrites nothing. TIME and SIZE are those of the rotated part, so a part
+that was kept already is not copied again. A copy gets its name only after
+zstd unpacked it to the same SHA-256; if that fails, the exit code is 1 and
+the unfinished .part file stays for a look.
+
+Remove the timer when jobd writes dated names itself.
+
+Usage: jobd-live-keep [FOLDER]   (default ~/.local/state/jobd)
+"""
+import fcntl
+import hashlib
+import os
+import subprocess
+import sys
+import time
+
+
+def sha256(f):
+    h = hashlib.sha256()
+    for block in iter(lambda: f.read(1 << 20), b""):
+        h.update(block)
+    return h.hexdigest()
+
+
+def main():
+    state = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.local/state/jobd")
+    keep = os.path.join(state, "live-keep")
+    try:
+        src = open(os.path.join(state, "live.log.1"), "rb", buffering=0)  # zstd reads the same open file; this open file stays the same part if jobd rotates now
+    except FileNotFoundError:
+        print("no live.log.1, nothing to keep")
+        return 0
+    with src:
+        os.makedirs(keep, exist_ok=True)
+        lock = open(os.path.join(keep, ".lock"), "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        st = os.fstat(src.fileno())
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(st.st_mtime)) + "%03dZ" % (st.st_mtime_ns // 10**6 % 1000)
+        target = os.path.join(keep, "live-%s-%d.log.zst" % (stamp, st.st_size))
+        if os.path.lexists(target):
+            print("kept already: %s" % target)
+            return 0
+        want = sha256(src)
+        src.seek(0)
+        part = "%s.%d-%d.part" % (target, time.time_ns(), os.getpid())
+        with open(part, "xb") as out:
+            subprocess.run(["zstd", "-q", "-10", "-c"], stdin=src, stdout=out, check=True)
+            out.flush()
+            os.fsync(out.fileno())
+        unpack = subprocess.Popen(["zstd", "-q", "-d", "-c", part], stdout=subprocess.PIPE)
+        got = sha256(unpack.stdout)
+        if unpack.wait() != 0 or got != want:
+            print("the copy does not unpack to the same content: %s" % part, file=sys.stderr)
+            return 1
+        os.utime(part, ns=(st.st_atime_ns, st.st_mtime_ns))
+        if os.path.lexists(target):
+            print("the name is taken meanwhile: %s" % target, file=sys.stderr)
+            return 1
+        os.rename(part, target)
+        print("kept %s (%d bytes, sha256 %s)" % (target, st.st_size, want))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.SubprocessError) as e:
+        print("jobd-live-keep: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        sys.exit(1)

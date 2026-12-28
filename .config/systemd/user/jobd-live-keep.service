@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep a compressed copy of jobd's rotated live.log (jobd-live-keep)
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/jobd-live-keep
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=10min
