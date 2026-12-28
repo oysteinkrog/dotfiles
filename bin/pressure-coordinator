@@ -158,7 +158,8 @@ stall. Memory full avg10 is dropped as a pause trigger, in the enter test and
 in the leave test, while all of these hold:
   - the clock is between away_claude_from and away_claude_until (seconds
     since 1970), and they are at most 25 h apart. So the trial ends by itself,
-    and a wrong end time turns nothing on, now or later;
+    and a wrong end time turns nothing on, now or later. Or away_claude_keep
+    is 1: then there is no end time (Oystein, 2026-12-28, after the trial);
   - presence-detect says away (the override file of the fifth change);
   - MemAvailable >= away_claude_avail_gib (5), with no doubling in the leave test;
   - app.slice memory full avg10 is readable and under claude_ignore_app_full;
@@ -248,6 +249,8 @@ DEFAULTS: dict[str, float] = {
     # 2026-12-27, 0 is off): no pause from memory full until this time.
     "away_claude_from": 0,
     "away_claude_until": 0,
+    # 1 keeps the rule on with no end time (2026-12-28).
+    "away_claude_keep": 0,
     "away_claude_builds_share": 0.5,
     "away_claude_avail_gib": 5,
 }
@@ -539,8 +542,13 @@ class Coordinator:
         t_from, t_until = cfg["away_claude_from"], cfg["away_claude_until"]
         trial = (
             is_away
-            and 0 < t_from <= wall < t_until
-            and t_until - t_from <= AWAY_CLAUDE_MAX_SECS
+            and (
+                cfg["away_claude_keep"] == 1
+                or (
+                    0 < t_from <= wall < t_until
+                    and t_until - t_from <= AWAY_CLAUDE_MAX_SECS
+                )
+            )
         )
         sl_name, sl_pct = self.slice_swap()
         # Read per unit only where a pause reason can name the slice: at 90% of
@@ -1761,6 +1769,7 @@ def self_test() -> int:
             claude: float = 4.5,
             builds: float | None = 1,
             app_full: float = 0,
+            keep: int = 0,
             **w: float,
         ) -> None:
             nonlocal t0
@@ -1779,6 +1788,7 @@ def self_test() -> int:
             co.cfg["ignore_claude_stall"] = 1
             co.cfg["away_claude_from"] = t0 + start if until else 0
             co.cfg["away_claude_until"] = t0 + until if until else 0
+            co.cfg["away_claude_keep"] = keep
             # No single session carries half of the stall (some 1%).
             world_args = {"mem_full": 7, "avail_gib": 8, "sess_some": 1, **w}
             run_for(co, t0, 30, **world_args)
@@ -1792,6 +1802,11 @@ def self_test() -> int:
         together("26 h apart, in the last hour", "pause", start=-25 * 3600, until=3600)
         together("trial has not begun", "pause", start=600)
         together("somebody is here", "pause", here=True)
+        together("kept on, no window", "slow", until=0, keep=1)
+        together("kept on, the window has ended", "slow", until=-1, keep=1)
+        together("kept on, somebody is here", "pause", until=0, keep=1, here=True)
+        together("kept on, 4.5 GiB available", "pause", until=0, keep=1, avail_gib=4.5)
+        together("kept on, builds stall more", "pause", until=0, keep=1, builds=6)
         together("4.5 GiB available", "pause", avail_gib=4.5)
         together("app.slice full 5%", "pause", app_full=5)
         together("sessions carry under half", "pause", claude=3)
