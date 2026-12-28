@@ -1,0 +1,89 @@
+#!/bin/bash
+# Type a line into a terminal (hc send: it pastes, then presses Enter) only where that Enter can't
+# answer a dialog. Over a dialog, Enter picks the selected choice: Yes on a permission prompt. A
+# foreground Claude helper's (subagent's) prompt is such a dialog, and it doesn't make the
+# terminal's status "blocked", which is all hc send itself checks (manager-agentic and
+# manager-security, 2026-12-28). agent-inbox, agent-run and space-wake type through this.
+#
+#   hc-type TERMINAL TEXT          into a Claude session: only when the screen shows its input box
+#   hc-type --shell TERMINAL TEXT  into a shell: only when the shell itself waits at its prompt.
+#                                  It clears the input line (ctrl+c) first, then checks again.
+# HC_TYPE_DRY=1: check only; send no keys and no text.
+# Exit 0: typed. 1: nothing typed (why on stderr). 2: hc send failed and may have typed part.
+#
+# The Claude rule: hc says the program is Claude Code with status idle, working or done, and the
+# last line on the screen that starts with a cursor (❯ in Claude, › in Codex) is Claude's input
+# box: its cursor is ❯, no number follows it (a dialog's selected choice has one, on any choice),
+# and the box's ─── border is right above it. Codex draws its input box and its pickers alike, so a
+# › line never counts as safe. No such line, a screen or status it can't read, or any grep error:
+# nothing is typed.
+#
+# The shell rule, from the kernel rather than the screen: the terminal's own process is an
+# interactive shell (no -c, no script), its process group holds the terminal's foreground (a
+# program it runs, also one of another user under sudo, takes the foreground away), and nothing
+# runs under it in that group (pgrep must answer "none"). Background jobs don't count.
+#
+# Not covered: a dialog that opens after the check, while hc send types (hc send may also wait for
+# a person's draft first). Only hc send can close that; its maker has been asked.
+set -uo pipefail
+export LC_ALL=C.UTF-8   # ─ and ❯ are one character each in the patterns below
+SHELL_MODE=0
+[ "${1:-}" = --shell ] && { SHELL_MODE=1; shift; }
+T=${1:-}; TEXT=${2-}
+[ -n "$T" ] && [ $# -eq 2 ] || { echo "usage: hc-type [--shell] TERMINAL TEXT" >&2; exit 64; }
+no() { echo "hc-type: typed nothing into $T: $*" >&2; exit 1; }
+
+# 0 when the shell of terminal T waits at its prompt; otherwise WHY says why not.
+WHY=
+shell_ready() {
+  local pid arg stat rc
+  local -a f
+  pid=$(hc get "$T" --json 2>/dev/null | jq -er '.pid | numbers') || { WHY="can't read its program"; return 1; }
+  case $(cat "/proc/$pid/comm" 2>/dev/null) in
+    fish|bash|zsh|sh|dash) ;;
+    *) WHY="the program there is not a shell"; return 1;;
+  esac
+  # An interactive shell has only options after its name; -c or a script means it runs something.
+  while IFS= read -r -d '' arg; do
+    case $arg in
+      --*) ;;
+      -*c*) WHY="the shell runs a command"; return 1;;
+      -*) ;;
+      *) WHY="the shell runs a script"; return 1;;
+    esac
+  done < <(tail -z -n +2 "/proc/$pid/cmdline" 2>/dev/null)
+  stat=$(cat "/proc/$pid/stat" 2>/dev/null) || { WHY="can't read the shell's state"; return 1; }
+  read -r -a f <<<"${stat##*) }"   # f[2] its process group, f[5] the terminal's foreground group
+  [ "${f[2]:-0}" -gt 0 ] 2>/dev/null && [ "${f[2]}" = "${f[5]:-}" ] \
+    || { WHY="a program holds the terminal, or the shell doesn't"; return 1; }
+  pgrep -P "$pid" -g "${f[2]}" >/dev/null; rc=$?
+  [ "$rc" = 1 ] || { WHY="a program runs in the shell, or its processes can't be read"; return 1; }
+}
+
+if [ "$SHELL_MODE" = 1 ]; then
+  shell_ready || no "$WHY"
+  [ "${HC_TYPE_DRY:-}" = 1 ] && { echo "hc-type: would type into $T" >&2; exit 0; }
+  hc keys "$T" ctrl+c >/dev/null 2>&1 || no "can't clear its input line"
+  sleep 1
+  shell_ready || no "$WHY (after clearing the input line)"
+else
+  CURSOR_RE='^[^[:alnum:]❯›]*(❯|›)'
+  j=$(hc get "$T" --json 2>/dev/null) || no "can't read its status"
+  [ "$(jq -r '.status.app // empty' <<<"$j" 2>/dev/null)" = claude-code ] || no "the program there is not Claude Code"
+  st=$(jq -er '.status | if type == "object" then .state else . end | strings | select(length > 0)' <<<"$j" 2>/dev/null) \
+    || no "can't read its status"
+  case $st in idle|working|done) ;; *) no "its status is $st";; esac
+  screen=$(hc read "$T" 2>/dev/null) || no "can't read its screen"
+  hits=$(grep -nE "$CURSOR_RE" <<<"$screen") || no "no input box on the screen"
+  last=${hits##*$'\n'}
+  n=${last%%:*} line=${last#*:}
+  cur=$(grep -oE "$CURSOR_RE" <<<"$line") || no "no input box on the screen"
+  case $cur in *❯) ;; *) no "not a Claude input box (Codex or unknown)";; esac
+  grep -qE "${CURSOR_RE}[[:space:]]*[0-9]+[.)]" <<<"$line"; rc=$?
+  [ "$rc" = 1 ] || no "a dialog or question is on the screen"
+  [ "$n" -gt 1 ] || no "no input box on the screen"
+  sed -n "$((n - 1))p" <<<"$screen" | grep -qE '^[[:space:]]*─{3,}'; rc=$?
+  [ "$rc" = 0 ] || no "a list or dialog without a box is on the screen"
+fi
+[ "${HC_TYPE_DRY:-}" = 1 ] && { echo "hc-type: would type into $T" >&2; exit 0; }
+hc send "$T" "$TEXT" >/dev/null 2>&1 || { echo "hc-type: hc send to $T failed and may have typed part" >&2; exit 2; }

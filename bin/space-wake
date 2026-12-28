@@ -150,7 +150,17 @@ if [ "$SCHED" = 1 ]; then
   mark=$thawed_at
   log "no job to send: the resume prompt runs the wakeup"
 else
-  hc send "$T" "$JOB" >/dev/null || { clear_label; result "hc send failed; left running" 1; }
+  # Through hc-type: typed only when the screen shows Claude's input box, never over a dialog,
+  # where the Enter would pick its selected choice (2026-12-28).
+  # Right after a thaw the input box may not be drawn yet: look again for 30 s, never after exit 2.
+  for _ in $(seq 10); do
+    why=$("$(dirname "$(readlink -f "$0")")/hc-type" "$T" "$JOB" 2>&1 >/dev/null); rc=$?
+    [ "$rc" = 1 ] || break
+    sleep 3
+  done
+  [ "$rc" = 0 ] || { clear_label
+    [ "$rc" = 2 ] && result "hc send failed and may have typed part of the job; look before sending it again; left running" 1
+    result "job not sent (${why#hc-type: }); left running" 1; }
   log "job sent"
 fi
 

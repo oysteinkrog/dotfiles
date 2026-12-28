@@ -197,6 +197,12 @@ exec 9>"$ODIR/run.lock"
 # agent-schedule takes this lock for a moment to see if a run is going: wait for that.
 flock -w 5 9 || { echo "$(date '+%F %T') result: skipped, a run of $NAME is already going"; exit 0; }
 
+# Typing into a terminal goes through hc-type, which types only where its Enter can't answer a
+# dialog (2026-12-28): into Claude only when the screen shows its input box, into a shell only
+# when the program there is a shell with nothing running under it. When not, the log says why.
+HCTYPE=$(dirname "$(readlink -f "$0")")/hc-type
+type_claude() { local why; why=$("$HCTYPE" "$1" "$2" 2>&1 >/dev/null) && return 0; log "${why:-hc-type failed}"; return 1; }
+type_shell() { local why; why=$("$HCTYPE" --shell "$1" "$2" 2>&1 >/dev/null) && return 0; log "${why:-hc-type failed}"; return 1; }
 log() {
   local l
   l="$(date '+%F %T') $*"
@@ -455,7 +461,7 @@ if has_claude "$T"; then
       # The agent's own inbox: under its run-as user's home, not this user's (manager-rigs, 2026-12-19).
       ibox=$ODIR/inbox.md
       [ -z "$RUNAS" ] || ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
-      hc send "$T" "New inbox item for $NAME ($WHY, $(date +%H:%M)): read $ibox and handle it." >/dev/null 2>&1 \
+      type_claude "$T" "New inbox item for $NAME ($WHY, $(date +%H:%M)): read $ibox and handle it." \
         && result "a long-running Claude (not an agent-run run) is open in $T; told it instead of starting a run" 0
       result "a long-running Claude is open in $T and could not be told; run skipped" 1
     fi
@@ -465,7 +471,7 @@ if has_claude "$T"; then
       done|idle)
         ibox=$ODIR/inbox.md
         [ -z "$RUNAS" ] || ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
-        hc send "$T" "Scheduled $NAME run due (timer, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." >/dev/null 2>&1 \
+        type_claude "$T" "Scheduled $NAME run due (timer, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." \
           && result "a long-running Claude (not an agent-run run) is open and idle in $T; handed it the timer run" 0;;
     esac
     result "a long-running Claude (not an agent-run run) is open in $T; run skipped" 0
@@ -477,7 +483,7 @@ if has_claude "$T"; then
       if has_background "$(cat "$ODIR/sid" 2>/dev/null)"; then
         ibox=$ODIR/inbox.md
         [ -z "$RUNAS" ] || ibox=$(getent passwd "$RUNAS" | cut -d: -f6)/.local/share/agents/$NAME/inbox.md
-        hc send "$T" "Scheduled $NAME run due ($WHY, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." >/dev/null 2>&1 \
+        type_claude "$T" "Scheduled $NAME run due ($WHY, $(date +%H:%M)): read $ibox, then do one round of your run as your brief says." \
           && result "the last run in $T still has a background job; handed it this run" 0
         result "the last run in $T still has a background job and could not be told; run skipped" 1
       fi
@@ -495,14 +501,18 @@ L=$(as_target launch "$WHY" "$SID" "$START") && [ -n "$L" ] || result "could not
 cmd="bash $L"; [ -z "$RUNAS" ] || cmd="sudo -n -u $RUNAS -H -i bash $L"
 # Clear the shell's input line first: notices typed into a bare shell joined the launch line,
 # and job-system's runs failed 11 times in a row (2026-12-19/20). No Claude is open here now.
+# hc-type --shell clears the line with ctrl+c itself, only once the shell waits at its prompt,
+# and never while a program runs there. Give a program in the shell 90 s to end.
 for _ in $(seq 45); do shell_free "$T" && break; sleep 2; done
-hc keys "$T" ctrl+c >/dev/null 2>&1; sleep 1
-if ! hc send "$T" "$cmd" >/dev/null; then
+if ! type_shell "$T" "$cmd"; then
   # A window may have closed the old shell just as this run took it: start a new one, once.
-  [ "$(hc get "$T" --json 2>/dev/null | jq -r .state)" != live ] || result "hc send to $T failed" 1
+  # Only when hc says the terminal is gone; an answer it can't read skips the run.
+  tst=$(hc get "$T" --json 2>/dev/null | jq -r '.state // (if .error.kind == "not_found" then "gone" else empty end)')
+  case $tst in ''|live) result "could not type the start line into $T (see the line above); run skipped" 1;; esac
   log "terminal $T closed before the run started; starting a new one"
   new_terminal; status running
-  hc send "$T" "$cmd" >/dev/null || result "hc send to $T failed" 1
+  for _ in $(seq 15); do shell_free "$T" && break; sleep 2; done
+  type_shell "$T" "$cmd" || result "could not type the start line into $T (see the line above); run skipped" 1
 fi
 hc label "$T" herdr.scheduled-run= herdr.agent-run-started="$(date '+%F %H:%M')" >/dev/null 2>&1
 status running
@@ -519,7 +529,7 @@ for i in $(seq 60); do
   # user's run: its processes can be hidden here, and the line would land in a slow Claude.
   if [ "$i" = 12 ] && [ -z "$RUNAS" ] && shell_free "$T"; then
     log "nothing runs in $T after 2 min; sending the start line once more"
-    hc send "$T" "$cmd" >/dev/null 2>&1
+    type_shell "$T" "$cmd" || true
   fi
 done
 [ -n "$tr" ] || result "no Claude session $SID appeared in $T after 10 min" 1
