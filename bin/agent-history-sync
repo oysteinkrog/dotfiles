@@ -229,16 +229,24 @@ EOF
 - *
 EOF
     ;;
-    # Agent inboxes, run logs and notes. Out: dreaming (private data stays on this machine),
-    # the ee stores and other live databases, and copies of server folders.
-    agents) cat <<'EOF'
+    # Agent inboxes, run logs and notes: only the text files right inside each agent's folder,
+    # and records of removed server installs. Never dreaming (private data stays on this
+    # machine), and nothing deeper: work folders there hold builds and browser profiles.
+    # ~/.config/agents/history-skip (not in git) holds more rsync "- /folder/" lines.
+    agents) cat "$HOME/.config/agents/history-skip" 2>/dev/null; cat <<'EOF'
 - /dreaming/
-- /*/.ee/
-- *.db
-- *.db-wal
-- *.db-shm
-- *.sqlite*
-- /*/server-records/
++ /*/
++ /*/server-records/
++ /*/server-records/*
+- /*/*/
++ /*.jsonl
++ /*.log
++ /*.md
++ /*/*.jsonl
++ /*/*.log
++ /*/*.md
++ /*/*.txt
+- *
 EOF
     ;;
     # Claude Desktop: its session history only, never the app, caches or
