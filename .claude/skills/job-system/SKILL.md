@@ -194,7 +194,9 @@ desktop. Tell jobd what your job needs:
   124 past it). One at a time. It starts only when no running job holds VRAM and
   no outside program holds 256 MiB or more (the desktop and ytring.service do not
   count). After 5 minutes of waiting on jobd's own GPU jobs, new VRAM jobs stop
-  starting until it has run, but only until it has waited 30 minutes in all. While it runs, VRAM
+  starting until it has run. That holding ends 30 minutes after the job became first in line
+  (since 28 December 2026), and all gpu-alone jobs together hold for at most 2 hours a day. After
+  that, the job waits until no VRAM job runs. While it runs, VRAM
   jobs wait with a `gpu-alone:` reason. At most
   4 h of gpu-alone time per day (`job report` shows today's total). Events:
   `event=gpu-alone-start` (with `wait_secs`, `drain_secs`) and `gpu-alone-end`.
@@ -240,8 +242,10 @@ the other pool hosts, and to the home desktop. `job check` must accept the tree.
 
 **A green Wine run on mizar never replaces the Wine job in CI.** Videos, photos and most data files
 are left out of the tree there, and the tests that need them are skipped: 56 of 166 in the run of
-27 December 2026. Read how many tests were skipped, not only the exit code. Wine tests do not go
-from the queue to mizar yet.
+27 December 2026. Read how many tests were skipped, not only the exit code. Since 28 December 2026,
+17:07, jobd may send a normal or low `tools/wine/run-tests.sh` job of some monorepo test projects
+to mizar (the list is `PROJECTS` in `jobd/wine_rule.py`), one at a time and not at night. A failed one runs again at the
+office, and that run counts. Set `JOB_LOCAL=1` to keep yours at the office.
 
 **Only the log and the exit code come back,** and the `.trx` files of a direct `dotnet test`.
 Everything else that the job writes stays on the other machine: a Wine run's reports in
