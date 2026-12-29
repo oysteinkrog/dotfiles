@@ -546,6 +546,25 @@ These rules hold whether or not a skill is loaded:
   Pull the strongest model in for the decision, not for the whole job, and keep its brief
   small. Do not reintroduce a `CLAUDE_CODE_SUBAGENT_MODEL` env pin: it silently forces one
   model everywhere and breaks per-call overrides.
+- **Use Astra much more, for reviews and for real work.** Oystein, 2026-12-29: "I feel like we're
+  not really using enough Astra tokens, and it's very valuable to have like a second opinion".
+  That day the two OpenAI accounts stood at 8% and 9% of their week, and five Claude accounts at
+  90% or more. This is for every session that is not Codex, always through `astra-ask`:
+  - **Review before you commit or hand over** a change to logic of more than about 20 lines, and
+    any change that deletes, stops, deploys, moves data or guards something, whatever its size.
+    Fix what is right. After a NO, let Astra read the new version once more. Notes, state files,
+    typing errors and a change that was already reviewed need none.
+  - **Ask when you are stuck.** After about 30 minutes without the cause of a fault, or before you
+    choose a design, send the facts you have. For a decision, ask Opus too, as in the table above.
+  - **Give Astra work that fits in text:** a function with its tests, a script, a list of test
+    cases, the reading of a log extract, a second way to solve the same problem. Paste the files
+    and say what done means. Ask for a unified diff or a whole file as the answer. You apply it,
+    run the tests and own the result.
+  - **Say it in your report:** one line on what Astra found or made, or why you did not ask.
+  - **Not yet:** Codex with its own tools in place of a Claude lane. Its sessions have no command
+    guard (dcg) today. manager-agentic tests that first.
+  - The limits stay: one prompt of about 60k tokens, effort `medium`, never a whole repo, no data
+    that may not leave its place. Stop when both accounts are past 70% of their week.
 - **Review a change once, not once per branch.** A backport or cherry-pick of a change
   that was already reviewed gets no second Astra, Fable or Opus review when its diff is
   the same. Check it mechanically: `git show <orig> | git patch-id --stable` and the same
