@@ -1,21 +1,22 @@
 ---
 name: update-profile-picture
-description: Change Oystein's profile picture everywhere at once (home and office desktop login and lock screens, GitHub, X, work Slack, Google account), check each place, and keep the old pictures so they can be put back. Use when Oystein says "set this as my profile picture", "update my profile picture everywhere", "change my avatar", names a picture for GitHub, X or Twitter, Slack, Google or the login screen, or wants the old picture back.
+description: Change Oystein's profile picture everywhere at once (home and office desktop login and lock screens, GitHub, X, LinkedIn, work Slack, Google account), check each place, and keep the old pictures so they can be put back. Use when Oystein says "set this as my profile picture", "update my profile picture everywhere", "change my avatar", names a picture for GitHub, X or Twitter, LinkedIn, Slack, Google or the login screen, or wants the old picture back.
 ---
 
 # Update the profile picture everywhere
 
-Every step here was done on 2026-12-27 (X on 2026-12-29), except where it says otherwise.
+Every step here was done on 2026-12-27 (X and LinkedIn on 2026-12-29), except where it says otherwise.
 
 | Place | How | Who |
 |---|---|---|
 | Home and office desktop | `~/.face` and AccountsService | agent |
 | GitHub | Chrome, `github.com/settings/profile` | agent |
 | X (`@oysteinkrog`) | Chrome, `x.com/settings/profile` | agent |
+| LinkedIn | Chrome, `linkedin.com/in/me/` | agent |
 | Work Slack | the Slack desktop app, or Chrome if it is signed in | agent, after Oystein signs in |
 | Google | Chrome, `myaccount.google.com/personal-info` | easiest for Oystein |
 
-Not done yet: any other site. If Oystein says "everywhere", do these five and ask in one
+Not done yet: any other site. If Oystein says "everywhere", do these six and ask in one
 question whether there are more. When you add one, add it to the table.
 
 ## Before you change anything
@@ -29,6 +30,7 @@ question whether there are more. When you add one, add it to the table.
    - Desktop: copy `~/.face` from each machine.
    - GitHub: `https://avatars.githubusercontent.com/<login>?s=460`
    - X: the `pbs.twimg.com/profile_images/...` image on the page, without the size (`_200x200`) in the name
+   - LinkedIn: the "Profile image" in the photo window, with the whole address (it needs the part after `?`)
    - Slack: `profile.image_original` from `users.info`
    - Google: the `lh3.googleusercontent.com/a/...` image on the page, with the size at the end
      changed to `=s0`
@@ -109,6 +111,28 @@ Load `claude-in-chrome`.
 Do not use "Edit Photo" (Imagine): that is X's own AI editor.
 
 Check: open `https://x.com/oysteinkrog`. The picture is new, and its address has a new number.
+
+## LinkedIn
+
+Uses the work picture. Load `claude-in-chrome`.
+
+1. Open `https://www.linkedin.com/in/me/`, click the profile photo, and then "Update".
+2. There is no file input until you press "Upload photo", and that opens a file window that you cannot
+   see. So run this in the page first. It keeps the input on the page and opens no window:
+
+   ```js
+   const c = HTMLInputElement.prototype.click;
+   HTMLInputElement.prototype.click = function () {
+     if (this.type !== 'file') return c.call(this);
+     this.setAttribute('aria-label', 'captured photo file input');
+     if (!this.isConnected) document.body.appendChild(this);
+   };
+   ```
+
+3. Press "Upload photo", get the input with `find`, and use `file_upload`.
+4. Look at the crop and press "Save changes".
+
+Check: the profile shows the new photo, and `recent-activity/all/` shows no post about it.
 
 ## Work Slack
 
