@@ -1,0 +1,10 @@
+[Unit]
+Description=Run session-leftovers once a day
+
+[Timer]
+OnCalendar=*-*-* 10:20:00
+RandomizedDelaySec=120
+Persistent=false
+
+[Install]
+WantedBy=timers.target

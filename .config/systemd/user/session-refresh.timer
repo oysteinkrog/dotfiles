@@ -1,0 +1,10 @@
+[Unit]
+Description=Run session-refresh twice an hour by day
+
+[Timer]
+OnCalendar=*-*-* 08..21:05,35:00
+RandomizedDelaySec=60
+Persistent=false
+
+[Install]
+WantedBy=timers.target

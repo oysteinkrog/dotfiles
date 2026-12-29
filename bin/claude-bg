@@ -211,6 +211,23 @@ def command_ok(words):
         if w0 == "timeout" and rest:
             rest = rest[1:]  # the duration
         return command_ok(rest)
+    if "/" in words[0] and os.path.dirname(words[0]) not in ("/bin", "/usr/bin", "/usr/local/bin"):
+        # ./test is some program, not the test of the shell. Our own tools are judged by name below.
+        if w0 in READ_ONLY:
+            return False, f"runs {words[0]}"
+    if w0 == "env":
+        rest = words[1:]
+        while rest and (rest[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", rest[0])):
+            if rest[0] in ("-u", "--unset", "-C", "--chdir"):
+                rest = rest[1:]
+            elif rest[0].startswith(("-S", "--split-string")):
+                return False, "env -S runs a command"
+            rest = rest[1:]
+        return command_ok(rest)
+    if w0 == "command":
+        return (True, "") if words[1:2] in (["-v"], ["-V"]) else command_ok([w for w in words[1:] if w != "-p"])
+    if w0 == "sort" and any(re.match(r"-[a-zA-Z]*o", a) or a.startswith("--output") for a in words[1:]):
+        return False, "sort writes a file"
     if w0 in READ_ONLY:
         return True, ""
     if w0 in SHELLS:
@@ -220,7 +237,7 @@ def command_ok(words):
         return False, f"runs {w0}" + (f" {words[1]}" if len(words) > 1 else "")
     if w0 in SED_AWK:
         if any(
-            a == "-i" or a.startswith("-i") or a.startswith("--in-place")
+            re.match(r"-[a-zA-Z]*i", a) or a.startswith("--in-place")
             for a in words[1:]
         ) or (w0 != "sed" and any("system(" in a or "print >" in a for a in words[1:])):
             return False, f"{w0} writes"
@@ -238,6 +255,10 @@ def command_ok(words):
                 "-X",
                 "--exec",
                 "--exec-batch",
+                "-fprint",
+                "-fprint0",
+                "-fprintf",
+                "-fls",
             )
             for a in words[1:]
         ):
@@ -255,9 +276,14 @@ def command_ok(words):
             ):
                 return False, f"git {rest[0]} with arguments"
             if rest[0] in ("branch", "tag") and any(
-                a in ("-d", "-D", "-m", "-M", "-f", "--delete") for a in rest[1:]
+                re.match(r"-[a-zA-Z]*[dDmMcCfu]", a) or a.startswith(("--delete", "--move", "--copy", "--force", "--set-", "--unset-", "--edit"))
+                for a in rest[1:]
             ):
                 return False, f"git {rest[0]} changes refs"
+            if rest[0] == "config" and not any(a.startswith(("--get", "--list")) or a == "-l" for a in rest[1:]):
+                return False, "git config may write"
+            if any(a.startswith("--output") for a in rest[1:]):
+                return False, f"git {rest[0]} writes a file"
             return True, ""
         return False, f"git {rest[0] if rest else ''}".strip()
     if w0 == "job":

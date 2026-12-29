@@ -1,0 +1,10 @@
+[Unit]
+Description=Restart old or large Claude sessions that are quiet, so they give memory back (session-refresh auto)
+
+[Service]
+Type=oneshot
+Slice=background.slice
+Nice=10
+TimeoutStartSec=30min
+Environment=PATH=%h/bin:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/bin/session-refresh auto

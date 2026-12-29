@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""session-leftovers: find old background programs of agent sessions, and ask the sessions to
+clean up.
+
+Oystein, 2026-12-29: "the old sessions accumulate dead stuff by both agents and tasks and shells.
+I think it would make sense to create an automation".
+
+  session-leftovers scan        show what is there; changes nothing
+  session-leftovers run         ask each live session once per item (the timer runs this)
+  session-leftovers report [N]  the counts of the last N runs, to see what keeps coming back
+
+It never stops a program. Three review rounds showed that a tool can't tell for sure that a program
+of somebody else is dead, and on the first day every dead log watcher belonged to a session that was
+resumed later. The session knows, so it is asked. What has no live session is in the report as
+"without a session", for a person or manager-agentic to look at.
+
+It looks at two kinds: what a live session holds (endless waits after 24 hours, other work after
+48), and what a tool call started and hangs under systemd now, after 24 hours.
+A session on ~/.config/session-refresh.skip is not touched, asked or shown.
+A command line can hold a key, so messages and logs name only the programs, never the arguments.
+
+State: ~/.local/state/session-leftovers (log.jsonl, asked.json).
+"""
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import time
+
+H = os.path.expanduser("~")
+STATE = os.environ.get("SESSION_LEFTOVERS_STATE", f"{H}/.local/state/session-leftovers")
+BIN = os.path.dirname(os.path.realpath(__file__))
+DEAD_H, WAIT_H, WORK_H = 24, 24, 48
+SPACES = {}
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), f"{BIN}/{name}")
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+BG, SR = load("claude-bg"), load("session-refresh")
+
+
+def env_of(pid):
+    try:
+        with open(f"/proc/{pid}/environ", errors="replace") as f:
+            return dict(x.split("=", 1) for x in f.read().split("\0") if "=" in x)
+    except OSError:
+        return {}
+
+
+def hours(x):
+    with open("/proc/uptime") as f:
+        up = float(f.read().split()[0])
+    return (up - int(x["start"]) / os.sysconf("SC_CLK_TCK")) / 3600
+
+
+def space_of(term):
+    if term and term not in SPACES:
+        try:
+            SPACES[term] = json.loads(SR.run("hc", "get", term, "--json")[1])["labels"].get("herdr.space", "")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            SPACES[term] = ""
+    return SPACES.get(term, "")
+
+
+def programs(procs, kids, root):
+    """The names of the programs in this tree, without arguments."""
+    return ", ".join(dict.fromkeys(procs[p]["comm"] for p in [root, *BG.tree(kids, root)]))[:120]
+
+
+def item(procs, kids, pid):
+    return {"pid": pid, "start": procs[pid]["start"], "hours": round(hours(procs[pid])), "what": programs(procs, kids, pid)}
+
+
+def orphans(procs, kids, skips):
+    """What a tool call started and hangs under systemd now: [(session, item)]."""
+    out = []
+    claudes = {int(n) for f in glob.glob(f"{BG.SESSIONS}/*.json") if (n := os.path.basename(f)[:-5]).isdigit()}
+    for p, x in procs.items():
+        parent = procs.get(x["ppid"])
+        if not parent or parent["comm"] != "systemd" or hours(x) < DEAD_H:
+            continue
+        env = env_of(p)  # empty for a process of another user
+        sid = env.get("CLAUDE_CODE_SESSION_ID", "")
+        if claudes & {p, *BG.tree(kids, p)}:
+            continue  # it holds a live Claude, for example a terminal server that a tool call started
+        if sid and not SR.on_skip(skips, sid, space_of(env.get("HC_TERMINAL_ID", ""))):
+            out.append((sid, item(procs, kids, p)))
+    return out
+
+
+def live_sessions(procs, skips):
+    """The sessions that may be shown and asked: {sid: (name, pid)}."""
+    out = {}
+    for f in glob.glob(f"{SR.PERSIST}/*.json"):
+        d = BG.load_json(f) or {}
+        pid, sid, term = d.get("pid"), d.get("session_id") or "", (d.get("hc") or {}).get("terminal") or ""
+        if pid not in procs or not sid or SR.runs_now(pid) != sid:
+            continue
+        if space_of(term) and not SR.on_skip(skips, sid, space_of(term)):
+            out[sid] = (d.get("name") or "", pid)
+    return out
+
+
+def held(procs, kids, sessions):
+    """Old shells that a live session still holds: [(session, item)]."""
+    out = []
+    for sid, (_, pid) in sessions.items():
+        r = BG.report(pid, sid)
+        for kind, limit in (("waiters", WAIT_H), ("real", WORK_H)):
+            for i in r[kind]:
+                if i.get("pid") in procs and hours(procs[i["pid"]]) >= limit:
+                    out.append((sid, item(procs, kids, i["pid"])))
+    return out
+
+
+def message(items):
+    lines = [f"- pid {i['pid']}, {i['hours']} hours: {i['what']}" for i in items]
+    return (
+        "Old background programs of your session (session-leftovers, daily, asked once per item):\n" + "\n".join(lines) +
+        "\nLook at each one with `ps -o pid,lstart,comm -p PID` and `readlink /proc/PID/cwd`. Do not print its arguments, they can "
+        "hold a key. At your next pause, stop those that are yours and whose reason "
+        "is gone, with TaskStop, or by exact pid when no task holds it. Leave what you still need. Delete no output file. For "
+        "later: put a time limit on each wait. If your whole session only waits, hold no shell: schedule its next wake-up "
+        "(ScheduleWakeup or CronCreate) and end the turn. No answer needed.")
+
+
+def report(n):
+    try:
+        with open(f"{STATE}/log.jsonl") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        rows = []
+    for r in rows[-n:]:
+        print(f"{r['when']}  {r['old']} old programs, {len(r['asked'])} sessions asked about {sum(r['asked'].values())}, "
+              f"{len(r['nobody'])} without a session")
+        for i in r["nobody"]:
+            print(f"    pid {i['pid']}, {i['hours']} h: {i['what']}")
+
+
+def main(a):
+    os.umask(0o077)
+    cmd = a[0] if a else ""
+    if cmd == "report":
+        report(int(a[1]) if len(a) > 1 else 14)
+        return 0
+    if cmd not in ("scan", "run"):
+        print(__doc__)
+        return 64
+    missing = [c for c in ("hc", "agent-inbox") if not shutil.which(c)]
+    if missing:
+        print(f"session-leftovers: not on PATH: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    try:
+        skips = SR.skip_list()
+    except OSError as e:
+        print(f"session-leftovers: no skip list, so nothing is done ({e})", file=sys.stderr)
+        return 1
+    procs = BG.read_procs()
+    kids = BG.children(procs)
+    sessions = live_sessions(procs, skips)
+    by, nobody = {}, []
+    for sid, i in held(procs, kids, sessions) + orphans(procs, kids, skips):
+        if sid in sessions and sessions[sid][0]:
+            by.setdefault(sid, []).append(i)
+        else:
+            nobody.append(i)
+    if cmd == "scan":
+        for sid, items in by.items():
+            print(f"{sessions[sid][0]} ({sid[:8]}):")
+            for i in items:
+                print(f"    pid {i['pid']}, {i['hours']} h: {i['what']}")
+        print(f"without a session: {len(nobody)}")
+        for i in nobody:
+            print(f"    pid {i['pid']}, {i['hours']} h: {i['what']}")
+        return 0
+    os.makedirs(STATE, exist_ok=True)
+    seen = BG.load_json(f"{STATE}/asked.json") or {}
+    asked = {}
+    for sid, items in by.items():
+        new = [i for i in items if f"{i['pid']}:{i['start']}" not in seen][:12]  # the rest comes in the next runs
+        if not new:
+            continue
+        # Marked before the send: a message that hangs may have arrived, and is not sent again.
+        seen.update({f"{i['pid']}:{i['start']}": int(time.time()) for i in new})
+        with open(f"{STATE}/asked.new", "w") as f:
+            json.dump(seen, f)
+        os.replace(f"{STATE}/asked.new", f"{STATE}/asked.json")
+        name = sessions[sid][0]
+        if SR.run("agent-inbox", name, message(new), "--from", "session-leftovers")[0] == 0:
+            asked[name] = asked.get(name, 0) + len(new)
+    with open(f"{STATE}/log.jsonl", "a") as f:
+        f.write(json.dumps({"when": time.strftime("%F %H:%M"), "old": len(nobody) + sum(map(len, by.values())), "asked": asked,
+                            "nobody": nobody}, ensure_ascii=False) + "\n")
+    report(1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

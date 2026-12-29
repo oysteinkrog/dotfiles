@@ -1,0 +1,10 @@
+[Unit]
+Description=Stop dead log watchers of ended Claude sessions, and ask sessions about old background programs
+
+[Service]
+Type=oneshot
+Slice=background.slice
+Nice=10
+TimeoutStartSec=15min
+Environment=PATH=%h/bin:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/bin/session-leftovers run

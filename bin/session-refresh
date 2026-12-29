@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+"""session-refresh: restart old or large Claude Code sessions, so they give their memory back.
+
+Oystein, 2026-12-29: "restart them, but of course have them shut down gracefully first and then
+restart them. No rush". Measured that day: a session starts at about 200 MB and grows with age, to
+1 to 2.5 GB after a week. A restart keeps the whole conversation.
+
+  session-refresh list [--all]        each session: memory, age, and what would happen to it now
+  session-refresh one TERMINAL        restart this one, if it is quiet now
+  session-refresh auto [--dry-run]    restart what is due, one at a time (the timer runs this)
+  session-refresh log [N]             the last N results
+  session-refresh quiet MODE TERM SID PID   exit 0 while it is still quiet (freeze.sh asks this)
+
+It freezes and thaws the session's space with freeze.sh. Claude ends cleanly, and the same session
+comes back with --resume. A /goal, a /loop wakeup and session crons come back too. freeze.sh refuses
+when a turn, a question, a background shell or a subagent is open. This tool never forces it, and
+a Claude that does not end by itself is not killed. A freeze lets go of shells and hooks that only
+wait. They would not come back after a restart, and the session would never wake, so here an open
+wait counts as work.
+
+Due: open for 48 hours or more, or over 800 MB after at least 6 hours. A session with a very long
+conversation is large right after a restart too, so one that was restarted before is due only when
+it has grown by 300 MB since then.
+Not touched, also when due:
+  - a turn is running, a question is open, or the last turn ended under 2 minutes ago
+  - the person wrote in it in the last 30 minutes, or text stands in its input box
+  - its space has another program than Claude and shells
+  - a label herdr.nofreeze=1 or herdr.norefresh=1, or it was restarted under 24 hours ago
+  - it stands in ~/.config/session-refresh.skip (the start of a session or space id per line,
+    # comments). Without an id there nothing is restarted.
+  - between 22:30 and 07:30
+
+State: ~/.local/state/session-refresh/log.jsonl. `pending.json` there names the session that is
+being restarted. When a session does not come back, or a run was cut off, the file `stopped` is
+made there and nothing more is restarted until a person or a manager removes it.
+"""
+import collections
+import datetime
+import fcntl
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+H = os.path.expanduser("~")
+FREEZE = f"{H}/.config/herdr-app/mods/helm/bin/freeze.sh"
+PERSIST = f"{H}/.local/state/claude-persist/sessions"
+STATE = os.environ.get("SESSION_REFRESH_STATE", f"{H}/.local/state/session-refresh")
+SKIP = os.environ.get("SESSION_REFRESH_SKIP", f"{H}/.config/session-refresh.skip")
+OLD_H, BIG_MB, MIN_H, GROWN_MB, QUIET_S, TYPED_S, AGAIN_H = 48, 800, 6, 300, 120, 1800, 24
+AUTO_MAX = 4
+TERM_WAIT = 90  # seconds that a Claude gets to end by itself
+
+
+def run(*a, timeout=60):
+    try:
+        r = subprocess.run(a, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 99, "", type(e).__name__
+
+
+def skip_list(path=None):
+    """The ids that are never touched. No file, an empty one, or one that can't be read stops everything."""
+    with open(path or SKIP) as f:
+        ids = [x for x in (line.split("#")[0].strip() for line in f) if x]
+    if not ids:
+        raise OSError(f"no id in {path or SKIP}")
+    return ids
+
+
+def on_skip(skips, *ids):
+    return any(i and i.startswith(x) for x in skips for i in ids)
+
+
+def runs_now(pid):
+    """The session id that this Claude has open now (it changes with /clear and /resume)."""
+    try:
+        with open(f"{H}/.claude/sessions/{pid}.json") as f:
+            return json.load(f).get("sessionId") or ""
+    except (OSError, ValueError):
+        return ""
+
+
+def proc(pid):
+    """(hours since its start, memory in MB with swap) or None."""
+    try:
+        s = open(f"/proc/{pid}/stat").read()
+        start = int(s[s.rindex(")") + 2 :].split()[19]) / os.sysconf("SC_CLK_TCK")
+        up = float(open("/proc/uptime").read().split()[0])
+        r = open(f"/proc/{pid}/smaps_rollup").read()
+        mb = sum(int(re.search(rf"^{k}:\s+(\d+)", r, re.M)[1]) for k in ("Pss_Anon", "SwapPss")) / 1024
+        return (up - start) / 3600, mb
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def stamp(t):
+    return datetime.datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
+
+
+def recent_lines(path, since):
+    """The transcript lines from `since` on, or None when that can't be established."""
+    size, n = os.path.getsize(path), 400_000
+    while True:
+        with open(path, "rb") as f:
+            f.seek(max(0, size - n))
+            lines = f.read().split(b"\n")
+        if n >= size:
+            return lines
+        # The first line is cut. The first whole line with a time tells how far back this goes.
+        for line in lines[1:]:
+            m = re.search(rb'"timestamp": ?"([^"]+)"', line)
+            if m:
+                if stamp(m[1].decode()) < since:
+                    return lines
+                break
+        if n >= 100_000_000:
+            return None
+        n *= 4
+
+
+def last_typed(lines):
+    """Epoch of the person's newest own message in these transcript lines, or 0."""
+    best = 0
+    for line in lines:
+        if b'"human"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        a = d.get("attachment") if isinstance(d.get("attachment"), dict) else {}
+        o = d.get("origin") or a.get("origin")
+        if not isinstance(o, dict) or o.get("kind") != "human":
+            continue
+        t = a.get("prompt") or (d.get("message") or {}).get("content") or ""
+        if isinstance(t, list):
+            t = " ".join(x.get("text", "") for x in t if isinstance(x, dict))
+        # Notices that agents type look like the person's words here.
+        if str(t).lstrip().startswith(("<hc ", "New inbox item", "New urgent inbox item")):
+            continue
+        try:
+            best = max(best, stamp(d["timestamp"]))
+        except (KeyError, ValueError):
+            pass
+    return best
+
+
+def box_text(screen):
+    """The text in Claude's input box; "" when it is empty, None when no box is on the screen."""
+    rows = screen.split("\n")
+    for i in range(len(rows) - 1, 0, -1):
+        m = re.match(r"^\s*❯(.*)$", rows[i])
+        if not m:
+            continue
+        # The upper border may end in the session's name. The lower one is a plain line.
+        if not re.match(r"^\s*─{20,}", rows[i - 1]) or re.match(r"\s*\d+[.)]", m[1]):
+            return None
+        # The box can hold several lines: all of them, down to its lower border.
+        text = [m[1]]
+        for row in rows[i + 1 :]:
+            if re.match(r"^\s*─{20,}\s*$", row):
+                return " ".join(" ".join(text).replace("\u00a0", " ").split())
+            text.append(row)
+        return None
+    return None
+
+
+def decide(s, now, hour_min, skips, manual=False):
+    """Why this session is left alone now, or "" when it may be restarted. Pure, for the tests.
+    manual: somebody named this one terminal. Then age, night, herdr.nofreeze and what was typed
+    before do not count. Open work, a wait, a question and text in the box always do."""
+    if on_skip(skips, s["sid"], s["now_sid"], s["space"]):
+        return "on the skip list"
+    if s["double"]:
+        return "two records for one session or terminal"
+    if s["now_sid"] != s["sid"]:
+        return "another conversation is open there now"
+    if not s["space"]:
+        return "in no space"
+    if s["norefresh"] or (s["nofreeze"] and not manual):
+        return "protected by a label"
+    if not manual:
+        if not (s["hours"] >= OLD_H or (s["mb"] >= BIG_MB and s["hours"] >= MIN_H)):
+            return "not due"
+        if hour_min >= (22, 30) or hour_min < (7, 30):
+            return "night"
+        if now - s["refreshed"] < AGAIN_H * 3600:
+            return "restarted a short time ago"
+        if s["floor"] and s["mb"] < s["floor"] + GROWN_MB:
+            return "not due"
+    if s["state"] not in ("idle", "done"):
+        return f"busy ({s['state']})"
+    if s["waits"]:
+        return "it waits for something in the background"
+    if now - s["last"] < QUIET_S:
+        return "its last turn ended just now"
+    if now - s["typed"] < TYPED_S and not manual:
+        return "the person wrote in it a short time ago"
+    if s["box"] is None:
+        return "no input box on its screen"
+    if s["box"]:
+        return "text in its input box"
+    return ""
+
+
+def log_rows():
+    try:
+        with open(f"{STATE}/log.jsonl") as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def sessions():
+    done = {r["sid"]: r for r in log_rows() if r.get("ok")}
+    out = []
+    for f in glob.glob(f"{PERSIST}/*.json"):
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        p = proc(d.get("pid"))
+        term = (d.get("hc") or {}).get("terminal")
+        if not p or not term:
+            continue
+        sid = d.get("session_id") or os.path.basename(f).split("@")[0]
+        old = done.get(sid) or {}
+        out.append({"sid": sid, "term": term, "name": d.get("name") or "", "pid": d["pid"], "hours": p[0], "mb": p[1],
+                    "tr": d.get("transcript") or "", "refreshed": old.get("at", 0), "floor": old.get("mb_after", 0)})
+    n = collections.Counter(x for s in out for x in (s["sid"], s["term"]))
+    for s in out:
+        s["double"] = n[s["sid"]] > 1 or n[s["term"]] > 1
+    return sorted(out, key=lambda s: -s["mb"])
+
+
+def look(s, skips):
+    """Fill in what changes from minute to minute. A session on the skip list is not opened at all.
+    What can't be read counts as busy."""
+    s.update(space="", nofreeze=False, norefresh=False, state="unknown", last=time.time(), typed=time.time(),
+             box=None, waits=True, now_sid=runs_now(s["pid"]))
+    if on_skip(skips, s["sid"], s["now_sid"]) or s["now_sid"] != s["sid"]:
+        return s
+    rc, o, _ = run("hc", "get", s["term"], "--json")
+    try:
+        g = json.loads(o) if rc == 0 else {}
+    except ValueError:
+        g = {}
+    lab = g.get("labels") or {}
+    st = g.get("status")
+    s.update(space=lab.get("herdr.space", ""), nofreeze=lab.get("herdr.nofreeze") == "1",
+             norefresh=lab.get("herdr.norefresh") == "1",
+             state=(st.get("state") if isinstance(st, dict) else st) or "unknown")
+    if not s["space"] or on_skip(skips, s["space"]):
+        return s
+    try:
+        s["last"] = os.path.getmtime(s["tr"])
+        lines = recent_lines(s["tr"], time.time() - TYPED_S)
+        s["typed"] = last_typed(lines) if lines is not None else time.time()
+    except (OSError, ValueError):
+        pass
+    rc, o, _ = run("claude-bg", "--pid", str(s["pid"]), "--session", s["sid"], "--json")
+    try:
+        bg = json.loads(o)
+        s["waits"] = rc != 0 or bool(bg["waiters"] or bg["real"])
+    except (ValueError, KeyError, TypeError):
+        pass
+    rc, o, _ = run("hc", "read", s["term"])
+    s["box"] = box_text(o) if rc == 0 else None
+    # The state again, last: a turn may have started while the rest was read.
+    rc, o, _ = run("hc", "get", s["term"], "--json")
+    try:
+        st = json.loads(o).get("status")
+        s["state"] = (st.get("state") if isinstance(st, dict) else st) or "unknown"
+    except (ValueError, AttributeError):
+        s["state"] = "unknown"
+    return s
+
+
+def parse(out):
+    """freeze.sh prints a plan over many lines, and a result as one last line."""
+    try:
+        return json.loads(out)
+    except ValueError:
+        return json.loads(out.strip().split("\n")[-1])
+
+
+def freeze_json(*a, timeout=60, check=""):
+    """Run freeze.sh. {"broke": ...} means that it was cut off or said nothing we can read."""
+    env = {**os.environ, "FREEZE_COMPACT": "0", "FREEZE_FORCE": "0", "FREEZE_TERM_WAIT": str(TERM_WAIT),
+           "FREEZE_GRACEFUL": "1", "FREEZE_PRECHECK": check}
+    try:
+        return parse(subprocess.run(["bash", FREEZE, *a], capture_output=True, text=True, timeout=timeout, env=env).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return {"broke": type(e).__name__}
+
+
+def with_sid(sid):
+    """The live Claude processes that have this session open: {pid: start in epoch seconds}."""
+    out = {}
+    for f in glob.glob(f"{H}/.claude/sessions/*.json"):
+        pid = os.path.basename(f)[:-5]
+        p = proc(pid) if pid.isdigit() and runs_now(pid) == sid else None
+        if p:
+            out[int(pid)] = time.time() - p[0] * 3600
+    return out
+
+
+def came_back(sid, space, since, secs=120):
+    """(memory in MB, "") of the one new process for this session, or (None, why)."""
+    end, why = time.time() + secs, "no new process after the thaw"
+    while time.time() < end:
+        time.sleep(3)
+        live = with_sid(sid)
+        if len(live) > 1:
+            return None, f"{len(live)} processes have this session open: {sorted(live)}"
+        for pid, start in live.items():
+            if start < since - 2:
+                return None, f"the old process {pid} still runs"
+            why = f"process {pid} shows no input box"
+            t = [t for t in freeze_json("plan", space).get("terminals") or [] if str(t.get("claude_pid")) == str(pid)]
+            if t and box_text(run("hc", "read", t[0]["address"])[1]) is not None:
+                time.sleep(8)
+                p = proc(pid)
+                if not p or list(with_sid(sid)) != [pid]:
+                    return None, f"process {pid} ended again, or a second one has this session open"
+                return p[1], ""
+    return None, why
+
+
+def frozen_by_us(space, sid, since):
+    """After a freeze that was cut off: does its record hold just this session, and is it new?"""
+    p = f"{H}/.local/state/space-freeze/{space}.json"
+    try:
+        with open(p) as f:
+            held = [t.get("session") for t in json.load(f)["terminals"]]
+        return held == [sid] and os.path.getmtime(p) >= since
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def refresh(s, mode):
+    """Restart one quiet session. Returns the row for the log."""
+    row = {"at": time.time(), "when": time.strftime("%F %H:%M:%S"), "sid": s["sid"], "name": s["name"],
+           "space": s["space"], "hours": round(s["hours"]), "mb_before": round(s["mb"]), "ok": False}
+    plan = freeze_json("plan", s["space"])
+    busy = [t for t in plan.get("terminals") or [] if t.get("kind") != "shell"]
+    if len(busy) != 1 or busy[0].get("kind") != "claude":
+        return {**row, "left": "its space holds something else than this one Claude"}
+    if str(busy[0].get("claude_pid")) != str(s["pid"]) or busy[0].get("session") != s["sid"]:
+        return {**row, "left": "another Claude runs in its space now"}
+    if list(with_sid(s["sid"])) != [int(s["pid"])]:
+        return {**row, "left": "this session is open in another process too"}
+    # On disk before the stop: the session, and how to start it by hand.
+    save_pending({**row, "plan": plan})
+    me = shlex.quote(os.path.realpath(__file__))
+    check = f"python3 {me} quiet {mode} {shlex.quote(s['term'])} {shlex.quote(s['sid'])} {s['pid']}"
+    f = freeze_json("freeze", s["space"], s["name"] or s["term"], timeout=TERM_WAIT + 150, check=check)
+    if f.get("error"):
+        # "Left alone" only when freeze.sh says that it stopped nothing. A Claude that still runs
+        # after a TERM may end a moment later, and then somebody has to start it again.
+        if f.get("untouched") is True:
+            return {**row, "left": str(f["error"])[:300]}
+        return {**row, "failed": f"freeze: {str(f['error'])[:300]}"}
+    ours = f.get("frozen") == 1 and not f.get("failed")
+    if not ours and not (f.get("broke") and frozen_by_us(s["space"], s["sid"], row["at"])):
+        return {**row, "failed": f"freeze: {json.dumps(f)[:300]}"}
+    if with_sid(s["sid"]):
+        return {**row, "failed": "the old process still runs after the freeze"}
+    t = freeze_json("thaw", s["space"], timeout=300)
+    if t.get("thawed") != 1 or t.get("left") or t.get("errors"):
+        return {**row, "failed": f"freeze: {json.dumps(f)[:150]} thaw: {json.dumps(t)[:200]}"}
+    mb, why = came_back(s["sid"], s["space"], row["at"])
+    if mb is None:
+        return {**row, "failed": why}
+    return {**row, "ok": True, "mb_after": round(mb)}
+
+
+def save_pending(data):
+    with open(f"{STATE}/pending.new", "w") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f"{STATE}/pending.new", f"{STATE}/pending.json")
+
+
+def write(row):
+    with open(f"{STATE}/log.jsonl", "a") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    if not row.get("failed"):
+        if os.path.exists(f"{STATE}/pending.json"):
+            os.remove(f"{STATE}/pending.json")
+        return
+    with open(f"{STATE}/stopped", "w") as f:
+        f.write(f"{row['when']} {row['name']} {row['space']} {row['sid']}: {row['failed']}\n")
+    with open(f"{STATE}/untold", "w") as f:
+        json.dump({k: row.get(k) for k in ("name", "space", "sid", "failed")}, f)
+    tell()
+
+
+def tell():
+    """Raise the alarm. The file `untold` stays until it is delivered, and every run tries again."""
+    try:
+        with open(f"{STATE}/untold") as f:
+            row = json.load(f)
+    except FileNotFoundError:
+        return
+    who = "manager-home" if "home" in os.uname().nodename else "manager-office"
+    rc, _, _ = run(
+        "agent-inbox", who,
+        f"session-refresh STOPPED ITSELF. {row['name']} (space {row['space']}, session {row['sid']}): {row['failed']}. "
+        "First look if a live Claude has that session open (~/.claude/sessions/*.json). Only if none has: freeze.sh list, "
+        f"then thaw. {STATE}/pending.json holds the command to start it by hand. When the session is right again, remove "
+        f"pending.json and then stopped in {STATE}.",
+        "--from", "session-refresh", "--urgent")
+    if rc:
+        print(f"session-refresh: could not tell {who}, the next run tries again", file=sys.stderr)
+    else:
+        os.remove(f"{STATE}/untold")
+
+
+def cut_off():
+    """True when an earlier restart failed or was cut off. Needs no other tool, so it comes first."""
+    if os.path.exists(f"{STATE}/stopped"):
+        print(f"session-refresh: stopped, see {STATE}/stopped")
+        tell()
+        return True
+    if not os.path.exists(f"{STATE}/pending.json"):
+        return False
+    try:
+        with open(f"{STATE}/pending.json") as f:
+            old = json.load(f)
+        old.pop("plan", None)
+    except (OSError, ValueError):
+        old = {}
+    write({"when": time.strftime("%F %H:%M:%S"), "name": "?", "space": "?", "sid": "?", "ok": False, **old,
+           "failed": "the last run was cut off during this restart"})
+    return True
+
+
+def show(row):
+    if row["ok"]:
+        return f"restarted  {row['name']}: {row['mb_before']} MB before, {row['mb_after']} MB now"
+    return f"{'FAILED' if row.get('failed') else 'left alone'}  {row['name']}: {row.get('failed') or row.get('left')}"
+
+
+def main(a):
+    os.umask(0o077)  # pending.json holds a start command
+    cmd = a[0] if a else ""
+    if cmd == "log":
+        for r in log_rows()[-int(a[1]) if len(a) > 1 else -20 :]:
+            print(r["when"], show(r))
+        return 0
+    if cmd not in ("list", "one", "auto", "quiet") or (cmd == "one" and len(a) != 2) or (cmd == "quiet" and len(a) != 5):
+        print(__doc__)
+        return 64
+    dry = "--dry-run" in a
+    if cmd in ("one", "auto"):
+        os.makedirs(STATE, exist_ok=True)
+        lock = open(f"{STATE}/lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("session-refresh: another run is going")
+            return 0
+        if not dry and cut_off():
+            return 1
+    try:
+        skips = skip_list()
+    except OSError as e:
+        print(f"session-refresh: no skip list, so nothing is done ({e})", file=sys.stderr)
+        return 1
+    missing = [c for c in ("hc", "jq", "agent-inbox", "claude-bg", "bash") if not shutil.which(c)]
+    if missing:
+        print(f"session-refresh: not on PATH: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    now_hm = time.localtime()[3:5]
+    if cmd == "quiet":
+        same = [s for s in sessions() if [s["term"], s["sid"], str(s["pid"])] == a[2:]]
+        why = decide(look(same[0], skips), time.time(), now_hm, skips, manual=a[1] != "auto") if len(same) == 1 else "its record changed"
+        print(why)
+        return 1 if why else 0
+    if cmd == "list":
+        rows = sessions()
+        for s in rows:
+            why = decide(look(s, skips), time.time(), now_hm, skips)
+            if why == "not due" and "--all" not in a:
+                continue
+            name = "(on the skip list)" if why == "on the skip list" else s["name"][:34]
+            print(f"{s['mb']:5.0f} MB {s['hours']:4.0f} h  {s['term']:6} {name:35} {why or 'WOULD BE RESTARTED'}")
+        print(f"{len(rows)} sessions, {sum(s['mb'] for s in rows) / 1024:.1f} GB with swap")
+        return 0
+    # freeze.sh says itself what it can do. An older one prints its usage here.
+    can = set(freeze_json("features").get("features") or [])
+    if not dry and not {"precheck", "graceful", "term_wait", "untouched"} <= can:
+        print("session-refresh: this freeze.sh is too old, so nothing is done", file=sys.stderr)
+        return 1
+    todo = [s for s in sessions() if cmd == "auto" or s["term"] == a[1]]
+    if cmd == "one" and not todo:
+        print("session-refresh: no Claude session in that terminal")
+        return 1
+    n = 0
+    for s in todo:
+        why = decide(look(s, skips), time.time(), time.localtime()[3:5], skips, manual=cmd == "one")
+        if why:
+            if cmd == "one":
+                print(f"left alone  {s['name']}: {why}")
+                return 1
+            continue
+        if dry:
+            print(f"would restart  {s['name']} ({s['mb']:.0f} MB, {s['hours']:.0f} h)")
+            continue
+        row = refresh(s, cmd)
+        write(row)
+        print(show(row), flush=True)
+        if row.get("failed"):
+            return 1
+        n += row["ok"]
+        if n >= AUTO_MAX:
+            break
+        time.sleep(3)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
