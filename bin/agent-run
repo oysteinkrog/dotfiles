@@ -95,9 +95,9 @@ if [ "${1:-}" = --inner ]; then
     launch)  # write launch.sh for WHY SID START, print its path
       WHY=$1 SID=$2 START=$3
       if [ -x "$HOME/.config/aiolos-rc/aiolos-rc" ]; then
-        launch='"$HOME/.config/aiolos-rc/aiolos-rc" --no-pin --session-id "$AGENT_RUN_SID" -- "$AGENT_RUN_PROMPT"'
+        launch='"$HOME/.config/aiolos-rc/aiolos-rc" --no-pin --name "$AGENT_RUN" --session-id "$AGENT_RUN_SID" -- "$AGENT_RUN_PROMPT"'
       else
-        launch='claude --dangerously-skip-permissions --session-id "$AGENT_RUN_SID" -- "$AGENT_RUN_PROMPT"'
+        launch='claude --dangerously-skip-permissions --name "$AGENT_RUN" --session-id "$AGENT_RUN_SID" -- "$AGENT_RUN_PROMPT"'
       fi
       # Scratch stays private (manager-security, 2026-12-10: castor agents shared /tmp at umask
       # 0022, so one agent read another's scratch note). Files are 0600, TMPDIR is ~/tmp (0700).
