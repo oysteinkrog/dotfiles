@@ -127,7 +127,7 @@ def message(items):
         "Old background programs of your session (session-leftovers, daily, asked once per item):\n" + "\n".join(lines) +
         "\nLook at each one with `ps -o pid,lstart,comm -p PID` and `readlink /proc/PID/cwd`. Do not print its arguments, they can "
         "hold a key. At your next pause, stop those that are yours and whose reason "
-        "is gone, with TaskStop, or by exact pid when no task holds it. Leave what you still need. Delete no output file. For "
+        "is gone, with TaskStop only. If no task of yours holds it, leave it: don't stop it by pid. Leave what you still need. Delete no output file. For "
         "later: put a time limit on each wait. If your whole session only waits, hold no shell: schedule its next wake-up "
         "(ScheduleWakeup or CronCreate) and end the turn. No answer needed.")
 
