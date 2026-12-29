@@ -97,7 +97,7 @@ fetch() {
       curl -q --silent --proto =https --tlsv1.2 --connect-timeout 10 --max-time 20 \
         "${resolve[@]}" --config - --write-out '\n%{http_code}' \
         -H 'content-type: application/json' \
-        -H 'accept: application/json' \
+        -H 'accept: application/json, text/event-stream' \
         -H "mcp-protocol-version: $PROTOCOL" \
         --data-binary "$body" "$HUB" 2>/dev/null
   )
