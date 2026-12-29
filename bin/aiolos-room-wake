@@ -1,5 +1,5 @@
 #!/bin/bash
-# Wake the manager-tokens session when aiolos pool room drops low.
+# Start a run of the scheduled agent manager-tokens when aiolos pool room drops low.
 #
 # Usage: aiolos-room-wake [--dry-run]
 #
@@ -7,11 +7,10 @@
 # Each run reads the Claude pool room (capacity.now_avail from
 # /dashboard/api/accounts/pool-data) 3 times, 20 s apart, and uses the highest
 # reading, because probe 429s make room dip for about a minute.
-# When that reading is below AIOLOS_ROOM_WAKE_MIN (default 4.0):
-#   - manager-tokens space frozen: space-wake thaws it and types the loop prompt.
-#     The loop arms a wakeup, so space-wake leaves the space running.
-#   - session running and idle: types the loop prompt so it ticks now.
-#   - session working: does nothing, it is busy and will see the room itself.
+# When that reading is below AIOLOS_ROOM_WAKE_MIN (default 4.0) it calls agent-run, which starts
+# a fresh run. While a run is already going, agent-run skips the new one: that run sees the room
+# itself. agent-run works on its own after the start; its result is in
+# ~/.local/share/agents/manager-tokens/runs.log.
 # It fires at most once per AIOLOS_ROOM_WAKE_COOLDOWN_MIN minutes (default 60).
 # Settings can go in ~/.config/aiolos-room-wake.conf (KEY=VALUE lines).
 # Log: ~/.local/state/aiolos-room-wake/log
@@ -23,8 +22,6 @@ CONF=$HOME/.config/aiolos-room-wake.conf
 MIN=${AIOLOS_ROOM_WAKE_MIN:-4.0}
 COOLDOWN=${AIOLOS_ROOM_WAKE_COOLDOWN_MIN:-60}
 NAME=${AIOLOS_ROOM_WAKE_SESSION:-manager-tokens}
-PROMPT="/loop Run one tick of your loop, as written in ~/work/life/agents/manager-tokens.md."
-F=$HOME/.config/herdr-app/mods/space-freeze/freeze.sh
 STATE=$HOME/.local/state/aiolos-room-wake
 mkdir -p "$STATE"
 log() { echo "$(date -u +%FT%TZ) $*" >> "$STATE/log"; [ $DRY = 1 ] && echo "$*"; }
@@ -72,40 +69,11 @@ if [ $((now - last)) -lt $((COOLDOWN * 60)) ]; then
   exit $bad
 fi
 
-# Find the session's terminal and space from claude-persist (newest entry with that name).
-entry=$(for f in "$HOME"/.local/state/claude-persist/sessions/*.json; do
-  jq -r --arg n "$NAME" 'select((.hc.name // "") | startswith($n)) | [.hc.space, .hc.terminal] | @tsv' "$f" 2>/dev/null \
-    | sed "s|^|$(stat -c %Y "$f")\t|"
-done | sort -rn | head -1)
-space=$(echo "$entry" | cut -f2); term=$(echo "$entry" | cut -f3)
-# Room is low and nobody could be woken: an error, and no cooldown, so the next run tries again.
-not_woken() { log "room $best < $MIN, NOT woken: $1"; echo "aiolos-room-wake: room $best < $MIN, $NAME not woken: $1" >&2; exit 1; }
-[ -n "$space" ] || not_woken "no session by that name found"
-
-# Exactly one JSON list. Without it nobody knows whether the space is frozen, so send nothing:
-# the terminal of a frozen session can belong to something else by now.
-frozen=$(bash "$F" list) && jq -es 'length == 1 and (.[0] | type == "array")' <<<"$frozen" >/dev/null ||
-  not_woken "cannot read the list of frozen spaces"
-jq -e --arg s "$space" 'any(.[]; .space == $s)' <<<"$frozen" >/dev/null; listed=$?
-[ $listed -le 1 ] || not_woken "cannot search the list of frozen spaces"   # 1: not in it. Above: jq failed
-if [ $listed = 0 ]; then
-  log "room $best < $MIN, space $space frozen: space-wake"
-  [ $DRY = 1 ] || space-wake "$space" "$PROMPT" || not_woken "space-wake failed"
-else
-  info=$(hc get "$term" --json 2>/dev/null)
-  # Terminal ids are used again: type only into one that still belongs to that space.
-  [ "$(jq -r '.labels["herdr.space"] // empty' <<<"$info" 2>/dev/null)" = "$space" ] ||
-    not_woken "$term does not carry the label of space $space, or gave no answer"
-  status=$(jq -r 'if (.status|type)=="object" then .status.state else .status end // empty' <<<"$info")
-  case $status in
-    idle|done)
-      log "room $best < $MIN, $term $status: sending loop prompt"
-      [ $DRY = 1 ] || hc send "$term" "$PROMPT" || not_woken "hc send to $term failed" ;;
-    '') not_woken "$term gave no status" ;;
-    *)
-      log "room $best < $MIN, $term status '$status': left alone"
-      exit $bad ;;
-  esac
+log "room $best < $MIN: agent-run $NAME"
+if [ $DRY = 0 ] && ! agent-run "$NAME" --why "aiolos room $best is under $MIN"; then
+  # No cooldown, so the next check tries again.
+  log "room $best < $MIN, NOT started: agent-run failed"
+  echo "aiolos-room-wake: room $best < $MIN, agent-run $NAME failed" >&2; exit 1
 fi
 [ $DRY = 1 ] || echo "$now" > "$STATE/last-fire" || unsaved last-fire
 exit $bad
