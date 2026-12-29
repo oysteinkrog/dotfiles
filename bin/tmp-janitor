@@ -26,8 +26,11 @@ DAY = 86400
 LEAVE_OUT = {"claude-1000", "jobd-xdg"}  # live session scratch and jobd's own folder
 
 
-def look(path):
-    """Full walk: (size in bytes, newest change, set of reasons to keep)."""
+def look(path, cutoff=float("inf")):
+    """Walk: (size in bytes, newest change, set of reasons to keep).
+
+    Stops at the first change after CUTOFF, because such a folder is not listed. The full
+    walk of every folder took over 4 hours on 2026-12-28."""
     size, newest, why = 0, 0.0, set()
     stack = [path]
     while stack:
@@ -45,6 +48,8 @@ def look(path):
                     s = e.stat(follow_symlinks=False)
                     size += s.st_size
                     newest = max(newest, s.st_mtime, s.st_ctime)
+                    if newest > cutoff:
+                        return size, newest, why
                     if e.is_dir(follow_symlinks=False):
                         stack.append(e.path)
         except OSError:
@@ -76,7 +81,7 @@ def find(base, now, paths, min_gib, min_days):
         path = os.path.join(base, name)
         if name in LEAVE_OUT or os.path.islink(path) or not os.path.isdir(path):
             continue
-        size, newest, why = look(path)
+        size, newest, why = look(path, now - min_days * DAY)
         days = (now - newest) / DAY
         if size < min_gib * GiB or days < min_days:
             continue
