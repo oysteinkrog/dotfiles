@@ -1,5 +1,5 @@
 [Unit]
-Description=Stop dead log watchers of ended Claude sessions, and ask sessions about old background programs
+Description=List leftovers of old Claude sessions and ask each session about them once
 
 [Service]
 Type=oneshot

@@ -392,6 +392,7 @@ bin/logs/
 !.claude/skills/update-profile-picture/
 !.claude/skills/visual-design/
 !.claude/skills/web-design/
+!.claude/skills/session-memory/
 !.claude/skills/write-docs/
 !.claude/skills/write-skills/
 !.claude/skills/write-spec/
