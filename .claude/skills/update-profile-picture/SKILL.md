@@ -1,11 +1,11 @@
 ---
 name: update-profile-picture
-description: Change Oystein's profile picture everywhere at once (home and office desktop login and lock screens, GitHub, X, LinkedIn, work Slack, Google account), check each place, and keep the old pictures so they can be put back. Use when Oystein says "set this as my profile picture", "update my profile picture everywhere", "change my avatar", names a picture for GitHub, X or Twitter, LinkedIn, Slack, Google or the login screen, or wants the old picture back.
+description: Change Oystein's profile picture everywhere at once (home and office desktop login and lock screens, GitHub, X, LinkedIn, Gravatar, Discord, work Slack, Google account), check each place, and keep the old pictures so they can be put back. Use when Oystein says "set this as my profile picture", "update my profile picture everywhere", "change my avatar", names a picture for GitHub, X or Twitter, LinkedIn, Gravatar, Discord, Slack, Google or the login screen, or wants the old picture back.
 ---
 
 # Update the profile picture everywhere
 
-Every step here was done on 2026-12-27 (X and LinkedIn on 2026-12-29), except where it says otherwise.
+Every step here was done on 2026-12-27 (X, LinkedIn, Gravatar and Discord on 2026-12-29), except where it says otherwise.
 
 | Place | How | Who |
 |---|---|---|
@@ -13,11 +13,14 @@ Every step here was done on 2026-12-27 (X and LinkedIn on 2026-12-29), except wh
 | GitHub | Chrome, `github.com/settings/profile` | agent |
 | X (`@oysteinkrog`) | Chrome, `x.com/settings/profile` | agent |
 | LinkedIn | Chrome, `linkedin.com/in/me/` | agent |
+| Gravatar (private address) | personal Chrome, `gravatar.com/profile/avatars` | agent, after Oystein signs in |
+| Discord (`oysteinkrog`) | personal Chrome, User Settings, Edit Profiles | agent, after Oystein signs in |
 | Work Slack | the Slack desktop app, or Chrome if it is signed in | agent, after Oystein signs in |
 | Google | Chrome, `myaccount.google.com/personal-info` | easiest for Oystein |
 
-Not done yet: any other site. If Oystein says "everywhere", do these six and ask in one
-question whether there are more. When you add one, add it to the table.
+Not done yet: any other site. If Oystein says "everywhere", do these eight and ask in one
+question whether there are more. Oystein said no on 2026-12-29 to Zendesk, the company website and the
+work address on Gravatar. When you add one, add it to the table.
 
 ## Before you change anything
 
@@ -133,6 +136,23 @@ Uses the work picture. Load `claude-in-chrome`.
 4. Look at the crop and press "Save changes".
 
 Check: the profile shows the new photo, and `recent-activity/all/` shows no post about it.
+
+## Gravatar
+
+Many sites show this picture for an email address. The account has only private addresses.
+
+1. Open `https://gravatar.com/profile/avatars` and check that "Choose email" shows the primary address.
+2. `file_upload` with the 1024 px JPEG to the file input, look at the crop, and press "Save".
+3. That only adds the picture to the list. **Click the new picture, then press "Save Changes".**
+
+Old pictures stay in the list. Check: download the public avatar with `?s=512&t=<time>` and compare it.
+
+## Discord
+
+1. Open `https://discord.com/channels/@me`. If Discord asks to agree to new terms, Oystein does that.
+2. User Settings (cog at the bottom left), "Edit Profiles", "Change Avatar".
+3. `file_upload` to the file input of "Select an Image", look at the crop, press "Apply", then "Save" in
+   the bar at the bottom.
 
 ## Work Slack
 
