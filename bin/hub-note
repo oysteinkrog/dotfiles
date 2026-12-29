@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+# Give a Claude session on this machine one short notice through the Agent Hub plugin's local
+# socket (agent-hub docs/plan/06-plugin.md, 5.8), so it arrives as an agent message and not as
+# text that the person typed (Oystein, 2026-12-29).
+#
+# Usage: hub-note TERMINAL FROM TEXT
+# Exit 0: the channel took the notice now.
+#      3: held until the session is idle, or the answer is unknown. Do NOT type it as well: it
+#         could then arrive twice. The item is in the inbox file, which the session reads.
+#      1: nothing was given (no socket, switched off, refused): the caller may type it.
+#
+# Which sessions: ~/.config/agents/hub-note, one terminal address per line, or * for all.
+# No file: off. FROM and TEXT are the tool's own words, never the text of a message.
+import json, os, re, socket, stat, sys
+
+def out(code, why):
+    print(f"hub-note: {why}", file=sys.stderr)
+    sys.exit(code)
+
+if len(sys.argv) != 4:
+    out(1, "usage: hub-note TERMINAL FROM TEXT")
+term, sender, text = sys.argv[1:]
+if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", term):
+    out(1, "not a terminal on this machine")
+home = os.path.expanduser("~")
+try:
+    with open(f"{home}/.config/agents/hub-note") as f:
+        allowed = {l.split("#")[0].strip() for l in f}
+except OSError:
+    out(1, "off")
+if term not in allowed and "*" not in allowed:
+    out(1, "this terminal is not on the list")
+path = f"{home}/.claude/plugins/data/agent-hub-agent-hub-plugins/local/{term}.sock"
+try:
+    st = os.lstat(path)
+except OSError:
+    out(1, "the session has no socket")
+if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+    out(1, "the socket is not mine")
+
+def ask(msg):
+    """One line out, one line in. The second value says if the request may have arrived."""
+    sent = False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(3)
+            s.connect(path)
+            sent = True
+            s.sendall(json.dumps(msg).encode() + b"\n")
+            buf = b""
+            while b"\n" not in buf and len(buf) < 4096:
+                part = s.recv(4096)
+                if not part:
+                    break
+                buf += part
+        got = json.loads(buf)
+        return (got if isinstance(got, dict) else None), sent
+    except (OSError, ValueError):
+        return None, sent
+
+got, _ = ask({"op": "ping"})
+if not got or got.get("status") != "ok" or got.get("attached") is not True:
+    out(1, "the channel is not ready")
+got, sent = ask({"op": "push", "from": sender, "text": text})
+status = got.get("status") if got else None
+if status == "ok":
+    sys.exit(0)
+if status == "held":
+    out(3, "held until the session is idle")
+if status == "refused":
+    out(1, "refused: " + re.sub(r"[^a-z_]", "", str(got.get("reason")))[:20])
+out(3 if sent else 1, "no clear answer from the channel")

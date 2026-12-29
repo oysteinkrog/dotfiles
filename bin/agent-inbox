@@ -40,6 +40,13 @@ FROM=${FROM//[$'\r\n']/ }
 NOTYPE=
 type_note() {
   local why rc
+  # First the Agent Hub channel of that session: the notice then shows as an agent message, not as
+  # words of the person (Oystein, 2026-12-29). 3 = held or unknown: never type it as well.
+  if [ -x "$BIN/hub-note" ]; then
+    why=$("$BIN/hub-note" "$1" agent-inbox "$2" 2>&1 >/dev/null); rc=$?
+    [ "$rc" = 0 ] && return 0
+    [ "$rc" = 3 ] && { NOTYPE=${why#hub-note: }; return 1; }
+  fi
   why=$("$BIN/hc-type" "$1" "$2" 2>&1 >/dev/null); rc=$?
   NOTYPE=${why#hc-type: }
   return $rc
@@ -59,6 +66,10 @@ fi
 # drops the message in ~/.local/share/agents/outbox/; agent-outbox delivers it).
 R=$( [ -f "$HOME/.config/agents/remote" ] && awk -v n="$NAME" '{sub(/#.*/, "")} $1 == n || $1 == "*" {print $2; exit}' "$HOME/.config/agents/remote")
 [ "$R" = local ] && R=
+# An agent's own user on a host where another user starts the runs (castor): an urgent item from its
+# own script must go through the outbox. Started here, it made a second run beside the one that was
+# going, because this user cannot see that run's lock (manager-prs, 2026-12-29).
+[ -z "$R" ] && [ "$URG" = 1 ] && [ "$SHOW" = 0 ] && [ -f "$HOME/.config/agents/urgent-via-outbox" ] && R=outbox
 if [ "$R" = outbox ]; then
   [ "$SHOW" = 0 ] || { echo "agent-inbox: $NAME is not on this host; --show works only where it runs" >&2; exit 2; }
   [ -n "$TEXT" ] || { echo "agent-inbox: no text" >&2; exit 2; }
