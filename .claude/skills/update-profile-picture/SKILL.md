@@ -1,20 +1,21 @@
 ---
 name: update-profile-picture
-description: Change Oystein's profile picture everywhere at once (home and office desktop login and lock screens, GitHub, work Slack, Google account), check each place, and keep the old pictures so they can be put back. Use when Oystein says "set this as my profile picture", "update my profile picture everywhere", "change my avatar", names a picture for GitHub, Slack, Google or the login screen, or wants the old picture back.
+description: Change Oystein's profile picture everywhere at once (home and office desktop login and lock screens, GitHub, X, work Slack, Google account), check each place, and keep the old pictures so they can be put back. Use when Oystein says "set this as my profile picture", "update my profile picture everywhere", "change my avatar", names a picture for GitHub, X or Twitter, Slack, Google or the login screen, or wants the old picture back.
 ---
 
 # Update the profile picture everywhere
 
-Every step here was done on 2026-12-27, except where it says otherwise.
+Every step here was done on 2026-12-27 (X on 2026-12-29), except where it says otherwise.
 
 | Place | How | Who |
 |---|---|---|
 | Home and office desktop | `~/.face` and AccountsService | agent |
 | GitHub | Chrome, `github.com/settings/profile` | agent |
+| X (`@oysteinkrog`) | Chrome, `x.com/settings/profile` | agent |
 | Work Slack | the Slack desktop app, or Chrome if it is signed in | agent, after Oystein signs in |
 | Google | Chrome, `myaccount.google.com/personal-info` | easiest for Oystein |
 
-Not done yet: any other site. If Oystein says "everywhere", do these four and ask in one
+Not done yet: any other site. If Oystein says "everywhere", do these five and ask in one
 question whether there are more. When you add one, add it to the table.
 
 ## Before you change anything
@@ -27,6 +28,7 @@ question whether there are more. When you add one, add it to the table.
    the name. Never overwrite a file there.
    - Desktop: copy `~/.face` from each machine.
    - GitHub: `https://avatars.githubusercontent.com/<login>?s=460`
+   - X: the `pbs.twimg.com/profile_images/...` image on the page, without the size (`_200x200`) in the name
    - Slack: `profile.image_original` from `users.info`
    - Google: the `lh3.googleusercontent.com/a/...` image on the page, with the size at the end
      changed to `=s0`
@@ -92,6 +94,21 @@ There is no API for this. Load `claude-in-chrome`.
 
 Check: download the public avatar again and compare it with the new file. Some pages show the old
 picture for a few minutes.
+
+## X
+
+Load `claude-in-chrome`.
+
+1. Open `https://x.com/settings/profile`. It opens the "Edit profile" window. Check that the account at
+   the bottom left is `@oysteinkrog`.
+2. The page has three hidden file inputs: banner photo, avatar photo, and the one for a new post. Use
+   `find` to get the one for the **avatar photo**, and `file_upload` with the 1024 px JPEG. Do not click
+   the picture: it opens a file window that you cannot see.
+3. Look at the crop, press "Apply", check that only the picture changed, and press "Save".
+
+Do not use "Edit Photo" (Imagine): that is X's own AI editor.
+
+Check: open `https://x.com/oysteinkrog`. The picture is new, and its address has a new number.
 
 ## Work Slack
 
