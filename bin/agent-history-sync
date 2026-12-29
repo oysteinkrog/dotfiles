@@ -129,6 +129,9 @@ BIG_OK=${AGENT_HISTORY_BIG_OK:-$HOME/.config/agents/history-big-ok}
 AGENTS_SKIP=${AGENT_HISTORY_SKIP:-$HOME/.config/agents/history-skip}
 # The one list of agent folders that never leave this machine. The rsync rules and the
 # memory dump both read it. dreaming (private) is in it on every machine.
+# A memory store goes to the NAS only when this list names its agent (one name per line, not in
+# git). A new agent stays out until somebody has looked at what its memory holds.
+MEMORY_OK=${AGENT_HISTORY_MEMORY_OK:-$HOME/.config/agents/history-memory-ok}
 agents_left_out() { cat "$AGENTS_SKIP"; echo; echo '- /dreaming/'; }
 pull_remote() {
   local f=$HOME/.config/agents/history-pull label target d
@@ -424,6 +427,9 @@ dump_sqlite() { # NAME SRC  (weekly per file)
         FAILED+=("$name-sqlite"); break
       fi
       grep -qxF -- "- /$base/" "$TMP/left-out" && continue
+      if ! { [ -r "$MEMORY_OK" ] && grep -qxF -- "$base" "$MEMORY_OK"; }; then
+        log "$name: memory of $base not on the list, not dumped"; continue
+      fi
       base=$base-ee.db
     fi
     stamp="$STATE_DIR/sqlite-$name-$base.stamp"
