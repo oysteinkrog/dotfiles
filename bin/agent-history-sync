@@ -125,7 +125,11 @@ EOF
 # append-only (no --delete) into ~/.local/share/agent-history-remote/LABEL/ before the stores
 # below are copied, so the remote-agents store carries them to the NAS.
 REMOTE=$HOME/.local/share/agent-history-remote
+BIG_OK=${AGENT_HISTORY_BIG_OK:-$HOME/.config/agents/history-big-ok}
 AGENTS_SKIP=${AGENT_HISTORY_SKIP:-$HOME/.config/agents/history-skip}
+# The one list of agent folders that never leave this machine. The rsync rules and the
+# memory dump both read it. dreaming (private) is in it on every machine.
+agents_left_out() { cat "$AGENTS_SKIP"; echo; echo '- /dreaming/'; }
 pull_remote() {
   local f=$HOME/.config/agents/history-pull label target d
   # Low disk priority on the other side: agents work there at the same time. The search index of
@@ -235,8 +239,7 @@ EOF
     # machine), and nothing deeper: work folders there hold builds and browser profiles.
     # ~/.config/agents/history-skip (not in git) holds more rsync "- /folder/" lines. A machine
     # with nothing to leave out needs the file too, with one comment line: see sync_store.
-    agents) cat "$AGENTS_SKIP"; echo; cat <<'EOF'
-- /dreaming/
+    agents) agents_left_out; cat <<'EOF'
 + /*/
 + /*/server-records/
 + /*/server-records/*
@@ -281,6 +284,7 @@ sqlite_files() {
   case $1 in
     codex) echo "*.sqlite" ;;
     jobd)  echo "*.db" ;;
+    agents) echo "*/.ee/ee.db" ;;   # the agents' memories; over MAX_SIZE rsync leaves them out
   esac
 }
 
@@ -323,7 +327,7 @@ scratch_rules() { # SRC NAME
   n=$(grep -c . "$TMP/$name.git.top")
   [ "$n" -gt 0 ] && log "$name: skipping $n checkout dir(s) (.git inside): $(head -15 "$TMP/$name.git.top" | tr '\n' ' ')$([ "$n" -gt 15 ] && echo ...)"
   n=$(grep -c . "$TMP/$name.big")
-  [ "$n" -gt 0 ] && log "$name: skipping $n file(s) over $MAX_SIZE: $(head -15 "$TMP/$name.big" | tr '\n' ' ' | cut -c1-2000)"
+  [ "$n" -gt 0 ] && log "$name: skipping $n file(s) over $MAX_SIZE, $(awk -F'[( ]' '{s+=$(NF-1)} END {printf "%d MB", s*1000}' "$TMP/$name.big") in all: $(head -15 "$TMP/$name.big" | tr '\n' ' ' | cut -c1-2000)"
   n=$(grep -c . "$TMP/$name.roots")
   [ "$n" -gt 0 ] && log "$name: $n oversized scratchpad(s), keeping only their top two levels: $(sort -k2 -rn "$TMP/$name.roots" | awk '{printf "%s (%s GB, %s files) ", $1, $2, $3}')"
   sed 's|.*|- /&/|' "$TMP/$name.git.top"
@@ -338,7 +342,7 @@ RSYNC_BASE=(rsync -rt --no-links --modify-window=1 --partial --timeout=900
 rc_ok() { # RC OUTFILE
   case $1 in
     0|24) return 0 ;;
-    23) ! grep -E '^rsync: |^rsync error' "$2" | grep -v 'Permission denied (13)' | grep -qv 'some files/attrs were not transferred' ;;
+    23) ! grep -E '^rsync: |^rsync error' "$2" | grep -v 'Permission denied (13)' | grep -v 'some files/attrs were not transferred' >/dev/null ;;   # no -q: with pipefail an early stop would hide an error
     *) return 1 ;;
   esac
 }
@@ -374,6 +378,16 @@ sync_store() { # NAME SRC FLAGS
   nice -n 10 ionice -c3 "${RSYNC_BASE[@]}" "${BW[@]}" "${extra[@]}" "${cap[@]}" \
     --partial-dir=.rsync-partial --backup --backup-dir="$BASE/versions/$DATE/$name" \
     --filter="merge $rules.p2" "$src" "$dst" > "$out.p2" 2>&1; rc2=$?
+  # Pass 3: big task outputs that a person or manager-security looked at first. The list
+  # has one path per line, relative to the store. A big file outside it is only counted (above).
+  if [ "$name" = var-tmp-claude ] && [ -s "$BIG_OK" ]; then
+    local rc3
+    grep -E '^[^/#][^/]*/[^/]+/tasks/[^/]+\.output$' "$BIG_OK" | grep -vF '..' > "$TMP/big.ok"
+    nice -n 10 ionice -c3 "${RSYNC_BASE[@]}" "${BW[@]}" "${extra[@]}" --append-verify --files-from="$TMP/big.ok" \
+      --filter="merge $TMP/secrets.rules" "$src" "$dst" > "$out.p3" 2>&1; rc3=$?
+    log "$name: looked-at big task outputs: $(grep -c . "$TMP/big.ok") listed, $(sed -n 's/^Number of regular files transferred: //p' "$out.p3") copied, rc=$rc3"
+    rc_ok "$rc3" "$out.p3" || rc2=$rc3
+  fi
   local sent1 sent2 files2 verify_fail
   sent1=$(sed -n 's/^Total transferred file size: //p' "$out.p1"); sent2=$(sed -n 's/^Total transferred file size: //p' "$out.p2")
   files2=$(sed -n 's/^Number of regular files transferred: //p' "$out.p2")
@@ -398,12 +412,35 @@ dump_sqlite() { # NAME SRC  (weekly per file)
   shopt -s nullglob
   for f in "$src"$pat; do
     base=$(basename "$f")
+    if [ "$name" = agents ]; then
+      base=${f#"$src"}; base=${base%%/*}
+      # An agent in the left-out list is never dumped. No list, or a line that is not a plain
+      # "- /folder/": no dump at all, since only rsync understands patterns.
+      # Read from a file, never through a pipe: grep -q stops early, and with pipefail a match
+      # could then count as no match.
+      if ! { [ -r "$AGENTS_SKIP" ] && grep -q . "$AGENTS_SKIP" && agents_left_out > "$TMP/left-out"; } ||
+         grep -qvE '^[[:space:]]*(#.*)?$|^- /[A-Za-z0-9._-]+/$' "$TMP/left-out"; then
+        log "ERROR $name: left-out list is missing or has a line that is no plain folder, memories not dumped"
+        FAILED+=("$name-sqlite"); break
+      fi
+      grep -qxF -- "- /$base/" "$TMP/left-out" && continue
+      base=$base-ee.db
+    fi
     stamp="$STATE_DIR/sqlite-$name-$base.stamp"
     if [ -f "$stamp" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp") )) -lt $(( 6 * 86400 )) ]; then continue; fi
     [ -n "$DRY" ] && { log "$name: would dump $base"; continue; }
     dst="$BASE/sqlite/$name/$base.$DATE.sql.zst"
     nas "$(dirname "$dst")" <<<'mkdir -p "$1"'
     local t0; t0=$(date +%s)
+    if [ "$name" = agents ]; then
+      # A busy memory store keeps new rows in its write-ahead file: take sqlite's own backup, check it, dump that.
+      rm -f -- "$TMP/ee-copy.db"
+      if ! nice -n 10 ionice -c3 sqlite3 "file:$f?mode=ro" ".backup '$TMP/ee-copy.db'" ||
+         [ "$(sqlite3 "$TMP/ee-copy.db" 'pragma integrity_check')" != ok ]; then
+        log "ERROR $name: backup of $base failed its check, not sent"; FAILED+=("$name-sqlite"); continue
+      fi
+      f=$TMP/ee-copy.db
+    fi
     if [ "$MODE" = local ]; then
       nice -n 10 ionice -c3 sqlite3 "file:$f?mode=ro" .dump | nice -n 10 zstd -q -T2 -12 > "$dst.part"
     else
