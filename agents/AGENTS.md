@@ -101,6 +101,17 @@ In other harnesses, run `pl` yourself before you send. The
   Drive, Slack, a pool host or a scratchpad, and
   never print it; golf data is location-locked (monorepo
   `docs/golf-data-processing-locations.md`).
+- **Data protection fits the risk.** Oystein, 2026-12-30, about terms for a few test recordings
+  of our own staff: "this is too much Bureaucracy [...] You're going way too far", and he had
+  "noticed it in several sessions".
+  - Simple recordings of our own staff for a test need three things: the person's OK, normal
+    company storage, and deletion when the test is done. No encrypted container, term sheet,
+    chain of approvals or ruling.
+  - For other low-risk data, take the smallest step that handles the real risk. One reader and
+    one answer are enough. Do not add a new hold, list, form or round of review just to be safe.
+  - Ask him once, in a few lines, and only when a person could be harmed or a law is involved.
+  - This does not change the rules for customer, athlete and research data, legal time limits, or
+    what the data protection officer has decided.
 - **Verify state before assuming it.** Check `git log` and the file tree to see what is
   actually implemented rather than only planned.
 - **Clarifying questions go to Oystein**, never to colleagues over Slack or email.
