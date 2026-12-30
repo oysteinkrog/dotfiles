@@ -23,8 +23,16 @@ Wrap every heavy build or test: `cargo build`, `test`, `check`, `clippy` and `do
 `localbuild build`, cmake and ninja.
 
 ```bash
+JOBD_JOB_NAME='mux.unit-tests.resize' \
+JOBD_JOB_TITLE='Unit tests for the window resize fix' \
+JOBD_JOB_ABOUT='Runs the mux library tests on the resize branch. A green run lets the fix merge.' \
+JOBD_JOB_SIMPLE='Checks that resizing a window no longer breaks the text.' \
 heavy-build cargo test -p mux --lib
 ```
+
+The four texts tell Oystein what the job is (his rule, 2026-12-29). Write them for every job. The
+`job-system` skill, section 2, says what goes in each one. Other examples in this skill leave them out
+to stay short.
 
 A script that calls heavy-build for each of its steps must not itself run under
 heavy-build. Inside a build scope, a nested heavy-build runs its command straight away,

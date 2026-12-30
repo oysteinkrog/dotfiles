@@ -769,6 +769,13 @@ Keep calling `heavy-build` as before. **Load the `job-system` skill** for long b
 (`job submit --detach`, which replaces the systemd-run wrapper), the queue and logs, and
 before running a job on the other desktop or the lab PC (`job run --on`).
 
+- **Give every job a name and a description.** Oystein, 2026-12-29, about a list
+  that only said "bash is running": "that doesn't tell me anything. I need to know the actual job." The
+  texts are for one screen that shows him what every machine does. Write all four when you submit: `--name`
+  (`project.what.detail`, such as `photo-tool.render.new-room`), `--title` (one sentence), `--about`
+  (what, why and what the result is for, for a reader with no context) and `--simple` (the same in plain
+  words). `heavy-build` takes them from the environment. The `job-system` skill, section 2, has both
+  forms. Put no keys, no names of customers, athletes or staff, and no security details in them.
 - **Never run a build that can wait or take over 10 minutes as an agent background
   shell.** Claude Code kills background shells when memory runs low, and the build and its
   place in line are lost. Use the detached form in the skill.
@@ -785,8 +792,8 @@ before running a job on the other desktop or the lab PC (`job run --on`).
   `git worktree add ~/lane-wt/...`. Run `grove done <tag>` when the lane's work is merged.
 - If `heavy-build` refuses for low disk, stop and tell Oystein or the manager session. Do
   not delete other sessions' build output to make room.
-- A subagent prompt that builds must say "use `heavy-build` and load the `heavy-build`
-  skill".
+- A subagent prompt that builds must say "use `heavy-build`, load the `heavy-build` skill, and
+  give each job a name and a description".
 - **Big jobs that are not builds go through the queue too.** Renders (OpenSCAD,
   CadQuery, Blender), image, video or ML scripts and big data passes that may use more
   than 2 GB run through `heavy-build` or `job submit`, so jobd checks memory before they

@@ -48,6 +48,30 @@ real peak next time with `--est MEM_GIB,CORES,WALL_S`.
 
 ## 2. Long builds: `job submit --detach`
 
+**Name and describe every job** (Oystein, 2026-12-29; live on both desktops since 2026-12-30). They
+are for one screen that shows him all machines, so write for a reader who knows nothing about your lane:
+
+```bash
+job submit --detach --name photo-tool.render.new-room \
+  --title 'Renders 40 pictures of the new test room' \
+  --about 'Makes the pictures that the camera test needs. The old room had too little light, so this set decides whether we keep the new lamp positions. Takes about 30 minutes.' \
+  --simple 'Draws pictures of a made-up room, to check that the light is good.' \
+  -- ./render.sh
+```
+
+- `--name` is `project.what.detail`: who sent it and what it does. Never `bash`, `test` or a bare
+  issue number.
+- `--title` is one sentence. `--about` says what, why and what the result decides. `--simple` says the
+  same in plain words, for someone new to the subject.
+- With `heavy-build`, set `JOBD_JOB_NAME`, `JOBD_JOB_TITLE`, `JOBD_JOB_ABOUT` and `JOBD_JOB_SIMPLE`
+  in front of the command. The job itself does not see them, so a job that submits other jobs must
+  name each of them.
+- Forgot it, or the job changed? `job describe <id> --name ... --title ...` works while the job waits
+  or runs. Never cancel a job to name it.
+- A job without them still runs. It gets an automatic name and prints a warning.
+- Other people and agents can read the texts: no keys, no names of customers, athletes or staff, and no
+  security details. Use single quotes, so that the shell runs nothing inside the text.
+
 This replaces the `systemd-run ... heavy-build` wrapper in the heavy-build
 skill. The job runs in its own unit, so a Claude background shell that dies
 does not stop it.
@@ -124,6 +148,7 @@ one. A client stopped with SIGTERM or Ctrl-C cancels its job (exit 130).
 | Command | What it does |
 |---|---|
 | `job submit [--detach] -- CMD` | Queue CMD and wait for it (or return at once with `--detach`) |
+| `job describe ID --name N --title T --about A --simple S` | Add or change the name and description of a waiting or running job |
 | `job wait ID` | Follow a request and return its exit code |
 | `job cancel ID` | Cancel your own waiting or running request (exit 130) |
 | `job queue` | Waiting and running requests, as JSON |
