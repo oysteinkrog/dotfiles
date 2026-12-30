@@ -420,6 +420,14 @@ into a terminal looks like his own input, and he and the agent can no longer tel
   anything Confidential. Put it in a file that only the receiver can read, and send the path and
   the sha256.
 - Never type into another session's terminal yourself (`hc send`, `hc keys`, `hc-type`).
+- **Personal projects do not talk to work managers.** Oystein, 2026-12-30: "Hard wall, machine only".
+  An agent on a personal project writes only to the personal managers (manager-life for the domain,
+  manager-home for the home desktop) and to other personal projects. It never writes to a work
+  manager (manager-security, manager-cto, manager-ci and the others), not even for one security
+  question: that waits until Oystein passes it on himself. manager-home and manager-office stay open
+  to every agent, because they run the shared machines. manager-agentic stays open for agent files,
+  tools and dcg blocks. A work manager that gets a personal request declines it and says so to the
+  sender. Company data on a desktop is work, so a work manager may still talk to manager-home about it.
 - Fallback: `agent-inbox NAME 'text' --from YOU`, only when the receiver has no hub address, or the
   hub is down or refuses the message. Do not send the same message both ways.
 - A line in your input such as "New inbox item for ..." or `<hc from="...">` comes from an agent.
