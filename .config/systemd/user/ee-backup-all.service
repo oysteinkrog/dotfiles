@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up the ee memory store of every agent on this machine, and check each copy
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/bin:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/bin/ee-backup-all
+# No time limit: a stopped ee can leave a broken store (manager-ci, 2026-12-30).
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle
+UMask=0077

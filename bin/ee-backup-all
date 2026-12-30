@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Back up every agent's ee store of this user once a day, and check each copy.
+
+Usage: ee-backup-all [--root DIR] [--keep N] [--only NAME]
+
+A store is ~/.local/share/agents/NAME/.ee. Its copy goes to NAME/.ee/backups/bk_... in the same
+private folder. Why (manager-ci, 2026-12-30): its store broke twice in a week and had no backup.
+
+- `--redaction none`: with "minimal", ee replaced 63 of 2,048 whole memories with [REDACTED], and
+  `ee backup verify` still said that the copy was good. The copy holds what the database beside it holds.
+- So this script compares the text of every memory in the copy with the database itself.
+- It never kills ee and sets no time limit: a stopped ee can leave a broken store.
+- It skips a store while an `ee remember` or `ee decide` runs in it, and says so.
+- It keeps the newest N good copies (default 7). NAME/ee-backups.json lists them. It removes only
+  a copy on that list, and only after today's copy was good. A bad copy stays, and is not counted.
+- To restore: `ee backup restore BACKUP_ID --workspace NAME-FOLDER --side-path NEW-FOLDER`. It needs
+  NAME/.ee/keys, so it helps when ee.db is broken, not when the whole .ee folder is lost.
+Exit 1 when a store could not be backed up. It then tells manager-agentic through agent-inbox.
+"""
+import argparse
+import fcntl
+import json
+import os
+import pathlib
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+LABEL = "ee-backup-all"
+LEDGER = "ee-backups.json"  # in the agent's folder: the ids of the good copies, oldest first
+BACKUP_ID = re.compile(r"bk_[0-9A-Z]{26}")
+
+
+def busy(store):
+    """True while another ee program writes in this store."""
+    for p in pathlib.Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) == os.getpid():
+            continue
+        try:
+            args = (p / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if os.path.basename(args[0]) == "ee" and str(store) in args and {"remember", "decide"} & set(args):
+            return True
+    return False
+
+
+def memories(db):
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60)
+    try:
+        return dict(con.execute("select id, content from memories"))
+    finally:
+        con.close()
+
+
+def differences(before, after, records):
+    """(how many memories are missing in the copy or have a text that the store never had,
+    whether the copy is exactly the store of before or of after).
+
+    The store may change while the copy is made, so the text from before and from after both count
+    as right. A memory that is only in one of the two may be missing, but not have another text."""
+    copy = {}
+    with open(records, encoding="utf-8") as f:
+        for line in f:
+            d = json.loads(line)
+            if d.get("schema") == "ee.export.memory.v1":
+                if d["memory_id"] in copy:
+                    raise ValueError("the copy holds a memory twice")
+                copy[d["memory_id"]] = d["content"]
+    missing = (before.keys() & after.keys()) - copy.keys()
+    # An id that neither snapshot knows has no right text, so it counts as wrong too.
+    wrong = len(missing) + sum(text not in [s[i] for s in (before, after) if i in s] for i, text in copy.items())
+    return wrong, copy in (before, after)
+
+
+def real_dir(path, parent):
+    """True when path is a folder right in parent, and no link leads somewhere else."""
+    return path.is_dir() and not path.is_symlink() and path.resolve() == parent.resolve() / path.name
+
+
+def backup(store):
+    """Make one copy and check it. Returns (backup id or None, text)."""
+    root = store / ".ee/backups"
+    before = memories(store / ".ee/ee.db")
+    r = subprocess.run(["ee", "backup", "create", "--workspace", str(store), "--label", LABEL,
+                        "--redaction", "none", "--json"], capture_output=True, text=True, cwd=store)
+    if r.returncode != 0:
+        return None, f"ee backup create ended with exit code {r.returncode}"
+    data = json.loads(r.stdout)["data"]
+    if data["status"] != "completed" or data["verificationStatus"] != "verified":
+        return None, f"status {data['status']}, {data['verificationStatus']}"
+    if not BACKUP_ID.fullmatch(data["backupId"]):
+        return None, "ee gave the copy an unknown kind of id"
+    new = root / data["backupId"]
+    if pathlib.Path(data["backupPath"]) != new or not real_dir(new, root):
+        return None, "the copy is not in the backups folder of this store"
+    wrong, exact = differences(before, memories(store / ".ee/ee.db"), new / "records.jsonl")
+    if wrong:
+        return None, f"{wrong} of {len(before)} memories are missing or different in {new.name}"
+    if not exact:
+        return None, f"the store changed while {new.name} was made, so it stays but is not counted"
+    return new.name, f"{len(before)} memories"
+
+
+def write_ledger(store, ids):
+    fd, tmp = tempfile.mkstemp(prefix=LEDGER, dir=store)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(ids) + "\n")
+    os.replace(tmp, store / LEDGER)
+
+
+def read_ledger(store):
+    ledger = store / LEDGER
+    if ledger.is_symlink():
+        raise ValueError(f"{LEDGER} is a link")
+    ids = json.loads(ledger.read_text()) if ledger.exists() else []
+    if not isinstance(ids, list) or len(set(ids)) != len(ids) or not all(BACKUP_ID.fullmatch(b) for b in ids):
+        raise ValueError(f"{LEDGER} is not a list of different backup ids")
+    return ids
+
+
+def keep_newest(store, new, keep):
+    """List the new copy, then remove the oldest ones on the list. A copy that is not on the list
+    (made by hand, or not good) is never counted and never removed. An old copy leaves the list only
+    after it is gone, so a removal that failed is tried again the next night."""
+    root = store / ".ee/backups"
+    ids = read_ledger(store)
+    if new in ids:
+        raise ValueError("the new copy was on the list before")
+    lost = [b for b in ids if not real_dir(root / b, root)]
+    if lost:
+        raise ValueError(f"listed copies are gone or no normal folder: {', '.join(lost)}. {new} is good, but not listed")
+    ids.append(new)
+    write_ledger(store, ids)
+    old = ids[:-keep]
+    # Before anything goes: the copies that stay must still be whole. A damaged one stops the clean-up.
+    for b in ids[-keep:] if old else []:
+        r = subprocess.run(["ee", "backup", "verify", b, "--workspace", str(store), "--json"],
+                           capture_output=True, text=True, cwd=store)
+        if r.returncode != 0 or json.loads(r.stdout)["data"]["status"] != "verified":
+            raise ValueError(f"the older copy {b} is damaged, so nothing was removed")
+    for b in old:
+        shutil.rmtree(root / b)
+        ids.remove(b)
+        write_ledger(store, ids)
+    return len(old)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", type=pathlib.Path, default=pathlib.Path.home() / ".local/share/agents")
+    ap.add_argument("--keep", type=int, default=7)
+    ap.add_argument("--only")
+    a = ap.parse_args()
+    if a.keep < 1:
+        ap.error("--keep must be 1 or more")
+    os.umask(0o077)
+    bad = []
+
+    def fail(text):
+        bad.append(text)
+        print(text, flush=True)
+
+    for db in sorted(a.root.glob("*/.ee/ee.db")):
+        store = db.parent.parent
+        if a.only and store.name != a.only:
+            continue
+        if not (real_dir(store, a.root) and real_dir(store / ".ee", store)) or db.is_symlink() or \
+                (store / ".ee/backups").is_symlink():
+            fail(f"{store.name}: skipped, a link leads out of the folder")
+            continue
+        if busy(store):
+            fail(f"{store.name}: skipped, an ee program writes in it")
+            continue
+        try:
+            flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+            with open(os.open(store / "ee-backups.lock", flags, 0o600), "r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a second run at the same time fails here
+                read_ledger(store)  # a bad list stops the run before the copy is made
+                new, text = backup(store)
+                if new:
+                    gone = keep_newest(store, new, a.keep)
+        except Exception as e:  # one broken store must not stop the others
+            new, text = None, f"{type(e).__name__}: {str(e)[:150]}"
+        if new:
+            print(f"{store.name}: ok, {text}, {gone} old copies removed", flush=True)
+        else:
+            fail(f"{store.name}: FAILED, {text}")
+    if bad and a.root == ap.get_default("root"):
+        subprocess.run(["agent-inbox", "manager-agentic", f"EE BACKUP on {os.uname().nodename}: " + "; ".join(bad),
+                        "--from", "ee-backup-all"], stdin=subprocess.DEVNULL)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
