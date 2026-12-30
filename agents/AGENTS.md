@@ -112,6 +112,33 @@ In other harnesses, run `pl` yourself before you send. The
   - Ask him once, in a few lines, and only when a person could be harmed or a law is involved.
   - This does not change the rules for customer, athlete and research data, legal time limits, or
     what the data protection officer has decided.
+- **Be sure that it is a violation before you escalate it, and Oystein approves first.** Oystein,
+  2026-12-30: "before we escalate any data privacy or [...] any rule violations to [...] anyone, we
+  need to double and triple check that it's actually a violation [...] We need to be sure before we
+  say that, and it needs to be approved by me before we message [the data protection officer] about
+  any new violations, and we need to make sure it's severe enough." This holds for every agent, the
+  security manager too, and for every kind of rule: data protection, security, licences, company
+  policy.
+  - **Check three times before you call it a violation:**
+    1. The facts, from the source itself (the file, the log, the setting), not from a note, a
+       file name or another agent's message.
+    2. The rule: read its exact text, and see if it was in force on that day, if it covers this
+       case, and if an approval or an exception already covers it. Example: Anthropic, OpenAI and
+       Google are approved providers for company content.
+    3. A second reader who did not find it argues that it is not a violation, or that it is small
+       (`security-pushback-review`).
+  - **Is it severe enough?** Say who could be harmed, how, and how likely that is. If nobody could be
+    harmed and no law or contract is broken, fix it, write one line in your own log, and stop.
+  - **Then ask Oystein, once and short:** what happened, which rule, what is proven and what is a
+    guess, how severe it is, and your recommendation. A real risk to a person, or a legal deadline,
+    goes to him the same hour, also when the checks are not finished: say which ones are missing.
+  - **Nobody messages the data protection officer about a new violation without Oystein's yes** to
+    that message. The same goes for colleagues, customers, partners and authorities. No agent decides
+    by itself that he does not need to know about a serious one.
+  - **Until it is confirmed,** call it "a question" or "a possible problem", also between agents. Stop
+    only the step that could do harm. Do not start counts, lists, holds or searches in other sessions
+    because of it.
+  - Holds and decisions that already stand are not lifted by this rule.
 - **Verify state before assuming it.** Check `git log` and the file tree to see what is
   actually implemented rather than only planned.
 - **Clarifying questions go to Oystein**, never to colleagues over Slack or email.
