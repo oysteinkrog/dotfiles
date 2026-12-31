@@ -517,5 +517,30 @@ kill "$cpid"; for _ in $(seq 50); do [ -d "/proc/$cpid" ] || break; sleep 0.1; d
 snap13 --check
 check "no terminal runs a Claude: an empty list is right" '[ "$rc" = 0 ] && [ "$(cat "$S/live")" = "mux $NEW" ]'
 
+# The real resume helper: a transcript can hold a ScheduleWakeup twice, the copy without a
+# timestamp (2026-12-31: manager-stable lost its wake-up). The copy must not clear the loop, and
+# a real stop must.
+T_NAME=resume-copy; T=$ROOT/resume-copy; mkdir -p "$T"
+wake() { # STOP_LINE
+  python3 - "$T/t.jsonl" "$1" <<'PY'
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+def call(args, ts):
+    e = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "w1", "name": "ScheduleWakeup", "input": args}]}}
+    if ts:
+        e["timestamp"] = now
+    return json.dumps(e)
+go = {"delaySeconds": 1800, "prompt": "/loop x", "reason": "r"}
+lines = [call(go, True), call(go, False)]
+if sys.argv[2] == "stop":
+    lines.append(call({"stop": True}, True))
+open(sys.argv[1], "w").write("\n".join(lines) + "\n")
+PY
+  python3 "$HERE/claude-persist-resume.py" "$T/t.jsonl" wake | jq -r '.wake_at // "none"'
+}
+check "a copy without a timestamp keeps the wake-up" '[ "$(wake go)" != none ]'
+check "a stop still ends the loop" '[ "$(wake stop)" = none ]'
+
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

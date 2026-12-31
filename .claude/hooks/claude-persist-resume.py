@@ -40,8 +40,9 @@ TAIL = 16 << 20
 # A wakeup due sooner than this is run at once instead of being scheduled again.
 RUN_NOW_WITHIN = 60
 
-# Session-only cron jobs expire this long after they were created.
-CRON_EXPIRY = 7 * 24 * 3600
+# Session-only cron jobs expire this long after they were created (30 days since Claude Code
+# 2.1.358, as CronCreate says; 7 before).
+CRON_EXPIRY = 30 * 24 * 3600
 
 CUT_OFF = ("busy", "waiting", "shell")
 
@@ -208,7 +209,11 @@ def scan_all(path):
                 args = block.get("input") or {}
                 when = timestamp(entry)
                 if name == "ScheduleWakeup":
-                    if args.get("stop") or when is None:
+                    if when is None:
+                        # A transcript can hold a call twice, the copy without a
+                        # timestamp. The first one already counted.
+                        continue
+                    if args.get("stop"):
                         loop = None
                     else:
                         # The tool clamps the delay to [60, 3600] seconds.
