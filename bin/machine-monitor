@@ -90,7 +90,6 @@ chrome-idle-close          6 manager-office
 cargo-target-prune         6 manager-office
 agent-hub-target-cap       6 manager-office
 session-rest               6 manager-office
-grove-snap@desktop         6 manager-office
 grove-autoreap            50 manager-office
 grove-gc                 200 manager-office
 build-sweep               74 manager-office
