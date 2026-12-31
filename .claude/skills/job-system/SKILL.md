@@ -271,13 +271,17 @@ are left out of the tree there, and the tests that need them are skipped: 56 of 
 17:07, jobd may send a normal or low `tools/wine/run-tests.sh` job of some monorepo test projects
 to mizar (the list is `PROJECTS` in `jobd/wine_rule.py`), one at a time and not at night. A failed one runs again at the
 office, and that run counts. Set `JOB_LOCAL=1` to keep yours at the office.
+Use it only when the job needs files, a Wine folder, the card or a timing at the office.
 
 **Only the log and the exit code come back,** and the `.trx` files of a direct `dotnet test`.
 Everything else that the job writes stays on the other machine: a Wine run's reports in
 `artifacts/wine-tests/`, pictures, DLLs and `target/`. The files in your folder are then from
 an older run. Read the result from the log, or set `JOB_LOCAL=1` when you need the files.
+Use it only when the job needs files, a Wine folder, the card or a timing at the office.
 
-To keep a job at the office, set `JOB_LOCAL=1` in its environment. If the other machine cannot
+To keep a job at the office, set `JOB_LOCAL=1` in its environment.
+Use it only when the job needs files, a Wine folder, the card or a timing at the office.
+A pinned job waits here also while another machine stands idle. If the other machine cannot
 take a job, it goes back in line at the office. A failed `cargo test` or `dotnet test` on a pool
 host counts at once (since 27 December 2026) when the runner names the failed tests, the same
 test project passed on that host before, and nothing in the log points at the host. Any other
