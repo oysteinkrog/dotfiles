@@ -335,9 +335,11 @@ systemd-run --user --collect --quiet --same-dir --unit=home-send-<task> \
   `trd-lab-pc` (the lab PC, renamed from Hawk on 2026-11-05; `hawk` still works as
   an alias for now). rigel and vega are not approved.
 - **`trd-lab-pc` (trd-pc-1-lab) gets no golf recordings for now** (manager-security,
-  2026-12-29, until it lifts this). `job run --on trd-lab-pc` refuses a monorepo checkout, and any
-  tree with a `testdata/` folder, a take, a video or a data file: exit 75, nothing is sent. Use
-  `trd-lab-pc2`. Other jobs there need manager-rigs' yes per request.
+  2026-12-29, until it lifts this). From the office, `job run --on trd-lab-pc` sends a monorepo
+  checkout without every `testdata/` folder, take, video, data file, model and key. The output says how
+  many files were left out. Such a run is no full test result: when the command ends with 0, `job run`
+  ends with 79. For a full result use `trd-lab-pc2`. From the home desktop it still refuses such a tree
+  (exit 75, nothing is sent). Every job there needs manager-rigs' yes per request.
 - Golf takes: jobs on `trd-lab-pc2` (trd-pc-2-lowend) may read
   everything committed under the monorepo's `testdata/`, takes and pictures included
   (Oystein, 2026-12-14 and 2026-12-22). The home desktop may hold the golf test takes
