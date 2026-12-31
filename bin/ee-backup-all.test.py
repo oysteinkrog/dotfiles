@@ -54,6 +54,30 @@ ok("two copies are listed", (len(listed("one")), len(listed("two"))), (2, 2))
 ok("the number in the text is in the copy",
    "+47 123 45 678" in (T / "two/.ee/backups" / listed("two")[-1] / "records.jsonl").read_text(), True)
 
+# A store that moved: a memory under the former folder is in no copy of ee, so the copy is not good
+# until the same text also stands under the folder of today.
+(T / "moved").mkdir()
+ee("init", "--workspace", str(T / "moved"))
+ee("remember", "--workspace", str(T / "moved"), "A made-up line that was taken over")
+con = m.sqlite3.connect(T / "moved/.ee/ee.db")
+con.execute("pragma foreign_keys = off")
+now = con.execute("select * from workspaces").fetchone()
+names = [d[1] for d in con.execute("pragma table_info(workspaces)")]
+con.execute(f"insert into workspaces values ({','.join('?' * len(now))})",
+            [{"id": "wsp_00000000000000000000000000", "path": "/former/moved"}.get(n, v) for n, v in zip(names, now)])
+row = con.execute("select * from memories").fetchone()
+cols = [d[1] for d in con.execute("pragma table_info(memories)")]
+for mid, text in (("mem_00000000000000000000000001", "A made-up line that was taken over"), ("mem_00000000000000000000000002", "Only under the former folder")):
+    con.execute(f"insert into memories values ({','.join('?' * len(row))})",
+                [{"id": mid, "logical_id": mid, "content": text, "workspace_id": "wsp_00000000000000000000000000"}.get(n, v) for n, v in zip(cols, row)])
+con.commit()
+con.close()
+got = m.memories(T / "moved")
+ok("moved store: the taken over text counts once, the other one still counts",
+   sorted(got.values()), ["A made-up line that was taken over", "Only under the former folder"])
+ok("moved store: the id of today is the one that counts", "mem_00000000000000000000000001" in got, False)
+m.shutil.rmtree(T / "moved")
+
 # An ee program that writes in the store: a stand-in with that name and those arguments.
 p = subprocess.Popen(["ee", "-c", "import time; time.sleep(60)", "remember", "--workspace", str(T / "two")],
                      executable=sys.executable)
@@ -81,7 +105,7 @@ ok("the good copies stay and the bad ones are not listed", (listed("two"), set(g
 
 digest = lambda: [hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted((T / "two/.ee").glob("ee.db*")) if f.name in ("ee.db", "ee.db-wal")]
 a = digest()
-ok("reading finds the memory", len(m.memories(T / "two/.ee/ee.db")), 1)
+ok("reading finds the memory", len(m.memories(T / "two")), 1)
 ok("reading changes neither the database nor its log", digest(), a)
 ok("ee still saves after the reading", ee("remember", "--workspace", str(T / "two"), "a second made-up line"), 0)
 ok("the next good run lists 2 memories", (lambda r: (r[0], "2 memories" in r[1]))(run("--only", "two")), (0, True))
@@ -126,7 +150,7 @@ ok("a memory that the store never had is wrong", m.differences({"a": "x"}, {"a":
 ok("an empty text for a new memory is wrong", m.differences({"a": "x"}, {"a": "x", "n": "y"}, copy_of(a="x", n=None)), (1, False))
 ok("a new memory with its text is right", m.differences({"a": "x"}, {"a": "x", "n": "y"}, copy_of(a="x", n="y")), (0, True))
 ok("a copy without both sides of a change is not exact", m.differences({"a": "x"}, {"b": "y"}, copy_of()), (0, False))
-real, n = m.memories(T / "two/.ee/ee.db"), listed("two")
+real, n = m.memories(T / "two"), listed("two")
 states, real_memories = [dict(real, gone="q"), dict(real, added="w")], m.memories
 m.memories = lambda db: states.pop(0)
 sys.argv = [S, "--root", str(T), "--keep", "1", "--only", "two"]
@@ -178,7 +202,7 @@ rc, out = run("--only", "two")
 ok("a damaged older copy: nothing is removed", (rc, "is damaged" in out, have2 <= copies("two")), (1, True, True))
 os.truncate(T / "two/.ee/ee.db", 8192)
 rc = ee("backup", "restore", g[0], "--workspace", str(T / "two"), "--side-path", str(T / "side"))
-ok("a broken database is restored from a copy", (rc, set(m.memories(T / "side/.ee/ee.db").values()) >=
+ok("a broken database is restored from a copy", (rc, set(m.memories(T / "side").values()) >=
    {"Call +47 123 45 678 about run 1796903496, a made-up line for two"}), (0, True))
 with open(T / "two/ee-backups.lock", "w") as lock:
     m.fcntl.flock(lock, m.fcntl.LOCK_EX)

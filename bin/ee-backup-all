@@ -48,12 +48,20 @@ def busy(store):
     return False
 
 
-def memories(db):
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60)
+def memories(store):
+    """The memories that the copy must hold: id and text.
+
+    ee copies only those of the folder where the store is now. A store that moved can hold older ones
+    under its former folder. They count too, so a store whose old ones were never taken over is not
+    called good. Only one whose exact text also stands under the folder of today is left out."""
+    con = sqlite3.connect(f"file:{store / '.ee/ee.db'}?mode=ro", uri=True, timeout=60)
     try:
-        return dict(con.execute("select id, content from memories"))
+        rows = con.execute("select m.id, m.content, w.path from memories m left join workspaces w on w.id = m.workspace_id").fetchall()
     finally:
         con.close()
+    here = {str(store), str(store.resolve())}
+    texts = {content for _, content, path in rows if path in here}
+    return {i: content for i, content, path in rows if path in here or content not in texts}
 
 
 def differences(before, after, records):
@@ -84,7 +92,7 @@ def real_dir(path, parent):
 def backup(store):
     """Make one copy and check it. Returns (backup id or None, text)."""
     root = store / ".ee/backups"
-    before = memories(store / ".ee/ee.db")
+    before = memories(store)
     r = subprocess.run(["ee", "backup", "create", "--workspace", str(store), "--label", LABEL,
                         "--redaction", "none", "--json"], capture_output=True, text=True, cwd=store)
     if r.returncode != 0:
@@ -97,7 +105,7 @@ def backup(store):
     new = root / data["backupId"]
     if pathlib.Path(data["backupPath"]) != new or not real_dir(new, root):
         return None, "the copy is not in the backups folder of this store"
-    wrong, exact = differences(before, memories(store / ".ee/ee.db"), new / "records.jsonl")
+    wrong, exact = differences(before, memories(store), new / "records.jsonl")
     if wrong:
         return None, f"{wrong} of {len(before)} memories are missing or different in {new.name}"
     if not exact:
