@@ -324,9 +324,10 @@ def cron_text(jobs, now):
             f" with prompt {json.dumps(job['prompt'])}"
         )
     return (
-        "These session-only cron jobs were lost in the restart. Re-create each one with"
-        " CronCreate, using the same cron, prompt and recurring values, and do not run"
-        " them now: " + "; ".join(lines) + "."
+        "This session had these session-only cron jobs before the restart. Claude Code may"
+        " have brought them back by itself, so run CronList first. Re-create with CronCreate"
+        " only a job that is missing there, using the same cron, prompt and recurring values."
+        " Do not run them now: " + "; ".join(lines) + "."
     )
 
 

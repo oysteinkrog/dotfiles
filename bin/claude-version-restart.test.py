@@ -778,13 +778,13 @@ class ResumePromptTests(unittest.TestCase):
                     {"id": "cccc3333", "recurring": True, "durable": True},
                 ),
                 tool_use(
-                    NOW - 8 * 86400,
+                    NOW - 31 * 86400,
                     "CronCreate",
                     {"cron": "1 * * * *", "prompt": "expired one", "recurring": True},
                     "u5",
                 ),
                 tool_result(
-                    NOW - 8 * 86400,
+                    NOW - 31 * 86400,
                     "u5",
                     {"id": "dddd4444", "recurring": True, "durable": False},
                 ),
@@ -793,7 +793,7 @@ class ResumePromptTests(unittest.TestCase):
         info = resume.analyze(str(f), "idle", NOW)
         self.assertEqual([j["id"] for j in info["crons"]], ["aaaa1111"])
         out = info["prompt"]
-        self.assertIn("Re-create each one with CronCreate", out)
+        self.assertIn("run CronList first. Re-create with CronCreate only a job that is missing", out)
         self.assertIn('cron "7 * * * *" (recurring=true', out)
         self.assertIn('"hourly check"', out)
         self.assertNotIn("deleted one", out)
