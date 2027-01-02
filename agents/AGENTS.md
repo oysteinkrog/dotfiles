@@ -247,6 +247,12 @@ In other harnesses, run `pl` yourself before you send. The
   decides with both oracles and manager-security's read of the exact text, one command and one use
   at a time. That includes deletes of an agent's own scratch files and caches, of files that its
   own run made and can make again, and of its own copies that were checked to exist elsewhere.
+  - **After that yes, the same change may be made with Edit or Write**, also when the dcg rule is
+    not on the "could not analyse" list. Oystein, 2027-01-02, shown such a question: "why are you
+    asking?? use oracles to decide such things". Only for a block without a deny vote, one case and
+    one use. Never decide it yourself: send manager-agentic the exact text first. A new block, a
+    deny vote or a text that differs ends it. Never for credentials, hooks, CI or merge gates,
+    guard code, git history, or anything in the next point.
   - These still go to him: a deny vote, or oracles that disagree after the tiebreak; the only copy
     of something (unpushed commits without a checked backup count); agent history and logs; athlete,
     research, company or customer data; original recordings of people; crash dumps; other people's
