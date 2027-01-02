@@ -11,6 +11,8 @@
 #     content is kept;
 #   - live SQLite files are never copied raw: once a week each one is written
 #     as a compressed .dump to <root>/<machine>/sqlite/<store>/.
+# ~/.config/agents/history-left-out-files (not in git) names files that must not go at all, one
+# full path per line. Without a good list nothing is copied: see left_out_check.
 # Known gap: a *.jsonl file whose existing start was rewritten (not just
 # appended to) is replaced in pass 1 without a version copy. rsync prints
 # "failed verification" for it; the count goes into the log and the status.
@@ -29,7 +31,7 @@ NAS_SSH=${AGENT_HISTORY_NAS_SSH:-home}
 BWLIMIT=${AGENT_HISTORY_BWLIMIT:-12m}   # office to home is ~41 MB/s over Tailscale (measured 2026-11-23); 12 MB/s leaves most of it
 MAX_SIZE=100M                          # cap for single files in scratch-like stores (bigger ones are logged)
 MACHINE=$(hostname -s)
-DATE=$(date +%F)
+DATE=$(date +%F-%H%M%S)   # with the time: a second run on one day keeps its own old versions
 STATE_DIR="$HOME/.local/state/agent-history-sync"
 LOG="$STATE_DIR/sync.log"
 DRY=; ONLY=; LIST=
@@ -51,6 +53,49 @@ trap 'rm -rf -- "$TMP"' EXIT
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
 
+# --- files that stay out ------------------------------------------------------
+# One full path per line, or "session ID" for everything whose name holds that session id (its log,
+# its folder, its scratchpad), or a "#" comment. The list must be there and must name at least one
+# file, so a lost list stops the copy instead of sending everything. A machine with nothing to
+# leave out names a file that does not exist.
+LEFT_OUT=${AGENT_HISTORY_LEFT_OUT:-$HOME/.config/agents/history-left-out-files}
+left_out_check() {
+  [ -f "$LEFT_OUT" ] && [ -r "$LEFT_OUT" ] || { log "ERROR: $LEFT_OUT is missing or unreadable; nothing copied"; return 1; }
+  cat -- "$LEFT_OUT" > "$TMP/left.all" || { log "ERROR: $LEFT_OUT could not be read in full; nothing copied"; return 1; }
+  grep -vE '^[[:space:]]*(#.*)?$' "$TMP/left.all" > "$TMP/left.raw"
+  [ $? -le 1 ] || { log "ERROR: $LEFT_OUT could not be checked; nothing copied"; return 1; }
+  sed -nE 's/^session ([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/\1/p' "$TMP/left.raw" > "$TMP/left.sids" &&
+  sed -i -E '/^session [0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/d' "$TMP/left.raw" ||
+    { log "ERROR: $LEFT_OUT could not be checked; nothing copied"; return 1; }
+  [ -s "$TMP/left.raw" ] || { log "ERROR: $LEFT_OUT names no file; nothing copied"; return 1; }
+  if grep -qvE '^/.*[^/[:space:]]$' "$TMP/left.raw" || grep -qE '(^|/)\.\.?(/|$)' "$TMP/left.raw"; then
+    log "ERROR: $LEFT_OUT has a line that is no plain full path; nothing copied"; return 1
+  fi
+  # ~/.claude is a link, so both sides are compared by their real path.
+  tr '\n' '\0' < "$TMP/left.raw" | xargs -0 realpath -m -- > "$TMP/left.real" || { log "ERROR: $LEFT_OUT could not be resolved; nothing copied"; return 1; }
+  [ "$(wc -l < "$TMP/left.real")" = "$(wc -l < "$TMP/left.raw")" ] || { log "ERROR: $LEFT_OUT could not be resolved in full; nothing copied"; return 1; }
+  local p
+  while IFS= read -r p; do
+    [ ! -d "$p" ] || { log "ERROR: $LEFT_OUT names a folder; nothing copied"; return 1; }
+  done < "$TMP/left.real"
+}
+# The rsync rules for the listed files under SRC. In a rule, * ? [ and \ are escaped.
+left_out_rules() { # SRC
+  local real p v; real=$(realpath -m -- "$1") && [ -n "$real" ] || return 1
+  real=$real/
+  sed 's/.*/- *&*/' "$TMP/left.sids" || return 1
+  while IFS= read -r p; do
+    [ "${p#"$real"}" != "$p" ] || continue
+    p=${p#"$real"}
+    # The same file can also lie in .versions/DATE/, where pull_remote keeps what it replaced.
+    v=$(printf '%s' "$p" | sed 's/[][*?\\]/\\&/g') && [ -n "$v" ] || return 1
+    printf -- '- /.versions/*/%s\n' "$v" || return 1
+    case $p in *[*?[]*) p=$(printf '%s' "$p" | sed 's/[][*?\\]/\\&/g') && [ -n "$p" ] || return 1 ;; esac
+    printf -- '- /%s\n' "$p" || return 1
+  done < "$TMP/left.real" || return 1
+}
+left_out_check || exit 1
+
 # --- destination -------------------------------------------------------------
 if findmnt -n -t cifs,nfs,nfs4 -M "$NAS_MOUNT" >/dev/null 2>&1 || { ls "$NAS_MOUNT" >/dev/null 2>&1 && findmnt -n -t cifs,nfs,nfs4 -M "$NAS_MOUNT" >/dev/null 2>&1; }; then
   MODE=local; DEST_PREFIX=
@@ -70,7 +115,7 @@ EOF
 
 # --- filters -----------------------------------------------------------------
 # Secrets never leave the machine, whatever store they sit in.
-cat > "$TMP/secrets.rules" <<'EOF'
+cat > "$TMP/secrets.rules" <<'EOF' || exit 1
 - .credentials.json
 - credentials.json
 - auth.json
@@ -91,9 +136,12 @@ cat > "$TMP/secrets.rules" <<'EOF'
 - /secrets/
 - /.ssh/
 - /ssh/
+- /*/secrets/
+- /*/.ssh/
+- /*/ssh/
 EOF
 # Build output and checkouts in scratch-like stores.
-cat > "$TMP/build.rules" <<'EOF'
+cat > "$TMP/build.rules" <<'EOF' || exit 1
 - .git/
 - target/
 - node_modules/
@@ -107,7 +155,7 @@ cat > "$TMP/build.rules" <<'EOF'
 - *\\*
 EOF
 # Live SQLite files: dumped weekly instead.
-cat > "$TMP/sqlite.rules" <<'EOF'
+cat > "$TMP/sqlite.rules" <<'EOF' || exit 1
 - *.sqlite
 - *.sqlite-wal
 - *.sqlite-shm
@@ -132,7 +180,7 @@ AGENTS_SKIP=${AGENT_HISTORY_SKIP:-$HOME/.config/agents/history-skip}
 # A memory store goes to the NAS only when this list names its agent (one name per line, not in
 # git). A new agent stays out until somebody has looked at what its memory holds.
 MEMORY_OK=${AGENT_HISTORY_MEMORY_OK:-$HOME/.config/agents/history-memory-ok}
-agents_left_out() { cat "$AGENTS_SKIP"; echo; echo '- /dreaming/'; }
+agents_left_out() { cat "$AGENTS_SKIP" && echo && echo '- /dreaming/'; }
 pull_remote() {
   local f=$HOME/.config/agents/history-pull label target d
   # Low disk priority on the other side: agents work there at the same time. The search index of
@@ -174,6 +222,24 @@ STORES=(
 
 store_rules() {
   case $1 in
+    # Agents on other machines: a memory folder (.ee) goes only when history-memory-ok names its
+    # agent, the same as for the agents here. Also for the old versions that pull_remote keeps. No
+    # list, or one line in it that is no plain name: no memory goes at all.
+    remote-agents)
+      if [ -r "$MEMORY_OK" ]; then
+        grep -vE '^[[:space:]]*(#.*)?$' "$MEMORY_OK" > "$TMP/remote-memory"
+        [ $? -le 1 ] || return 1
+        grep -vxE '[A-Za-z0-9][A-Za-z0-9._-]*' "$TMP/remote-memory" >/dev/null
+        case $? in
+          0) log "remote-agents: $MEMORY_OK has a line that is no plain name, no memory goes"
+             : > "$TMP/remote-memory" || return 1 ;;
+          1) ;;             # every line is a plain name
+          *) return 1 ;;    # could not be read: the store stays out
+        esac
+        sed 's#.*#+ /*/.local/share/agents/&/.ee/\n+ /.versions/*/*/.local/share/agents/&/.ee/#' "$TMP/remote-memory" || return 1
+      fi
+      echo '- .ee/'
+    ;;
     claude-state) cat <<'EOF'
 + /history.jsonl
 + /todos/***
@@ -211,7 +277,6 @@ EOF
     gemini) cat <<'EOF'
 + /tmp/***
 + /history/***
-+ /settings.json
 + /projects.json
 + /state.json
 + /GEMINI.md
@@ -242,7 +307,7 @@ EOF
     # machine), and nothing deeper: work folders there hold builds and browser profiles.
     # ~/.config/agents/history-skip (not in git) holds more rsync "- /folder/" lines. A machine
     # with nothing to leave out needs the file too, with one comment line: see sync_store.
-    agents) agents_left_out; cat <<'EOF'
+    agents) agents_left_out && cat <<'EOF'
 + /*/
 + /*/server-records/
 + /*/server-records/*
@@ -323,9 +388,10 @@ scratch_rules() { # SRC NAME
         B[r]+=s; N[r]++
       }
       END { for (r in B) if (r != "" && (B[r] > maxb || N[r] > maxf)) printf "%s %.1f %d\n", r, B[r]/1e9, N[r] > rootf }'
+  [ "${PIPESTATUS[1]}" = 0 ] || return 1   # find itself fails on a folder it may not read
   touch "$TMP/$name.git" "$TMP/$name.big" "$TMP/$name.roots"
   # A checkout inside another checkout is covered by the outer one.
-  sort -u "$TMP/$name.git" | awk 'NR==1 || index($0, prev "/") != 1 { print; prev=$0 }' > "$TMP/$name.git.top"
+  sort -u "$TMP/$name.git" | awk 'NR==1 || index($0, prev "/") != 1 { print; prev=$0 }' > "$TMP/$name.git.top" || return 1
   local n
   n=$(grep -c . "$TMP/$name.git.top")
   [ "$n" -gt 0 ] && log "$name: skipping $n checkout dir(s) (.git inside): $(head -15 "$TMP/$name.git.top" | tr '\n' ' ')$([ "$n" -gt 15 ] && echo ...)"
@@ -333,7 +399,7 @@ scratch_rules() { # SRC NAME
   [ "$n" -gt 0 ] && log "$name: skipping $n file(s) over $MAX_SIZE, $(awk -F'[( ]' '{s+=$(NF-1)} END {printf "%d MB", s*1000}' "$TMP/$name.big") in all: $(head -15 "$TMP/$name.big" | tr '\n' ' ' | cut -c1-2000)"
   n=$(grep -c . "$TMP/$name.roots")
   [ "$n" -gt 0 ] && log "$name: $n oversized scratchpad(s), keeping only their top two levels: $(sort -k2 -rn "$TMP/$name.roots" | awk '{printf "%s (%s GB, %s files) ", $1, $2, $3}')"
-  sed 's|.*|- /&/|' "$TMP/$name.git.top"
+  sed 's|.*|- /&/|' "$TMP/$name.git.top" || return 1
   awk '{ print "- /" $1 "/*/*/" }' "$TMP/$name.roots"
 }
 
@@ -357,12 +423,20 @@ sync_store() { # NAME SRC FLAGS
   if [ "$name" = agents ] && ! { [ -r "$AGENTS_SKIP" ] && grep -q . "$AGENTS_SKIP"; }; then
     log "ERROR $name: $AGENTS_SKIP is missing, empty or unreadable; store left out"; return 1
   fi
+  left_out_rules "$src" > "$rules.left" || { log "ERROR $name: the list of files that stay out could not be used; store left out"; return 1; }
+  [ -s "$rules.left" ] && log "$name: $(grep -c '^- /[^.]' "$rules.left") listed file(s) and $(grep -c . "$TMP/left.sids") session(s) stay out"
+  # A rule file that was not written in full (disk full) would let files through, so each write counts.
   {
-    cat "$TMP/secrets.rules"
-    [ -n "$(sqlite_files "$name")" ] && cat "$TMP/sqlite.rules"
-    if [ "$flags" = scratch ]; then scratch_rules "$src" "$name"; cat "$TMP/build.rules"; fi
-  } > "$rules.pre"
-  store_rules "$name" > "$rules.store"
+    cat "$rules.left" "$TMP/secrets.rules" &&
+    { [ -z "$(sqlite_files "$name")" ] || cat "$TMP/sqlite.rules"; } &&
+    { [ "$flags" != scratch ] || { scratch_rules "$src" "$name" && cat "$TMP/build.rules"; }; }
+  } > "$rules.pre" && store_rules "$name" > "$rules.store" &&
+  # A store that names its files (its rules end in "- *") sends no other .jsonl from its top folder.
+  { cat "$rules.pre" &&
+    { ! grep -qxF -- '- *' "$rules.store" || { { grep -E '^\+ /[^/]+\.jsonl$' "$rules.store" || [ $? = 1 ]; } && echo '- /*.jsonl'; }; } &&
+    printf '+ *.jsonl\n-! */\n' && cat "$rules.store"; } > "$rules.p1" &&
+  { cat "$rules.pre" && cat "$rules.store"; } > "$rules.p2" ||
+    { log "ERROR $name: the rule files could not be written; store left out"; return 1; }
   local cap=()
   # Scratch caps: claude-jobs keeps its transcripts whole (cap on pass 2 only);
   # in var-tmp-claude a big .jsonl is data, not a transcript, so both passes cap.
@@ -373,11 +447,9 @@ sync_store() { # NAME SRC FLAGS
   local dst="$DEST_PREFIX$BASE/$name/"
   t0=$(date +%s)
   # Pass 1: grow *.jsonl files by appending (only inside dirs the store includes).
-  { cat "$rules.pre"; printf '+ *.jsonl\n-! */\n'; cat "$rules.store"; } > "$rules.p1"
   nice -n 10 ionice -c3 "${RSYNC_BASE[@]}" "${BW[@]}" "${extra[@]}" "${cap1[@]}" -m --append-verify \
     --filter="merge $rules.p1" "$src" "$dst" > "$out.p1" 2>&1; rc1=$?
   # Pass 2: everything else; keep the old content of anything replaced.
-  { cat "$rules.pre"; cat "$rules.store"; } > "$rules.p2"
   nice -n 10 ionice -c3 "${RSYNC_BASE[@]}" "${BW[@]}" "${extra[@]}" "${cap[@]}" \
     --partial-dir=.rsync-partial --backup --backup-dir="$BASE/versions/$DATE/$name" \
     --filter="merge $rules.p2" "$src" "$dst" > "$out.p2" 2>&1; rc2=$?
@@ -387,7 +459,7 @@ sync_store() { # NAME SRC FLAGS
     local rc3
     grep -E '^[^/#][^/]*/[^/]+/tasks/[^/]+\.output$' "$BIG_OK" | grep -vF '..' > "$TMP/big.ok"
     nice -n 10 ionice -c3 "${RSYNC_BASE[@]}" "${BW[@]}" "${extra[@]}" --append-verify --files-from="$TMP/big.ok" \
-      --filter="merge $TMP/secrets.rules" "$src" "$dst" > "$out.p3" 2>&1; rc3=$?
+      --filter="merge $rules.left" --filter="merge $TMP/secrets.rules" "$src" "$dst" > "$out.p3" 2>&1; rc3=$?
     log "$name: looked-at big task outputs: $(grep -c . "$TMP/big.ok") listed, $(sed -n 's/^Number of regular files transferred: //p' "$out.p3") copied, rc=$rc3"
     rc_ok "$rc3" "$out.p3" || rc2=$rc3
   fi
@@ -415,6 +487,16 @@ dump_sqlite() { # NAME SRC  (weekly per file)
   shopt -s nullglob
   for f in "$src"$pat; do
     base=$(basename "$f")
+    # A listed database is not dumped either. Read from a file, as below.
+    if ! realpath -m -- "$f" > "$TMP/db.real"; then
+      log "ERROR $name: $base could not be checked against the list, not dumped"; FAILED+=("$name-sqlite"); continue
+    fi
+    grep -qxFf "$TMP/db.real" "$TMP/left.real"
+    case $? in
+      0) log "$name: $base is on the list, not dumped"; continue ;;
+      1) ;;
+      *) log "ERROR $name: $base could not be checked against the list, not dumped"; FAILED+=("$name-sqlite"); continue ;;
+    esac
     if [ "$name" = agents ]; then
       base=${f#"$src"}; base=${base%%/*}
       # An agent in the left-out list is never dumped. No list, or a line that is not a plain
